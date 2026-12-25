@@ -71,6 +71,42 @@ final class PhoneGuestZoneTests: XCTestCase {
         return ledger
     }
 
+    /// Pictures are made after the pass that sent their photos, and queued
+    /// between passes. The iPhone sends them, never the library's own preview,
+    /// and a later pass neither takes them out nor sends them again.
+    func testOnlyAMadePictureGoesToTheGuest() throws {
+        let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func preview(_ hash: String) -> SyncRecord {
+            var record = SyncRecord(type: .previewAsset, id: "preview:photo")
+            record.setReference("mediaID", "photo")
+            record.fields["preview"] = .asset(SyncAssetRef(sha256: hash, byteCount: 5, pixelWidth: 0, pixelHeight: 0))
+            record.set("updatedAt", F.at(0))
+            return record
+        }
+        library.write(preview("common"))
+        let chosen = ledger(["shared"])
+        let phone = try phone(library, server, folder: folder, ledger: { chosen })
+        for _ in 0..<2 { pass(phone, library) }
+        XCTAssertTrue(held(server).contains("MediaItem/photo"))
+        XCTAssertEqual(server.records(of: .previewAsset), [], "The common one stays here")
+
+        var made: SyncRecord? = preview("made")
+        (phone.coordinator.local as? GuestZoneView)?.madePicture = { $0 == "photo" ? made : nil }
+        let key = SyncRecordKey(.previewAsset, "preview:photo")
+        phone.coordinator.localRecordChanged(key)
+        XCTAssertTrue(phone.coordinator.isQueuedToSave(key))
+        pass(phone, library)
+        let sent = server.records(of: .previewAsset)
+        XCTAssertEqual(sent.map { $0.fields["preview"] }, [made?.fields["preview"]])
+
+        // The file goes once the zone has it.
+        made = nil
+        for _ in 0..<2 { pass(phone, library) }
+        XCTAssertEqual(server.records(of: .previewAsset), sent)
+        XCTAssertNil(phone.coordinator.pending.pending(key))
+    }
+
     /// The app is closed after any number of the removals: the rest still
     /// goes, also once nothing with the photo's name is left in the zone.
     func testARemovalThatWasInterruptedIsFinished() throws {

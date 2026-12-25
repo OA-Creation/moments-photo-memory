@@ -404,48 +404,79 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         await again.stop()
     }
 
-    /// The engine was stopped while previews were on their way: another one
-    /// may have the zone's folder by then, so the old one writes nothing.
-    func testAStoppedEngineWritesNothingOnceThePreviewsAreHere() async throws {
-        for stops: Bool in [false, true] {
-            container = try library()
-            try? FileManager.default.removeItem(at: folder)
-            let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
-            let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
-            try guestJoins()
-            let engine = try await start(fake)
-            try await engine.registerGuestSlot(registration)
-            await passes(engine, 8)
+    private var waiting: [String] {
+        let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        return (try? FileManager.default.contentsOfDirectory(atPath: common.madeFolder.appending(path: guestID).path)) ?? []
+    }
 
-            // Not told to the engine yet: only a whole pass would find it.
-            try addPhoto("late", chapter: "chapter")
-            let state = registration.stateFolder
-            let generation = await engine.engineGeneration
-            let isDone = await engine.phoneFillGuestZone(guestZone, generation: generation) { (mediaID: String) async -> URL? in
-                if stops { await engine.stop() }
-                return try? previews.write(Data("synthetic".utf8), mediaID: mediaID)
-            }
-            XCTAssertEqual(isDone, !stops)
-            let queued = try SyncStateStore(folder: state).loadPending().keys(for: .save)
-            XCTAssertEqual(queued.contains(SyncRecordKey(.mediaItem, "late")), !stops)
-            guard stops else {
-                await engine.stop()
-                continue
-            }
+    /// A photo whose original is not on the phone gets its picture from the
+    /// own zone, for the guest alone: neither the common folder nor today's
+    /// partner has it afterwards. A chapter added later is no different.
+    func testTheGuestGetsPicturesFromTheOwnZone() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try guestsPhoto()])
+        try addPhoto("other-photo", chapter: "other")
+        try addPhoto("partner-photo", chapter: "chapter", owner: "_synthetic-partner")
+        try guestJoins()
+        let engine = try await start(fake)
+        let asked = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        await engine.setOwnPreviewFetch { (id: String) async -> Data? in
+            asked.withLock { _ = $0.insert(id) }
+            return Data("synthetic \(id)".utf8)
+        }
+        try await engine.registerGuestSlot(registration)
+        await picturePasses(engine)
+        let first = name(.previewAsset, SharedPreview.recordID(mediaID: "photo"))
+        let second = name(.previewAsset, SharedPreview.recordID(mediaID: "other-photo"))
+        XCTAssertTrue(names(fake, guestZone).contains(first))
+        XCTAssertFalse(names(fake, guestZone).contains(second))
+        XCTAssertEqual(asked.withLock { $0 }, ["photo"], "Only this person's")
 
-            // Stopped before it began: nothing is asked for.
-            let tooLate = await engine.phoneFillGuestZone(guestZone, generation: generation) { (_: String) async -> URL? in
-                XCTFail("Not by a stopped engine")
-                return nil
-            }
-            XCTAssertFalse(tooLate)
+        try save { $0.scope.record(tripID: "other", shared: true, at: t0.addingTimeInterval(60)) }
+        await engine.refreshGuestSlots()
+        await picturePasses(engine)
+        XCTAssertTrue(names(fake, guestZone).contains(second))
+        XCTAssertEqual(asked.withLock { $0 }, ["photo", "other-photo"])
+        for photo in ["photo", "other-photo"] {
+            let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            XCTAssertNil(common.data(mediaID: photo))
+        }
+        XCTAssertTrue(names(fake, sharedZone).isDisjoint(with: [first, second]))
+        await engine.stop()
+    }
 
-            // Leaving failed and the same engine goes on: what came is sent.
-            await engine.start()
-            await passes(engine, 6)
-            XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "late")))
-            XCTAssertTrue(names(fake, guestZone).contains(name(.previewAsset, SharedPreview.recordID(mediaID: "late"))))
-            await engine.stop()
+    /// The engine is stopped while a picture is on its way: another one may
+    /// have the zone's folder by then, so nothing is written. The same engine
+    /// started again makes it anew.
+    func testAStoppedEngineKeepsNoPicture() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try guestJoins()
+        let engine = try await start(fake)
+        let stops = OSAllocatedUnfairLock(initialState: true)
+        await engine.setOwnPreviewFetch { (_: String) async -> Data? in
+            let isFirst: Bool = stops.withLock { (value: inout Bool) -> Bool in
+                defer { value = false }
+                return value
+            }
+            if isFirst { await engine.stop() }
+            return Data("synthetic".utf8)
+        }
+        try await engine.registerGuestSlot(registration)
+        await picturePasses(engine)
+        let picture = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "photo"))
+        XCTAssertFalse(stops.withLock { $0 }, "It was asked for")
+        XCTAssertEqual(waiting, [])
+        XCTAssertFalse(try SyncStateStore(folder: registration.stateFolder).loadPending().keys(for: .save).contains(picture))
+
+        await engine.start()
+        await picturePasses(engine)
+        XCTAssertTrue(names(fake, guestZone).contains(name(.previewAsset, picture.id)))
+        await engine.stop()
+    }
+
+    private func picturePasses(_ engine: CloudSyncEngine) async {
+        for _ in 0..<8 {
+            await passes(engine, 1)
+            await engine.waitForGuestPictures()
         }
     }
 }

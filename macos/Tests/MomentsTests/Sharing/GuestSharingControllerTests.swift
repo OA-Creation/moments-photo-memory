@@ -219,7 +219,6 @@ final class GuestSharingControllerTests: XCTestCase {
     /// Previews in iCloud: how often each was asked for.
     private final class Previews: OwnPreviewCloudBackend, @unchecked Sendable {
         private let asked = OSAllocatedUnfairLock(initialState: [String: Int]())
-        let whenAsked = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
         var counts: [String: Int] { asked.withLock { $0 } }
         func ensureZone(_ zoneID: CKRecordZone.ID) async throws {}
         func listPresentRecordNames(in zoneID: CKRecordZone.ID) async throws -> Set<String> { [] }
@@ -228,7 +227,6 @@ final class GuestSharingControllerTests: XCTestCase {
         ) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>) { ([], []) }
         func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
             asked.withLock { $0[id.recordName, default: 0] += 1 }
-            await whenAsked.withLock { $0 }?()
             throw CKError(.networkFailure)
         }
     }
@@ -285,7 +283,6 @@ final class GuestSharingControllerTests: XCTestCase {
             XCTAssertEqual(after, before)
             XCTAssertEqual(cloud.requests, 0)
             XCTAssertTrue(controller.testPendingPhoneSavedKeys.isEmpty)
-            XCTAssertTrue(controller.testGuestFillsWaiting.isEmpty)
             await engine.stop()
         }
     }
@@ -327,71 +324,74 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
-    /// Photos of an added chapter without a preview here are asked for once,
-    /// and that iCloud doesn't answer stops nothing else.
-    func testAddedChaptersAskForMissingPreviewsOnce() async throws {
-        for tripID: String in ["oslo", "lisbon"] {
-            let trip = Trip(id: tripID, name: tripID, updatedAt: t0)
-            container.mainContext.insert(trip)
-            let photo = MediaItem(id: "photo-" + tripID, captureDate: t0, width: 100, height: 100, trip: trip, updatedAt: t0)
-            photo.ownerAccountID = MomentsAccount.localID
-            container.mainContext.insert(photo)
+    /// Each engine asks the own zone for a picture whose original is not here.
+    func testTheEnginesFetchPicturesFromTheOwnZone() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            let previews = Previews()
+            controller.testSetOwnPreviewTransport(OwnPreviewTransport(
+                backend: previews, zoneID: CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName),
+                nameKey: ownKey, previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))))
+            await controller.registerZones(of: [engine], on: nil)
+            let work = await engine.guestPictures
+            let fetch = try XCTUnwrap(work.fetchFromOwnZone)
+            let picture = await fetch("photo-oslo")
+            XCTAssertNil(picture, "iCloud does not answer")
+            XCTAssertEqual(previews.counts, [OwnPreviewTransport.recordName(mediaID: "photo-oslo", key: ownKey): 1])
+            await engine.stop()
         }
-        try container.mainContext.save()
+    }
+
+    /// Sync now ends only when a picture it had made for a guest is sent too.
+    func testSyncNowWaitsForAGuestsPicture() async throws {
         let (controller, engine) = try makeController(ownerSettings, isPhone: true)
-        let previews = Previews()
-        controller.testSetOwnPreviewTransport(OwnPreviewTransport(
-            backend: previews, zoneID: CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName),
-            nameKey: ownKey, previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))))
-        let oslo = OwnPreviewTransport.recordName(mediaID: "photo-oslo", key: ownKey)
-        let lisbon = OwnPreviewTransport.recordName(mediaID: "photo-lisbon", key: ownKey)
-
-        let people = controller.peopleSharing
-        let link = try await people.makeLink(tripIDs: ["oslo"])
+        controller.testOnRebuildEngines = { _ in }
+        let link = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
         guard case .guest(let id) = link.person else { return XCTFail("A zone of their own") }
-        try await eventually("Asked for") {
-            await controller.testWaitForGuestFills()
-            return previews.counts[oslo] == 1
-        }
-        await controller.testWaitForPendingSync()
-        await controller.testWaitForGuestFills()
-        XCTAssertEqual(previews.counts, [oslo: 1], "Once, and nothing of other chapters")
-        XCTAssertTrue(controller.testGuestFillsWaiting.isEmpty)
-
-        try people.setTrip("lisbon", shared: true, with: link.person)
-        try await eventually("Asked for") {
-            await controller.testWaitForGuestFills()
-            return previews.counts[lisbon] == 1
-        }
-        await controller.testWaitForPendingSync()
-        await controller.testWaitForGuestFills()
-
-        // The engine was stopped meanwhile and goes on: asked again.
-        try people.setTrip("lisbon", shared: false, with: link.person)
+        let accepted = InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: true, isWaiting: false, hasOneTimeLink: true)
+        cloud.zones[id] = GuestShare(participants: [accepted], joinedAccountIDs: ["_synthetic-guest"])
+        var ledger = try XCTUnwrap(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container))
+        ledger.join(accountID: "_synthetic-guest", at: t0)
+        try StoredGuestLedgers(container: container).save(ledger, id: id)
         await engine.refreshGuestSlots()
-        try await Task.sleep(for: .milliseconds(100))
-        let before = previews.counts[lisbon] ?? 0
-        previews.whenAsked.withLock { (hook: inout (@Sendable () async -> Void)?) in
-            hook = {
-                previews.whenAsked.withLock { $0 = nil }
-                await engine.stop()
-            }
-        }
-        try people.setTrip("lisbon", shared: true, with: link.person)
-        try await eventually("Asked for again") {
-            await controller.testWaitForGuestFills()
-            return (previews.counts[lisbon] ?? 0) >= before + 2 && controller.testGuestFillsWaiting.isEmpty
-        }
-        await controller.testWaitForPendingSync()
 
-        let asked = previews.counts
-        try people.setTrip("lisbon", shared: false, with: link.person)
-        await controller.testWaitForPendingSync()
-        try await Task.sleep(for: .milliseconds(100))
-        await controller.testWaitForGuestFills()
-        XCTAssertEqual(previews.counts, asked, "Taking a chapter back asks for nothing")
-        let zones = await engine.registeredZoneIDs
-        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)), "The zone goes on")
+        let guestZone = LiveGuestZoneCloud.zoneID(id)
+        let zones: [CKRecordZone.ID] = [SyncStateStore.defaultZoneName, SyncStateStore.ownZoneName].map { (name: String) -> CKRecordZone.ID in
+            CKRecordZone.ID(zoneName: name, ownerName: CKCurrentUserDefaultName)
+        }
+        let fake = FakeCloudSyncBackend(initialZones: zones + [guestZone])
+        await engine.testAttachFakeSyncBackend(fake)
+        let clock = OSAllocatedUnfairLock(initialState: Date.now)
+        await engine.testConfigureDirectRead(now: {
+            clock.withLock { (now: inout Date) -> Date in
+                now = now.addingTimeInterval(20)
+                return now
+            }
+        }, handler: nil)
+        await engine.setOwnPreviewFetch { (_: String) async -> Data? in
+            try? await Task.sleep(for: .milliseconds(200))
+            return Data("synthetic".utf8)
+        }
+        await engine.start()
+        for _ in 0..<6 { await controller.labSyncNow(pressingSyncNow: false) }
+
+        let trip = Trip(id: "oslo", name: "oslo", updatedAt: t0)
+        container.mainContext.insert(trip)
+        let photo = MediaItem(id: "photo-oslo", captureDate: t0, width: 100, height: 100, trip: trip, updatedAt: t0)
+        photo.ownerAccountID = MomentsAccount.localID
+        container.mainContext.insert(photo)
+        try container.mainContext.save()
+        controller.notePhoneSave(saved: [SyncRecordKey(.trip, "oslo"), SyncRecordKey(.mediaItem, "photo-oslo")], deleted: [])
+        let sent = SyncRecordName.make(type: .mediaItem, id: "photo-oslo")
+        let picture = SyncRecordName.make(type: .previewAsset, id: SharedPreview.recordID(mediaID: "photo-oslo"))
+        var held = Set<String>()
+        for _ in 0..<4 where !held.contains(sent) {
+            await controller.labSyncNow(pressingSyncNow: false)
+            held = Set(fake.records(in: guestZone).map(\.recordID.recordName))
+        }
+        XCTAssertTrue(held.contains(sent))
+        XCTAssertTrue(held.contains(picture), "In the same Sync now")
         await controller.testWaitForPendingSync()
         await engine.stop()
     }

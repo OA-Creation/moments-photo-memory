@@ -146,6 +146,8 @@ extension CloudSyncEngine {
         guestPictures.task = nil
         guestPictures.wanted.removeAll()
         guestPictures.owePass.removeAll()
+        // A Mac's next pass chooses anew; the iPhone's only where one is owed.
+        noteOwnZoneChanged()
     }
 
     /// True when it waited. What was made is then ready to be sent.
