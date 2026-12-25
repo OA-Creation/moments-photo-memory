@@ -115,7 +115,7 @@ extension GuestInvitations {
                 zone = later
             }
             if zone == GuestLedger.first {
-                guard let first = account.first(), first.accountID == guest, first.since <= closed else { continue }
+                guard let first = account.first(), first.accountID == guest, !(closed < first.since) else { continue }
             } else {
                 guard case .some(.some(let next)) = rows[zone], next.guestAccountID == guest else { continue }
             }
