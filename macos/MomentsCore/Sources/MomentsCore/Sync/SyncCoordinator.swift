@@ -738,6 +738,7 @@ public final class SyncCoordinator {
     private func isShared(tripID: String?) -> Bool {
         if space == .shared, database == .sharedDatabase { return tripID.map { state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? false }
         if space == .own, let tripID, isSharedWithGuest?(tripID) == true { return true }
+        if let removalWriter, removalWriter.takesOutLeftPhotos { return tripID.map(isTripSharedHere) ?? false }
         let settings = state.loadAccountSettings()
         if space == .own, settings.role == .participant { return tripID.map { otherZonesHold?(SyncRecordKey(.trip, $0)) == true } ?? false }
         return tripID.map { settings.scope.contains(tripID: $0) } ?? (settings.scope == .wholeLibrary)
@@ -3566,7 +3567,10 @@ public final class SyncCoordinator {
         let base = state.base(for: change.key)
         let rescuedEdits = unsyncedAuthoredTextRevisions(for: change.key, base: base)
         savesInFlight.removeValue(forKey: change.key)
-        if let ownZone, ownZone.version(change.key) != nil, let photo = ownPhoto(of: change.key) {
+        // On the owner's phone, a guest zone waits for the ledger instead: the
+        // own zone may still have an older one, however often it is read.
+        if removalWriter?.takesOutLeftPhotos != true,
+           let ownZone, ownZone.version(change.key) != nil, let photo = ownPhoto(of: change.key) {
             // Another of this person's devices took it out of the share, not
             // out of their library. Their own zone says whether it is still
             // shared: the save waits for that, and the next scope drops it
@@ -3958,6 +3962,9 @@ public final class SyncCoordinator {
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
             droppedDuringFetch.insert(key)
+            // A page is saved and never read again before the fetch ends:
+            // closed in between, the app must still know that it was taken out.
+            if removalWriter?.takesOutLeftPhotos == true, heldBackKeys.insert(key).inserted { heldBackDirty = true }
             onDropped?(key)
             return
         }
@@ -4054,6 +4061,12 @@ public final class SyncCoordinator {
             try state.savePhoneRemovalLinks(removalLinks)
             removalLinksDirty = false
         }
+        // Without its server version a record reads as new, so what this zone
+        // dropped is on record as held back first.
+        if heldBackDirty {
+            try state.saveHeldBackKeys(heldBackKeys)
+            heldBackDirty = false
+        }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {
             try state.saveAuthorizedZoneRemovals(authorizedZoneRemovals)
@@ -4067,10 +4080,6 @@ public final class SyncCoordinator {
             pendingDrainedSinceFlush = 0
             lastPendingFlushAt = now()
             pendingFlushWriteCount += 1
-        }
-        if heldBackDirty {
-            try state.saveHeldBackKeys(heldBackKeys)
-            heldBackDirty = false
         }
         if restoredCopiesDirty {
             let copies: [SyncRecord] = changedSinceRestore.compactMap { restoredCopies[$0] }.sorted { $0.key < $1.key }

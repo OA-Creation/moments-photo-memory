@@ -10,6 +10,9 @@ final class OwnZoneReadState {
     var readsAtPassStart: Int?
     var task: Task<Void, Never>?
     var tries = 0
+    /// iCloud answered this iPhone that there is no own zone, and nothing has
+    /// been read or made since. An error or no answer at all never counts.
+    var isMissing = false
     /// On the invited person's devices, where each zone has its own engine:
     /// what the two tell each other. The pass over both is then kept there.
     var board: PlaceBoard?
@@ -74,10 +77,11 @@ extension CloudSyncEngine {
         board.noteShare(waits: sharedSlotWaits || slots.contains { $0.hasSharedChanges || $0.guestIsBehind })
     }
 
-    /// The invited person's iPhone never makes the own zone, so it asks whether
-    /// there is one, also on a first launch, and shares without it if not.
+    /// The iPhone of someone who is a guest elsewhere may never have had an own
+    /// zone, so it asks whether there is one, also on a first launch, and goes
+    /// on without it if not.
     func mayLackOwnZone(_ slot: ZoneSlot) -> Bool {
-        ownZoneRead.board != nil && slot.kind == .own && slot.phonePushOnly && slot.isPartner
+        ownZoneRead.board != nil && slot.kind == .own && slot.phonePushOnly
     }
 
     /// iCloud answered that the zone does not exist. While this iPhone still
@@ -86,12 +90,16 @@ extension CloudSyncEngine {
         if slot.guest != nil { return guestZoneEnded(slot) }
         guard mayLackOwnZone(slot), slot.state.allBaseKeys().isEmpty else { return }
         ownZoneRead.board?.noteOwnZoneMissing()
+        ownZoneRead.isMissing = true
+        refreshKnownGuests()
     }
 
     /// CloudKit's engine asks for a batch only when it was told of a change,
     /// and it is not told of one that waits. The own zone has been read by now,
     /// so what waited for it is told before the pass sends.
     func registerWhatTheReadLetGo() {
+        catchUpOwnZoneOnPhone()
+        settlePhoneZones()
         for slot in slots where slot.space == .shared {
             guard slot.coordinator.ownZone != nil, !slot.coordinator.pending.isEmpty, !slot.awaitsRead else { continue }
             mirrorPendingIntoEngine(for: slot)
@@ -112,6 +120,7 @@ extension CloudSyncEngine {
         guard let unread, slot.formats?.needsUpdate != true else { return }
         slot.coordinator.unreadPhotos = unread
         slot.coordinator.noteCompletedRead()
+        if slot.kind == .own { ownZoneRead.isMissing = false }
         if slot.kind == .own { openGuestZones() }
     }
 
