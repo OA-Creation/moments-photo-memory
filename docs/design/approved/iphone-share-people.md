@@ -5,6 +5,9 @@ maple 2026-12-25 看过样稿，三处改好后点了「可以，开始做」，
 要点：每次共享都自己选人；一个链接只有一个人能用；停止共享只影响选中的那个人；字和朋友圈一样，只看得到和自己共享的人写的；照片位置给准确的。
 Mac 上同样的内容从右上角「共享」弹出来（`/mnt/project-files/design/approved-mockups/share-people/16-mac-pick.png`），清单和 Mac 的界面一起加。
 
+做的时候会取代 `iphone-settings.md` 里只有一个「对方」的共享各行，也会碰到 `leave-share.md`；改那些行的 PR 写 `Approved-list-change:`，附 maple 这次的回答。在那之前旧清单照常有效。
+实际改到别的文件（设置、读篇章、留言）时，把文件加进下面这一行。
+
 <!-- approved: macos/Sources/MomentsPhone/SharePeople/*.swift -->
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
