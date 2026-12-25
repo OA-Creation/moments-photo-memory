@@ -6,6 +6,7 @@ import SwiftUI
 struct SharePeoplePage: View {
     let sharing: any PeopleSharing
     let onOpen: (SharedPerson.ID) -> Void
+    let onInvitePartner: () -> Void
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions: PhoneActions?
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
@@ -19,13 +20,20 @@ struct SharePeoplePage: View {
             SharePeopleWaiting(sharing: sharing)
             if !sharing.people.isEmpty {
                 Section {
-                    ForEach(sharing.people) { (person: SharedPerson) in
+                    ForEach(sharing.people.map(shelf.shown)) { (person: SharedPerson) in
                         row(person).disabled(person.state == .closing || steps.isBusy).sharePeopleRow()
                     }
                 } header: { Text("Recording together with").sharePeopleHeader() }
             }
             SharePeopleProblem(steps: steps, sharing: sharing)
-            if sharing.canInvite { SharePeopleLinkRow(isBusy: steps.isBusy) { isChoosingChapters = true } }
+            if sharing.canInvite {
+                SharePeopleLinkRow(isBusy: steps.isBusy) { isChoosingChapters = true }
+            } else if PeopleSharingText.invitesPartnerAsToday(sharing) {
+                Button("Invite Partner…", action: onInvitePartner)
+                    .font(.body.weight(.medium)).foregroundStyle(Paper.accent)
+                    .accessibilityIdentifier("sharePeople.invitePartner")
+                    .sharePeopleRow()
+            }
         }
         .sharePeopleList()
         .navigationTitle("Sharing").navigationBarTitleDisplayMode(.inline)
@@ -38,6 +46,7 @@ struct SharePeoplePage: View {
             }
         }
         .sharePeopleLinkSheet(steps)
+        .sharePeoplePageShown(steps)
         .sharePeopleQuestion($withdrawing) { (answered: SharePeopleAsked) in run(.withdraw(answered.personID)) }
     }
 
@@ -119,7 +128,7 @@ struct SharePersonPage: View {
     private var person: SharedPerson? {
         sharing.people.first { (other: SharedPerson) -> Bool in
             other.id == personID && (other.state == .joined || other.state == .closing)
-        }
+        }.map(shelf.shown)
     }
 
     var body: some View {

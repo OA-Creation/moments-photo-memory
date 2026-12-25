@@ -93,6 +93,7 @@ struct SettingsPage: View {
     private enum Subpage: Hashable {
         case sharingManage(preselectedTripID: String? = nil)
         case sharedPerson(SharedPerson.ID)
+        case invitePartner
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -305,20 +306,17 @@ struct SettingsPage: View {
         } destination: { (subpage: Subpage) in
             switch subpage {
             case .sharingManage(let preselectedTripID):
-                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
-                    SharePeoplePage(sharing: peopleSharing) { (id: SharedPerson.ID) in path.append(.sharedPerson(id)) }
+                // A chapter already chosen to share goes on to today's page when only that can invite.
+                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing),
+                   preselectedTripID == nil || !PeopleSharingText.invitesPartnerAsToday(peopleSharing) {
+                    SharePeoplePage(sharing: peopleSharing) { (id: SharedPerson.ID) in
+                        path.append(.sharedPerson(id))
+                    } onInvitePartner: { path.append(.invitePartner) }
                 } else {
-                    PhoneSharingManageView(
-                        preselectedTripID: preselectedTripID,
-                        partnerFace: effectivePartnerFace,
-                        lastSync: effectiveLastSync,
-                        storageFull: effectiveStorageFull,
-                        syncError: effectiveSyncError,
-                        isSyncing: effectiveIsSyncing,
-                        onSyncNow: { triggerSyncNow() },
-                        onOpenDiagnostics: { openDiagnostics() }
-                    )
+                    partnerPage(preselectedTripID: preselectedTripID)
                 }
+            case .invitePartner:
+                partnerPage(preselectedTripID: nil)
             case .sharedPerson(let id):
                 if let peopleSharing { SharePersonPage(sharing: peopleSharing, personID: id) }
             case .aiModel:
@@ -402,6 +400,20 @@ struct SettingsPage: View {
             syncFeedbackTask?.cancel()
             syncFeedbackTask = nil
         }
+    }
+
+    /// Today's page for sharing with one partner.
+    private func partnerPage(preselectedTripID: String?) -> some View {
+        PhoneSharingManageView(
+            preselectedTripID: preselectedTripID,
+            partnerFace: effectivePartnerFace,
+            lastSync: effectiveLastSync,
+            storageFull: effectiveStorageFull,
+            syncError: effectiveSyncError,
+            isSyncing: effectiveIsSyncing,
+            onSyncNow: { triggerSyncNow() },
+            onOpenDiagnostics: { openDiagnostics() }
+        )
     }
 
     // MARK: - Sections
