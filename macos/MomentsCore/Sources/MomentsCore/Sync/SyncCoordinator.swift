@@ -1995,8 +1995,12 @@ public final class SyncCoordinator {
         // Decided before anything is let go, while every photo is known.
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
+        // Words edited and then deleted before the edit was sent (it waited
+        // for its box, or offline): the queued save has nothing left to send,
+        // and must not hide the deletion.
         let missingKeys = state.allBaseKeys().filter {
-            $0.type.spaces.contains(space) && !isIgnored($0) && !present.contains($0) && pending.pending($0) == nil
+            $0.type.spaces.contains(space) && !isIgnored($0) && !present.contains($0)
+                && (pending.pending($0) == nil || (pending.hasPendingSave($0) && $0.type.spec.fields.contains(where: \.isAuthoredText)))
         }
         for key in bucketed(missingKeys, key: { $0 }) {
             guard exitedSaves[key] == nil, let base = state.base(for: key), accounts.canEdit(base) else { continue }
@@ -2970,9 +2974,7 @@ public final class SyncCoordinator {
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
-                || unfinishedWords?.holds($0, deleting: false, now: now) == true
-        }, holdingDeletes: {
-            unfinishedWords?.holds($0, deleting: true, now: now) == true
+                || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
     }
 
@@ -3125,7 +3127,7 @@ public final class SyncCoordinator {
                 guard holdLocalSave?(change.key) != true else { continue }
                 // Asked again after the words were read: writing may have
                 // started since the queue was looked through.
-                if unfinishedWords?.holds(change.key, deleting: false, now: now) == true { continue }
+                if unfinishedWords?.holds(change.key, now: now) == true { continue }
                 let wire = accounts.toWire(record)
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)

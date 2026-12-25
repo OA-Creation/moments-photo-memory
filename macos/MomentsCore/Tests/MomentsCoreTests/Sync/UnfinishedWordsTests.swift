@@ -46,7 +46,7 @@ final class UnfinishedWordsTests: XCTestCase {
 
     /// An autosave, as the editors do it: named first, then in the library.
     private func autosave(_ text: String, id: String = "m", photo: String = "p", at seconds: Double, on device: ModelDevice, box: String = "box") {
-        writing.typed(in: box, isEmpty: text.isEmpty)
+        writing.typed(in: box)
         let row: SyncRecord = F.memory(id, media: photo, text: text, at: seconds)
         writing.willSave([row.key], in: box)
         device.kind == .phone ? device.phoneWrite(row) : device.macEdit(row)
@@ -107,33 +107,46 @@ final class UnfinishedWordsTests: XCTestCase {
         XCTAssertEqual(herMac.text(of: "m"), "old")
     }
 
-    // MARK: Emptied boxes
+    // MARK: Deleting
 
-    /// The text is cleared, and the pause takes the memory out of the library.
-    func testAnEmptiedBoxDeletesHerCopyOnlyWhenItIsLeft() {
-        write(on: hisPhone)
-        writing.typed(in: "box", isEmpty: true)
-        writing.willSave([], removing: [words], in: "box")
-        hisPhone.phoneDelete(words)
+    /// Typed, paused, cleared, left. One pass takes the memory away from her,
+    /// though the held save was still in the queue; also on her photo, where
+    /// the scope does not notice.
+    func testLeavingAnEmptiedBoxDeletesTheMemoryInOnePass() throws {
+        herMac.macEdit(F.media("hers", trip: "a"))
         settle()
-        XCTAssertEqual(herMac.text(of: "m"), "old")
-        XCTAssertTrue(writing.holds(words, deleting: true, now: Date().addingTimeInterval(24 * 3600)), "not even after a day")
-        XCTAssertNil(writing.nextIdleRelease())
-        writing.left("box")
+        hisMac.macEdit(F.memory("on hers", media: "hers", text: "old", at: 10))
         settle()
-        XCTAssertNil(herMac.text(of: "m"))
+        XCTAssertEqual(herMac.text(of: "on hers"), "old")
+        write(on: hisMac)
+        for (id, photo) in [("m", "p"), ("on hers", "hers")] {
+            autosave("unfin", id: id, photo: photo, at: 20, on: hisMac)
+            hisMac.macSync()
+            // The pause after clearing puts the earlier words back.
+            autosave("old", id: id, photo: photo, at: 21, on: hisMac)
+            hisMac.macSync()
+            herMac.macSync()
+            XCTAssertEqual(herMac.text(of: id), "old")
+            hisMac.local.remove(SyncRecordKey(.memory, id))
+            writing.left("box")
+            hisMac.macSync()
+            herMac.macSync()
+            XCTAssertNil(herMac.text(of: id), id)
+        }
+        settle()
+        XCTAssertTrue(hisMac.nothingQueued)
+        XCTAssertNil(hisMac.text(of: "on hers"), "it does not come back")
     }
 
-    func testOnTheMacAnEmptiedBoxWaitsToo() {
-        write(on: hisMac)
-        writing.typed(in: "box", isEmpty: true)
-        writing.willSave([], removing: [words], in: "box")
-        hisMac.local.remove(words)
+    func testOnThePhoneAnEmptiedBoxDeletesTheMemoryWhenItIsLeft() {
+        write(on: hisPhone)
+        autosave("unfin", at: 20, on: hisPhone)
         settle()
-        XCTAssertEqual(herMac.text(of: "m"), "old")
         writing.left("box")
+        hisPhone.phoneDelete(words)
         settle()
         XCTAssertNil(herMac.text(of: "m"))
+        XCTAssertFalse(everyWordInICloud().contains("unfin"))
     }
 
     // MARK: A box nobody types in
@@ -144,12 +157,12 @@ final class UnfinishedWordsTests: XCTestCase {
         autosave("left open", at: 20, on: hisPhone)
         let due: Date = try XCTUnwrap(writing.nextIdleRelease())
         XCTAssertEqual(due.timeIntervalSince(start), UnfinishedWords.idleLimit, accuracy: 5)
-        XCTAssertTrue(writing.holds(words, deleting: false, now: due.addingTimeInterval(-1)))
+        XCTAssertTrue(writing.holds(words, now: due.addingTimeInterval(-1)))
         for link in hisPhone.links { link.driver.send(now: due) }
         settle()
         XCTAssertEqual(herMac.text(of: "m"), "left open")
-        writing.typed(in: "box", isEmpty: false, now: due.addingTimeInterval(60))
-        XCTAssertTrue(writing.holds(words, deleting: false, now: due.addingTimeInterval(61)))
+        writing.typed(in: "box", now: due.addingTimeInterval(60))
+        XCTAssertTrue(writing.holds(words, now: due.addingTimeInterval(61)))
     }
 
     // MARK: Two boxes
@@ -283,20 +296,12 @@ final class UnfinishedWordsTests: XCTestCase {
     // MARK: The list
 
     func testABoxIsGoneOnceItIsLeft() {
-        writing.typed(in: "box", isEmpty: false)
+        writing.typed(in: "box")
         XCTAssertFalse(writing.left("box"), "nothing was saved, so nothing waited")
         writing.willSave([words], in: "box")
         XCTAssertTrue(writing.left("box"))
         XCTAssertFalse(writing.left("box"))
-        XCTAssertFalse(writing.holds(words, deleting: false))
+        XCTAssertFalse(writing.holds(words))
         XCTAssertNil(writing.nextIdleRelease())
-    }
-
-    /// A held change takes no room in a batch.
-    func testHeldChangesDoNotKeepOthersBack() {
-        var queue = SyncPendingQueue()
-        queue.enqueueDelete(SyncRecordKey(.memory, "a"))
-        queue.enqueueDelete(SyncRecordKey(.memory, "b"))
-        XCTAssertEqual(queue.nextBatch(limit: 1, holdingDeletes: { $0.id == "a" }).map(\.key.id), ["b"])
     }
 }

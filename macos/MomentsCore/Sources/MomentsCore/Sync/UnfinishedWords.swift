@@ -13,8 +13,13 @@ import Foundation
 /// more, and the next launch sends what the queue and the library hold.
 ///
 /// A `box` is one open writing field; two windows may write in the same
-/// memory. The editors name a memory here before they save it. Any thread may
+/// memory. An editor names a memory here before it saves it. Any thread may
 /// ask.
+///
+/// Deletions never wait here, as taking a photo or a chapter out of the share
+/// is one too. So a box emptied for a moment must not delete a memory that
+/// was there before: the editor puts the earlier words back into the library
+/// until the box is left.
 public final class UnfinishedWords: @unchecked Sendable {
     /// A box nobody types in counts as finished after this long, so a field
     /// left open on a Mac cannot keep words back for days. The next keystroke
@@ -22,14 +27,9 @@ public final class UnfinishedWords: @unchecked Sendable {
     public static let idleLimit: TimeInterval = 10 * 60
 
     private struct Box {
-        var saved = Set<SyncRecordKey>()
-        var removed = Set<SyncRecordKey>()
-        var isEmpty = false
+        var words = Set<SyncRecordKey>()
         var lastTyped: Date
-
-        /// An emptied box waits until it is left: clearing the text and
-        /// walking away must not delete what the partner has.
-        func isOpen(at now: Date) -> Bool { isEmpty || now < lastTyped.addingTimeInterval(UnfinishedWords.idleLimit) }
+        var idleAt: Date { lastTyped.addingTimeInterval(UnfinishedWords.idleLimit) }
     }
 
     private let lock = NSLock()
@@ -37,42 +37,29 @@ public final class UnfinishedWords: @unchecked Sendable {
 
     public init() {}
 
-    /// The person typed in `box`, which is now empty or not.
-    public func typed(in box: String, isEmpty: Bool, now: Date = Date()) {
-        lock.withLock {
-            boxes[box, default: Box(lastTyped: now)].lastTyped = now
-            boxes[box]?.isEmpty = isEmpty
-        }
+    /// The person typed in `box`.
+    public func typed(in box: String, now: Date = Date()) {
+        lock.withLock { boxes[box, default: Box(lastTyped: now)].lastTyped = now }
     }
 
-    /// An autosave of `box` is about to write or remove these records.
-    public func willSave(_ saved: Set<SyncRecordKey>, removing removed: Set<SyncRecordKey> = [], in box: String, now: Date = Date()) {
-        lock.withLock {
-            boxes[box, default: Box(lastTyped: now)].saved.formUnion(saved)
-            boxes[box]?.removed.formUnion(removed)
-        }
+    /// An autosave of `box` is about to write these records.
+    public func willSave(_ words: Set<SyncRecordKey>, in box: String, now: Date = Date()) {
+        lock.withLock { boxes[box, default: Box(lastTyped: now)].words.formUnion(words) }
     }
 
     /// The person left `box`. Returns whether something waited for that, so a
     /// sync is due.
     @discardableResult
     public func left(_ box: String) -> Bool {
-        lock.withLock {
-            guard let gone = boxes.removeValue(forKey: box) else { return false }
-            return !gone.saved.isEmpty || !gone.removed.isEmpty
-        }
+        lock.withLock { boxes.removeValue(forKey: box)?.words.isEmpty == false }
     }
 
-    /// Whether this change waits for its box. Taking a photo or a chapter out
-    /// of the share also deletes its words from the zone; that never waits,
-    /// only a deletion made by the box itself does.
-    public func holds(_ key: SyncRecordKey, deleting: Bool, now: Date = Date()) -> Bool {
+    /// Whether a save of this record waits for its box.
+    public func holds(_ key: SyncRecordKey, now: Date = Date()) -> Bool {
         lock.withLock {
             guard !boxes.isEmpty else { return false }
             return boxes.values.contains { box in
-                guard box.isOpen(at: now) else { return false }
-                let named = deleting ? box.removed : box.saved
-                return named.contains(key) || named.contains { Self.isVersion(key, of: $0) }
+                now < box.idleAt && (box.words.contains(key) || box.words.contains { Self.isVersion(key, of: $0) })
             }
         }
     }
@@ -80,10 +67,7 @@ public final class UnfinishedWords: @unchecked Sendable {
     /// When the next box counts as finished without being left; nil when none
     /// will. A sync is due then.
     public func nextIdleRelease(after now: Date = Date()) -> Date? {
-        lock.withLock {
-            boxes.values.filter { !$0.isEmpty && $0.isOpen(at: now) && !($0.saved.isEmpty && $0.removed.isEmpty) }
-                .map { $0.lastTyped.addingTimeInterval(Self.idleLimit) }.min()
-        }
+        lock.withLock { boxes.values.filter { !$0.words.isEmpty && now < $0.idleAt }.map(\.idleAt).min() }
     }
 
     /// The versions a merge keeps (``SyncMerger``) are named after their
