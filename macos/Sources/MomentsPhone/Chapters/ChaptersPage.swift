@@ -301,7 +301,7 @@ struct ChaptersPage: View {
                                     }
                                     // A chapter received from the partner never offers sharing (PS-6 menu policy).
                                     if PeopleSharingText.showsPeople(peopleSharing) {
-                                        if menuPolicy.showsRename && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                        if PeopleSharingText.canChoosePeople(peopleSharing) && menuPolicy.showsRename && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
                                             Divider()
                                             Button { chapterToShare = card } label: {
                                                 Label(String(localized: "Share this chapter", table: "Settings"), systemImage: "person.badge.plus")

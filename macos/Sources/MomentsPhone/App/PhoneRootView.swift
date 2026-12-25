@@ -482,6 +482,7 @@ private struct PhoneSessionView: View {
                         .environment(session.people)
                         .environment(session.daily)
                         .environment(session.exportService)
+                        .environment(\.peopleSharing, session.peopleSharing)
                         .environment(\.recentPeople, session.people.recentPeople)
                         .environment(\.writingSupplementary) { (photoID: String) in
                             session.actions.writingSupplementary(for: photoID)

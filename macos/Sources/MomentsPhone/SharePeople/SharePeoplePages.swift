@@ -11,6 +11,7 @@ struct SharePeoplePage: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var steps = PeopleSharingSteps()
     @State private var isChoosingChapters = false
+    @State private var withdrawing: SharePeopleAsked?
     @State private var chaptersForLink: Set<String> = []
 
     var body: some View {
@@ -36,6 +37,7 @@ struct SharePeoplePage: View {
             }
         }
         .sharePeopleLinkSheet(steps)
+        .sharePeopleQuestion($withdrawing) { (answered: SharePeopleAsked) in run(.withdraw(answered.personID)) }
     }
 
     private var ownChapters: [ChapterCard] {
@@ -65,7 +67,10 @@ struct SharePeoplePage: View {
                 SharePeopleRowButton(
                     title: String(localized: "Withdraw", table: "Sharing"), label: line,
                     identifier: "sharePeople.withdraw.\(person.id.key)", isRunning: steps.running == .withdraw(person.id)
-                ) { run(.withdraw(person.id)) }
+                ) {
+                    withdrawing = SharePeopleAsked(question: PeopleSharingText.withdrawQuestion(line: line), personID: person.id, tripID: nil)
+                }
+                .disabled(steps.isBusy)
             }
         case .left:
             SharePeopleRow(title: name, line: PeopleSharingText.line(for: person)) {
@@ -141,12 +146,12 @@ struct SharePersonPage: View {
         .onChange(of: person == nil) { (_: Bool, isGone: Bool) in if isGone { dismiss() } }
         .sheet(isPresented: $isAddingChapters) {
             PhoneShareChaptersPickerView(ownChapters: chaptersToAdd, sharedIDs: []) { (chosen: Set<String>, _: Set<String>) in
-                for tripID in chosen { try? sharing.setTrip(tripID, shared: true, with: personID) }
+                if !chosen.isEmpty { run(.chapters(chosen, shared: true, with: [personID])) }
             }
         }
         .sharePeopleQuestion($asked) { (answered: SharePeopleAsked) in
             if let tripID = answered.tripID {
-                try? sharing.setTrip(tripID, shared: false, with: answered.personID)
+                run(.chapters([tripID], shared: false, with: [answered.personID]))
             } else {
                 run(.stop(answered.personID))
             }
@@ -204,7 +209,7 @@ struct SharePersonPage: View {
                 .accessibilityIdentifier("sharePeople.addChapters")
                 .sharePeopleRow()
             }
-        } header: { Text(verbatim: "\(title) · \(person.tripIDs.count)").sharePeopleHeader() }
+        } header: { Text(verbatim: "\(title) · \(shared.count)").sharePeopleHeader() }
         .disabled(person.state == .closing || steps.isBusy)
     }
 
@@ -274,7 +279,7 @@ struct JoinShareCard: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .close) { sharing.dismissInvitation() }.accessibilityIdentifier("sharePeople.join.close")
+                    Button(role: .close) { sharing.dismissInvitation() }.disabled(steps.isBusy).accessibilityIdentifier("sharePeople.join.close")
                 }
             }
             .accessibilityIdentifier("sharePeople.joinCard")

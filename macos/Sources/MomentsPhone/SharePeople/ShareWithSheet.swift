@@ -20,6 +20,7 @@ struct ShareWithSheet: View {
             person.isMine && (person.state == .joined || person.state == .closing)
         }
     }
+    private var isGone: Bool { !shelf.cards.contains { (other: ChapterCard) -> Bool in other.id == card.id } }
     /// Those chosen who can still be given the chapter.
     private var picked: [SharedPerson] {
         joined.filter { (person: SharedPerson) -> Bool in chosen.contains(person.id) && person.state == .joined && !sees(person) }
@@ -72,9 +73,12 @@ struct ShareWithSheet: View {
             .accessibilityIdentifier("sharePeople.pick")
             .sharePeopleQuestion($asked) { (answered: SharePeopleAsked) in
                 guard let tripID = answered.tripID else { return }
-                try? sharing.setTrip(tripID, shared: false, with: answered.personID)
+                chosen.remove(answered.personID)
+                run(.chapters([tripID], shared: false, with: [answered.personID]))
             }
             .sharePeopleLinkSheet(steps)
+            // Deleted meanwhile, here or on another device: nothing to share.
+            .onChange(of: isGone) { (_: Bool, gone: Bool) in if gone { dismiss() } }
         }
         .phoneSheetFillsScreen()
     }
@@ -152,15 +156,13 @@ struct ShareWithSheet: View {
         Task { await steps.run(step, with: sharing) }
     }
 
-    /// Whoever left or was stopped meanwhile stays unshared, and the list
-    /// shows it; the page closes only when everybody chosen has the chapter.
+    /// Closes once everybody chosen has the chapter. Who could not get it
+    /// stays ticked; who left meanwhile is gone from the list.
     private func share() {
-        var all = true
-        for person in picked {
-            do { try sharing.setTrip(card.id, shared: true, with: person.id) } catch { all = false }
+        let ids: Set<SharedPerson.ID> = Set(picked.map(\.id))
+        Task {
+            if await steps.run(.chapters([card.id], shared: true, with: ids), with: sharing) { dismiss() }
         }
-        chosen = []
-        if all { dismiss() }
     }
 }
 
