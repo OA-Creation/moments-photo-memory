@@ -90,10 +90,16 @@ extension CloudSyncEngine.ZoneSlot {
     /// May be added to an engine that has read past the zone already.
     var joinsLate: Bool { space == .circle || guest != nil }
 
-    /// A guest zone somebody is in, with something in it not read here.
+    /// A guest zone counts only while somebody is in it. Before that and after
+    /// it ended it is never read, and nothing may wait for that.
+    var isInUse: Bool {
+        guard let guest else { return true }
+        return guest.otherAccountID != nil && !didEndShare && !state.isZonePendingDeletion
+    }
+
+    /// A guest zone with something in it not read here.
     var guestOwesRead: Bool {
-        guard let guest, guest.owesRead, guest.otherAccountID != nil else { return false }
-        return formats?.needsUpdate != true && !didEndShare && !state.isZonePendingDeletion
+        guest?.owesRead == true && isInUse && formats?.needsUpdate != true
     }
 
     var hasSharedChanges: Bool {
@@ -192,12 +198,13 @@ extension CloudSyncEngine {
 
     /// Of what a fetch brought, what may be applied now. CloudKit's engine
     /// reads every zone of the database, also one still shut, and does not
-    /// bring the same again. The direct read of a shut zone has not started,
-    /// so its token, or the lack of one, is still before all this.
+    /// bring the same again. A direct read does: its token stays before what
+    /// was left out, also when the zone shuts while it runs (`all` is false).
     func admitted(
         _ modifications: [CKRecord], _ deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
-    ) -> (modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]) {
-        guard slots.contains(where: { $0.guest != nil }) else { return (modifications, deletions) }
+    ) -> (modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)], all: Bool) {
+        guard slots.contains(where: { $0.guest != nil }) else { return (modifications, deletions, true) }
+        var all = true
         var shares = Set<CKRecordZone.ID>()
         func passes(_ zoneID: CKRecordZone.ID, _ type: CKRecord.RecordType) -> Bool {
             guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return true }
@@ -205,15 +212,17 @@ extension CloudSyncEngine {
                 shares.insert(zoneID)
                 return false
             }
-            if slot.isShut { guest.owesRead = true }
-            return !slot.isShut
+            guard slot.isShut else { return true }
+            guest.owesRead = true
+            all = false
+            return false
         }
         let kept = modifications.filter { (record: CKRecord) -> Bool in passes(record.recordID.zoneID, record.recordType) }
         let gone = deletions.filter { (deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool in
             passes(deletion.id.zoneID, deletion.type)
         }
         for zoneID in shares { onGuestZone?(zoneID, .shareChanged) }
-        return (kept, gone)
+        return (kept, gone, all)
     }
 
     /// The zone is gone for good. What it held stays known, for whoever

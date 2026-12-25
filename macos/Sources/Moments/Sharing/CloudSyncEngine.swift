@@ -3658,7 +3658,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
         explicitDeletions: Bool = true
     ) -> Bool {
-        let (modifications, deletions) = admitted(modifications, deletions)
+        let (modifications, deletions, all) = admitted(modifications, deletions)
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
@@ -4002,7 +4002,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             emitOrQueueArrivals(committed)
         }
-        return durableApply
+        return durableApply && all
     }
 
     private func beginDirectReadArrivalBatch() {
@@ -4704,7 +4704,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     ) -> Bool {
         let formatsComplete = drainedAllPages && missing == 0
         if drainedAllPages, !libraryOwesASave { noteZoneRead(slot, unread: libraryMissing == 0 ? [] : unreadPhotos) }
-        let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && slot.formats?.needsUpdate != true
+        let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && !slot.isShut
         var clearedInitialFetch = false
         var isFirstRead = false
         if zoneListingComplete {

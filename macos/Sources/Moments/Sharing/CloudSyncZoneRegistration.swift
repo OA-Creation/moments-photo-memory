@@ -162,7 +162,7 @@ extension CloudSyncEngine {
     /// The zones other people can read, and which of them were read to the
     /// end since launch.
     var sharedZoneReads: SharedZoneReads {
-        let shared: [ZoneSlot] = slotsByZoneID.values.filter { $0.space == .shared || $0.space == .circle }
+        let shared: [ZoneSlot] = slotsByZoneID.values.filter { ($0.space == .shared || $0.space == .circle) && $0.isInUse }
         return SharedZoneReads(
             wanted: Set(shared.map(\.zoneID)),
             read: Set(shared.filter(\.wasReadSinceStart).map(\.zoneID))

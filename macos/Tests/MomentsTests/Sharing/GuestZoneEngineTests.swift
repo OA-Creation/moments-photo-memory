@@ -159,6 +159,61 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The zone shuts while its records are on their way: what was left out
+    /// comes again, from a listing and from a page alike.
+    func testNothingIsLostWhenTheZoneShutsDuringARead() async throws {
+        let theirs = try photo(of: "_synthetic-guest")
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [theirs])
+        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        let zone = guestZone
+        let hits = OSAllocatedUnfairLock(initialState: 0)
+        fake.pointReadHook.withLock {
+            $0 = {
+                guard await engine.testGuest(zone)?.isShut == false else { return }
+                hits.withLock { $0 += 1 }
+                try await engine.setZonePendingDeletion(true, zoneID: zone)
+            }
+        }
+        await passes(engine, 6)
+        XCTAssertEqual(hits.withLock { $0 }, 1, "It shut while the photo was read")
+        XCTAssertFalse(try hasPhoto())
+        let page = await engine.testApplyDirectReadPage(zoneID: zone, modifications: [theirs], tokenData: Data([1]))
+        XCTAssertFalse(page, "The token must not move past what was left out")
+        var guest = await engine.testGuest(zone)
+        XCTAssertEqual(guest?.owesRead, true)
+
+        fake.pointReadHook.withLock { $0 = nil }
+        try await engine.setZonePendingDeletion(false, zoneID: zone)
+        await passes(engine)
+        XCTAssertTrue(try hasPhoto())
+        guest = await engine.testGuest(zone)
+        XCTAssertEqual(guest?.owesRead, false)
+        await engine.stop()
+    }
+
+    /// An invitation nobody answered, or a zone that is over, must not make
+    /// the app think it does not know yet what others can see.
+    func testOnlyAZoneSomebodyIsInHasToBeRead() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine)
+        var reads = await engine.sharedZoneReads
+        XCTAssertEqual(reads.wanted, [sharedZone])
+        XCTAssertTrue(reads.isDone)
+        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        await engine.refreshGuestSlots()
+        reads = await engine.sharedZoneReads
+        XCTAssertEqual(reads.wanted, [sharedZone, guestZone])
+        XCTAssertFalse(reads.isDone)
+        await passes(engine, 6)
+        reads = await engine.sharedZoneReads
+        XCTAssertTrue(reads.isDone)
+        await engine.stop()
+    }
+
     /// After a restart the own zone is read before the guest zone again.
     func testARestartReadsTheOwnZoneFirst() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
