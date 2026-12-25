@@ -388,4 +388,20 @@ final class UnfinishedWordsTests: XCTestCase {
         XCTAssertTrue(queue.savesBeingWritten().isEmpty)
         XCTAssertTrue(queue.hasChangesToSend())
     }
+
+    /// A second window finishes the memory and keeps the first one's half
+    /// sentence as an earlier version: the first box still holds that.
+    func testAnEarlierVersionWaitsForEveryBoxThatWritesTheMemory() {
+        let list = UnfinishedWords()
+        let memory = SyncRecordKey(.memory, "m")
+        let version = SyncRecordKey(.memoryRevision, "v")
+        list.typed(in: "first")
+        list.willSave([memory], in: "first")
+        list.typed(in: "second")
+        list.willKeep(version, of: memory)
+        list.left("second")
+        XCTAssertTrue(list.holds(version))
+        list.left("first")
+        XCTAssertFalse(list.holds(version))
+    }
 }

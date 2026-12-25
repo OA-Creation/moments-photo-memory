@@ -59,6 +59,14 @@ public final class UnfinishedWords: @unchecked Sendable {
         lock.withLock { boxes[box, default: Box(lastTyped: now)].words.formUnion(words) }
     }
 
+    /// A save is about to keep these words as an earlier version of a memory.
+    /// Another box may still be writing them, so it keeps the version too.
+    public func willKeep(_ version: SyncRecordKey, of words: SyncRecordKey) {
+        lock.withLock {
+            for (id, box) in boxes where box.words.contains(words) { boxes[id]?.words.insert(version) }
+        }
+    }
+
     /// The person left `box`. Returns whether something waited for that, and
     /// says so with ``released``.
     @discardableResult

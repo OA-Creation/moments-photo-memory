@@ -13,6 +13,9 @@ final class WritingBox {
     /// The words other devices may have: what the library held before the
     /// first key of this sitting. Nil when there was no memory.
     private var wordsBefore: String?
+    /// Words from elsewhere that this box saved over while its draft hid them.
+    /// The person never saw them, so emptying the box puts them back.
+    private(set) var unseenWords: String?
 
     init(list: UnfinishedWords = .shared) {
         self.list = list
@@ -30,9 +33,11 @@ final class WritingBox {
     }
 
     /// The box is about to replace words that came from elsewhere meanwhile:
-    /// those are what other devices have. Nil when the memory was deleted there.
-    func found(_ text: String?) {
+    /// those are what other devices have. Nil when the memory was deleted
+    /// there. `isShown` when the field shows them, so the person knows them.
+    func found(_ text: String?, isShown: Bool = false) {
         wordsBefore = text
+        unseenWords = isShown ? nil : text
     }
 
     /// Called before the library saves these records of a pause in typing.
@@ -40,8 +45,14 @@ final class WritingBox {
         list.willSave(words, in: id)
     }
 
+    /// A save is about to keep the memory's words as an earlier version.
+    func willKeep(_ version: SyncRecordKey, of words: SyncRecordKey) {
+        list.willKeep(version, of: words)
+    }
+
     /// The person is done here. Called after the last save.
     func left() {
+        unseenWords = nil
         list.left(id)
     }
 
@@ -72,10 +83,10 @@ final class WritingBox {
     /// until the box is left. One that changed from elsewhere is not touched.
     func pausedEmpty(_ memory: Memory?, baseline: LibraryMemorySnapshot?) -> EmptyPause {
         guard let memory, Self.isUnchanged(memory, since: baseline) else { return .keep }
-        guard let wordsBefore else { return .remove }
-        guard memory.text != wordsBefore else { return .keep }
+        guard let earlier = unseenWords ?? wordsBefore else { return .remove }
+        guard memory.text != earlier else { return .keep }
         willSave([SyncRecordKey(.memory, memory.id)])
-        memory.text = wordsBefore
+        memory.text = earlier
         memory.updatedAt = .now
         memory.updatedBy = MomentsAccount.localID
         memory.revision += 1

@@ -4282,11 +4282,12 @@ struct MemoryEditor: View {
                     // perhaps newer words from elsewhere: those are edited now.
                     if wasEdited, storedMemory?.text != baseline?.text {
                         keptPreviousText = false
-                        box.found(storedMemory?.text)
+                        box.found(storedMemory?.text, isShown: true)
                     }
                     baseline = storedMemory.map(LibraryMemorySnapshot.init(memory:))
                     wasEdited = true
                 }
+                takeOverBox()
                 box.typed(stored: storedMemory?.text)
                 state.setDraft(newValue, for: item)
                 if !shouldDeferAutosave {
@@ -4487,7 +4488,7 @@ struct MemoryEditor: View {
                         state.floatingMemoryItemID = item.id
                     } else {
                         if state.memoryLineFocusedID == item.id { state.memoryLineFocusedID = nil }
-                        finishEditing()
+                        if isFloatingHere { handOverToCard() } else { finishEditing() }
                         closeCardUnlessFocused()
                     }
                     return
@@ -4536,8 +4537,11 @@ struct MemoryEditor: View {
         let id = item.id
         let state = state
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus,
-                  state.memoryLineFocusedID != id else { return }
+            let isOver: Bool = !state.floatingMemoryHasFocus && state.memoryLineFocusedID != id
+            if isOver || state.floatingMemoryItemID != id {
+                state.takeHandedOver(for: id)?.left()
+            }
+            guard state.floatingMemoryItemID == id, isOver else { return }
             state.floatingMemoryItemID = nil
             state.floatingMemoryLayoutText = nil
             if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
@@ -4563,16 +4567,36 @@ struct MemoryEditor: View {
         return state != .waitingForPartner
     }
 
+    /// The card of this line takes the focus, and the person writes on there:
+    /// what the line got is saved as at a pause.
+    private func handOverToCard() {
+        let text = state.draft(for: item)
+        guard wasEdited, !shouldDeferAutosave, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return finishEditing()
+        }
+        saveTask?.cancel()
+        if persist(text, isPause: true) { wasEdited = false }
+        state.handOver(box, for: item.id)
+        box = WritingBox()
+    }
+
+    private func takeOverBox() {
+        if floats, let handed = state.takeHandedOver(for: item.id) { box = handed }
+    }
+
     /// Saves now and, when words were added, hands them to the AI.
     private func finishEditing() {
         saveTask?.cancel()
-        defer { box.left() }
+        takeOverBox()
         // A draft this field never typed belongs to the other field showing
         // the same photo (grid and viewer), which saves it itself.
-        guard wasEdited else { return }
+        guard wasEdited else { return box.left() }
         let text = state.draft(for: item)
         // No "Saved" mark (or AI step) when the save failed: the strip says so.
+        // The library still holds the half sentence of the last pause then, so
+        // the box keeps it here.
         guard persist(text) else { return }
+        box.left()
         guard let before = textAtFocus else { return }
         textAtFocus = nil
         guard before.trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
@@ -4590,9 +4614,9 @@ struct MemoryEditor: View {
     /// choose not to quit.
     private func saveBeforeQuit() {
         saveTask?.cancel()
-        defer { box.left() }
-        guard wasEdited else { return }
-        persist(state.draft(for: item))
+        takeOverBox()
+        guard !wasEdited || persist(state.draft(for: item)) else { return }
+        box.left()
     }
 
     private func scheduleSave(_ newText: String) {
@@ -4611,14 +4635,17 @@ struct MemoryEditor: View {
         let stored = memory.map(LibraryMemorySnapshot.init(memory:))
         if let stored, !stored.isAuthoredByCurrentUser { return true }
         let isEmpty = newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if isPause, isEmpty {
-            // The draft stays, so the field stays empty.
+        if isEmpty, isPause || box.unseenWords != nil {
+            // At a pause the draft stays, so the field stays empty.
             switch box.pausedEmpty(memory, baseline: baseline) {
             case .keep:
+                if !isPause { state.clearDraft(for: item) }
                 return true
             case .putBack:
                 baseline = memory.map(LibraryMemorySnapshot.init(memory:))
-                return modelContext.saveOrReport()
+                guard modelContext.saveOrReport() else { return false }
+                if !isPause { state.clearDraft(for: item) }
+                return true
             case .remove:
                 break
             }
@@ -4670,7 +4697,7 @@ struct MemoryEditor: View {
             )
             modelContext.insert(version)
             earlierVersion = version
-            box.found(memory.text)
+            if memory.text != baseline?.text { box.found(memory.text) }
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
@@ -4732,9 +4759,10 @@ struct MemoryEditor: View {
         // (a later edit is not mistaken for someone else's). On failure the
         // draft stays in LibraryViewState, so nothing typed is lost.
         baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
-        if isPause, let savedMemory {
-            box.willSave([SyncRecordKey(.memory, savedMemory.id)])
-            if let earlierVersion { box.willSave([SyncRecordKey(.memoryRevision, earlierVersion.id)]) }
+        if let savedMemory {
+            let key = SyncRecordKey(.memory, savedMemory.id)
+            if isPause { box.willSave([key]) }
+            if let earlierVersion { box.willKeep(SyncRecordKey(.memoryRevision, earlierVersion.id), of: key) }
         }
         guard modelContext.saveOrReport() else { return false }
         state.clearDraft(for: item)

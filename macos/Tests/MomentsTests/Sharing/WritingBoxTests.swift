@@ -91,6 +91,21 @@ final class WritingBoxTests: XCTestCase {
         XCTAssertEqual(box.pausedEmpty(memory, baseline: stored), .remove)
     }
 
+    /// The person never saw words the box saved over, so an emptied box gives
+    /// them back, also after its own words went out meanwhile.
+    func testUnseenWordsComeBackUntilTheFieldShowsThem() {
+        let box = WritingBox(list: list)
+        pause(with: "befo", in: box)
+        box.found("from the phone")
+        memory.text = "befor"
+        list.leaveAll()
+        box.typed(stored: memory.text)
+        XCTAssertEqual(box.pausedEmpty(memory, baseline: stored), .putBack)
+        XCTAssertEqual(memory.text, "from the phone")
+        box.found(memory.text, isShown: true)
+        XCTAssertNil(box.unseenWords)
+    }
+
     /// However a field goes away, its words must not wait for it.
     func testABoxThatIsGoneHoldsNothing() {
         var box: WritingBox? = WritingBox(list: list)
