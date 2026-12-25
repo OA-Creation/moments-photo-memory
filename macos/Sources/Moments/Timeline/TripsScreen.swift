@@ -49,6 +49,7 @@ struct TripsScreen: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(\.peopleSharing) private var peopleSharing
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     /// The card to scroll back to when leaving a trip.
@@ -1067,6 +1068,12 @@ struct TripsScreen: View {
     }
 
     private func shareSuggestedTrip(_ chapterID: String) {
+        if PeopleSharingText.showsPeople(peopleSharing) {
+            // Nothing is shared before the person says with whom: the open
+            // chapter's Share button asks.
+            openChapter(chapterID)
+            return
+        }
         if SmartShareSuggestionStore.confirmShare(chapterID: chapterID, sharing: sharing, openSettings: { openSettings() }) {
             withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
                 dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismiss(chapterID: chapterID)
@@ -3575,6 +3582,7 @@ private struct TripCoverCard: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(\.peopleSharing) private var peopleSharing
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isHovering = false
     @State private var isPickingCover = false
@@ -3619,7 +3627,8 @@ private struct TripCoverCard: View {
         .background(trip.isUnsorted ? Paper.well.opacity(0.6) : Paper.raised, in: shape)
         .modifier(ChapterCardPlacementReport(tripID: trip.isUnsorted ? nil : trip.id))
         .overlay(alignment: .topTrailing) {
-            if sharing?.isShared(tripID: trip.id) == true || sharing?.effectiveSharedTripIDs.contains(trip.id) == true {
+            if sharing?.isShared(tripID: trip.id) == true || sharing?.effectiveSharedTripIDs.contains(trip.id) == true
+                || SharePeople.isShared(trip.id, by: peopleSharing) {
                 SharedTripBadge().padding(8)
             }
         }
@@ -4058,6 +4067,7 @@ private struct TripDetailView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(\.peopleSharing) private var peopleSharing
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     @Environment(\.modelContext) private var modelContext
@@ -4718,7 +4728,14 @@ private struct TripDetailView: View {
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
-            if let model, let sharing, sharing.canOfferSharing {
+            if let model, let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
+                if !SharingChapterSelectionPresentation.shareableTrips([model]).isEmpty {
+                    ToolbarItem {
+                        SharePeopleButton(sharing: peopleSharing, tripID: model.id, tripName: realTitleForExternalSharing, photoIDs: trip.itemIDSet)
+                            .id(model.id)
+                    }
+                }
+            } else if let model, let sharing, sharing.canOfferSharing {
                 ToolbarItem {
                     TripShareButton(tripID: model.id, tripName: realTitleForExternalSharing)
                 }
