@@ -226,6 +226,90 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    // MARK: Ending
+
+    /// Also with the flag off, and offline first: then it syncs on.
+    func testStoppingWithOnePersonLeavesTheOthers() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let one = try await people.makeLink(tripIDs: ["oslo"]), other = try await people.makeLink(tripIDs: ["oslo"])
+        guard case .guest(let id) = one.person, case .guest(let otherID) = other.person else { return XCTFail("A zone each") }
+        controller.testGuestSharingEnabled = false
+        cloud.problem = .offline
+        await expect(.offline) { try await people.stop(with: one.person) }
+        var zones = await engine.registeredZoneIDs
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(people.people.map(\.state), [.joined, .waiting, .waiting])
+
+        cloud.problem = nil
+        try await people.withdraw(one.person)
+        zones = await engine.registeredZoneIDs
+        XCTAssertFalse(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(otherID)))
+        XCTAssertEqual(Set(cloud.zones.keys), [otherID])
+        XCTAssertEqual(Set(people.people.map(\.id)), [.first, other.person])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        XCTAssertNotNil(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.closedAt)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// Without iCloud at hand today's share stays, and the page is told why.
+    func testStoppingWithTheFirstPersonSaysWhatWentWrong() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        await expect(.refused) { try await controller.peopleSharing.stop(with: .first) }
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+        XCTAssertNil(controller.exitProblem, "Told once")
+        XCTAssertNil(controller.lastError)
+        await expect(.changed) { try await controller.peopleSharing.stop(with: .host("nobody")) }
+        await expect(.changed) { try await controller.peopleSharing.withdraw(.first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// They left today's share: nobody else is let into it.
+    func testANewLinkAfterTheFirstPersonLeftIsAZoneOfItsOwn() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: account),
+            settings: ownerSettings, phase: .invited)
+        XCTAssertEqual(people.people.first?.state, .left)
+        await expect(.changed) { _ = try await people.linkAgain(for: .first) }
+        XCTAssertThrowsError(try people.setTrip("oslo", shared: true, with: .first))
+        let link = try await people.newLink(for: .first)
+        guard case .guest = link.person else { return XCTFail("A zone of their own") }
+        XCTAssertEqual(people.people.last?.tripIDs, ["kyoto"])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// Another device sent a new link into the share the first person left:
+    /// it waits, although the settings still name them.
+    func testALinkSentIntoTheShareTheyLeftWaits() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testFetchOwnerShareOverride = { (_: CKRecordZone.ID) -> CKShare? in share }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(people.people.first?.state, .left)
+
+        controller.testPlanParticipantsOverride = { _ in
+            [InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)]
+        }
+        try await controller.testRefreshOwnerShare()
+        let first = try XCTUnwrap(people.people.first)
+        XCTAssertEqual(first.state, .waiting)
+        XCTAssertNil(first.accountID, "Nobody opened it yet")
+        XCTAssertNoThrow(try people.setTrip("oslo", shared: true, with: .first))
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     // MARK: Joining
 
     private var account: URL { folder.appending(path: "account") }

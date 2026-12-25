@@ -4673,6 +4673,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let engineAtStart = engine
         let generationAtStart = engineGeneration
         let batches = (fetchedBatches, sentBatches)
+        let guestHold: UUID? = slot.guest?.hold
         var token: CKServerChangeToken?
         #if DEBUG
         var drainedFakePages = false
@@ -4777,6 +4778,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 drainedAllPages: token != nil || drainedFakePages,
                 didApplyChanges: didApplyChanges
             )
+            if zoneListingComplete, let guestHold { slot.guest?.listedHold = guestHold }
             // The listing itself succeeded, but an incomplete library still
             // needs a retry. A record failure cannot prove zone deletion.
             if libraryMissing > 0, slot.state.isRebuildingEmptyLibrary {
