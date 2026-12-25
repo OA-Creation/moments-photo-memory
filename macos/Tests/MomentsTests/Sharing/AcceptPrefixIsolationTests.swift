@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import MomentsCore
 import SwiftData
@@ -153,6 +154,38 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(controller.testSettingsSnapshot.role, .none)
         XCTAssertEqual(controller.joining, .failed(SharingController.joinFailureMessage(for: stubError)))
         XCTAssertEqual(controller.lastError, "iCloud unavailable")
+    }
+
+    /// The invitation is an ordinary link, so its owner can open it too: that
+    /// must neither turn them into a participant of their own share nor use
+    /// the link up.
+    func testOwnerOpeningTheirOwnLinkChangesNothing() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let settingsStore = try SyncStateStore(folder: folder.appending(path: "own-link", directoryHint: .isDirectory))
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["trip-paris"]), role: .owner, zoneOwnerName: "acct-me")
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "acct-me", settingsStore: settingsStore, settings: settings
+        )
+        let phase = controller.phase
+
+        for (zoneOwner, ownerAccount) in [("zone", "acct-me"), (CKCurrentUserDefaultName, nil)] as [(String, String?)] {
+            let outcome = await controller.routeAndAccept(
+                SharingController.IncomingInvitation(
+                    zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: zoneOwner, ownerAccountID: ownerAccount
+                ),
+                acceptCloudShare: { XCTFail("the owner's own link must not be accepted") },
+                refreshAccountAfterAccept: { XCTFail("nothing to refresh") },
+                rebuildAndSync: { _ in XCTFail("nothing to rebuild") }
+            )
+            XCTAssertEqual(outcome, .ownInvitation)
+        }
+
+        XCTAssertEqual(controller.phase, phase)
+        XCTAssertNil(controller.joining)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
     }
 
     // MARK: - Circle invitation isolation (moments-circle-*)

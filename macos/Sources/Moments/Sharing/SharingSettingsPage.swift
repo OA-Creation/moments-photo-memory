@@ -934,10 +934,9 @@ private struct SharingLibrarySections: View {
                 defer { isInviting = false }
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let share = await sharing.shareForInvitation(tripIDs: trips),
-                      let item = sharing.invitationItem(for: share),
+                guard let link = await sharing.invitationLink(tripIDs: trips),
                       let view = anchor.view else { return }
-                NSSharingServicePicker(items: [item]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+                NSSharingServicePicker(items: [link]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
             }
         }
         .buttonStyle(.borderedProminent)

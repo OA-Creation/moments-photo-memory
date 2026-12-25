@@ -397,8 +397,8 @@ final class PhoneSharingManageTests: XCTestCase {
     }
 
     func testPhoneCloudShareSheetFactoryAndRouterSharingRequest() async throws {
-        let provider = NSItemProvider(object: "https://example.invalid/share" as NSString)
-        let controller = PhoneCloudShareSheet.makeActivityViewController(itemProvider: provider)
+        let link = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        let controller = PhoneCloudShareSheet.makeActivityViewController(link: link)
         XCTAssertNotNil(controller)
 
         let router = PhoneRouter()
@@ -476,7 +476,7 @@ final class PhoneSharingManageTests: XCTestCase {
         status.onPrepareShareInvitationItem = { tripIDs in
             calls += 1
             await withCheckedContinuation { resume = $0 }
-            return PhoneShareInvitationPayload(itemProvider: NSItemProvider(object: "https://example.invalid/share" as NSString), tripIDs: tripIDs)
+            return PhoneShareInvitationPayload(link: URL(string: "https://example.invalid/share"), tripIDs: tripIDs)
         }
 
         let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"]) }
@@ -489,7 +489,7 @@ final class PhoneSharingManageTests: XCTestCase {
         await first.value
         XCTAssertFalse(status.isPreparingInvitation)
         XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
-        XCTAssertNotNil(status.pendingInvitation?.itemProvider)
+        XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://example.invalid/share")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {

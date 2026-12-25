@@ -26,6 +26,8 @@ The app's lab commands:
 - `setFavorite`: marks or clears a photo's favorite flag (`photo`, `favorite` `true`/`false`).
 - `deletePhoto`: removes a photo locally (`photo`), used to verify the iPhone write-back guard never deletes Mac photos in `moments-own`.
 - `invite`: adds the partner to the share by the email address or phone number of their Apple Account, as the sharing panel does.
+- `inviteByLink`: the one-time link the Invite button hands to any app, for an account nobody named (`SharingController.invitationLink`).
+- `plainLink`: the share's own link with nobody added, which is what a chat app got from the system panel up to 1.2.0.
 - `accept`: opens the link in code; CloudKit supports this "in-process" acceptance.
 - `sync`: what the Sharing page's Sync now button does, nothing more.
   It reads the zone straight from CloudKit, at most every 15 seconds, then runs the engine's pass, because without a push the engine's own fetch asks the server nothing.
@@ -299,6 +301,22 @@ Regions: Apple does not document whether CloudKit sharing works between every
 pair of iCloud regions (iCloud in China mainland is operated separately). If
 the lab's two accounts are in two different regions and a step fails only
 there, try two accounts in one region before reading it as a bug in Moments.
+
+## The invitation link (`invite-link`)
+
+`scripts/sharing_lab.py run --scenario invite-link` checks the link itself, with the partner's account never given to the owner's app:
+
+1. The share's plain link, with nobody added, is refused on her Mac.
+2. The owner invites her by address, as 1.2.0 did, then makes a one-time link: the invitation by address ends, so only one person can join.
+   Making the link again gives the same one, so an earlier message keeps working.
+3. The owner opens his own link first: he stays the owner, nothing changes, and the link is not used up.
+4. She opens it and joins, he sees it, and the shared trip arrives.
+5. She leaves, and he makes a new link: it works, and the one she had used is refused.
+6. He stops sharing: she is out, and the link is refused.
+7. Sharing again gives a different link, which works.
+
+The link needs the entitlement `com.apple.developer.icloud-extended-share-access` with `InProcessOneTimeLinks` in the build.
+A third account opening a link already used is not run (the lab has two accounts), nor is opening it from a chat app.
 
 ## Same-account Mac + iPhone (`own-zone-mac-iphone`)
 

@@ -270,15 +270,14 @@ final class PhoneSession {
         }
         status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
             guard let self, let sharing, !self.isRunningSharingExit else { return }
-            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            _ = await sharing.invitationLink(tripIDs: tripIDs)
             self.syncSharedChapterIDs()
         }
         status.onPrepareShareInvitationItem = { [weak self, weak sharing] tripIDs in
             guard let self, let sharing, !self.isRunningSharingExit,
-                  let share = await sharing.shareForInvitation(tripIDs: tripIDs),
-                  let provider = sharing.invitationItem(for: share) else { return nil }
+                  let link = await sharing.invitationLink(tripIDs: tripIDs) else { return nil }
             self.syncSharedChapterIDs()
-            return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+            return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
         }
     }
 
@@ -942,7 +941,8 @@ final class PhoneSession {
         switch invitation {
         case .cloudKit(let metadata):
             guard sharing.phase != .unavailable else { return .unavailable }
-            await sharing.accept(metadata)
+            // The person's own link: there is nothing to join or to wait for.
+            if await sharing.accept(metadata) == .ownInvitation { return .unavailable }
             if case .failed(let reason) = sharing.joining {
                 return .failed(reason)
             }
@@ -1369,7 +1369,7 @@ final class PhoneSession {
                 session.shelf.sharedChapterIDs = tripIDs
                 await session.shelf.refresh()
             }
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
     }
 
