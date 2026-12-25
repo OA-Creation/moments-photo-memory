@@ -907,6 +907,7 @@ enum CrossDeviceSyncKeys {
     static let capsuleOpenedIDsKey = SyncMerger.capsuleOpenedIDsDecisionKey
     static let ownerSharingScopeKey = SyncMerger.ownerSharingScopeDecisionKey
     static let privateChapterNamesKey = SyncMerger.privateChapterNamesDecisionKey
+    static let guestLedgerPrefix = GuestZone.decisionKey(for: "")
     static let syncedDecisionRecordPrefix = "moments.decision:"
     static let personRecipientBindingsRecordID = syncedDecisionRecordPrefix + personRecipientBindingsKey
     static let capsuleOpenedIDsRecordID = SyncMerger.capsuleOpenedIDsRecordID
@@ -973,6 +974,7 @@ enum CrossDeviceSyncKeys {
             || key == privateChapterNamesKey
             || key == partnerAutoSaveToPhotosKey
             || key == partnerMomentsAlbumCloudIDKey
+            || key.hasPrefix(guestLedgerPrefix)
             || key.hasPrefix(recentDraftPrefix)
             || key.hasPrefix(filmAvailablePrefix)
             || key.hasPrefix(photosCloudIDShardPrefix)
@@ -1040,6 +1042,42 @@ enum CrossDeviceSyncKeys {
         guard let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else { return false }
         context.delete(existing)
         return true
+    }
+
+    /// Read afresh: only what is on disk counts, also when another context
+    /// wrote it.
+    static func loadGuestLedger(id: String, from container: ModelContainer) -> GuestLedger? {
+        let key = GuestZone.decisionKey(for: id)
+        let row = try? SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: ModelContext(container))
+        return row.flatMap { decodeGuestLedger($0) }
+    }
+
+    /// Of every guest zone there ever was, nil for one that cannot be read.
+    /// When none can, that is one unreadable ledger, never an empty list.
+    static func allGuestLedgers(from container: ModelContainer) -> [(id: String, ledger: GuestLedger?)] {
+        let prefix = guestLedgerPrefix
+        let descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key.starts(with: prefix) })
+        guard let rows = try? ModelContext(container).fetch(descriptor) else { return [("", nil)] }
+        return rows.map { (String($0.key.dropFirst(prefix.count)), decodeGuestLedger($0)) }
+    }
+
+    static func decodeGuestLedger(_ row: LocalDecision) -> GuestLedger? {
+        SyncMerger.decodeGuestLedger(LibraryDecisions.decode(row.value) as? String)
+    }
+
+    /// Notes what this device knows of a guest zone, on top of what is known
+    /// already. The caller saves, then tells the engine (``CloudSyncEngine/refreshGuestSlots()``).
+    static func saveGuestLedger(_ ledger: GuestLedger, id: String, in context: ModelContext, updatedAt: Date = .now) throws {
+        let key = GuestZone.decisionKey(for: id)
+        let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context)
+        let merged = row.flatMap { decodeGuestLedger($0) }.map { GuestLedger.merge($0, ledger) } ?? ledger
+        guard let encoded = SyncMerger.encodeGuestLedger(merged), let data = LibraryDecisions.encode(encoded) else { return }
+        if let row {
+            row.value = data
+            if row.updatedAt < updatedAt { row.updatedAt = updatedAt }
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
+        }
     }
 
     static func encodePrivateChapterNames(_ ledger: PrivateChapterNameLedger) -> String? { SyncMerger.encodePrivateChapterNames(ledger) }

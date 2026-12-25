@@ -893,6 +893,19 @@ struct SyncModelApplier {
             return
         }
 
+        if decisionKey.hasPrefix(CrossDeviceSyncKeys.guestLedgerPrefix) {
+            // Who was ever let into a zone is never forgotten, so an empty
+            // record takes nothing away.
+            guard let incoming = SyncMerger.decodeGuestLedger(payload) else {
+                MomentsLog.error(.sharing, "guest-ledger-decode-failed"); return
+            }
+            let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let local = row.flatMap { CrossDeviceSyncKeys.decodeGuestLedger($0) }
+            guard let encoded = SyncMerger.encodeGuestLedger(local.map { GuestLedger.merge($0, incoming) } ?? incoming) else { return }
+            try writeDecision(key: decisionKey, value: encoded, updatedAt: row.map { $0.updatedAt < stamp ? stamp : $0.updatedAt } ?? stamp)
+            return
+        }
+
         if decisionKey == CrossDeviceSyncKeys.privateChapterNamesKey {
             let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { try writeDecision(key: decisionKey, value: nil, updatedAt: stamp); return }
@@ -1340,6 +1353,8 @@ struct SyncModelApplier {
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
+            // No device takes a guest ledger back.
+            guard !decisionKey.hasPrefix(CrossDeviceSyncKeys.guestLedgerPrefix) else { return [] }
             guard CrossDeviceSyncKeys.isSyncedDecisionKey(
                 decisionKey,
                 dailyCirclesEnabled: dailyCirclesEnabled,
@@ -2397,6 +2412,8 @@ enum OwnZoneGhostEviction {
             ) {
                 // Never delete pre-import user-written drafts.
                 if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
+                // Nor who was let into a zone.
+                if row.key.hasPrefix(CrossDeviceSyncKeys.guestLedgerPrefix) { continue }
                 let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)
                 guard ownZoneBaseKeys.contains(SyncRecordKey(.peopleGroup, recordID)) else { continue }
                 deleteDecision(row)

@@ -95,6 +95,27 @@ final class SyncStateRestoreTests: XCTestCase {
         XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root), SyncStateStore.SharingOnThisMac(receivesShares: true))
     }
 
+    /// Zones shared with one more person catch up like the others, also when
+    /// the library is made anew. Being asked to stop with one is not forgotten.
+    func testZonesOfMorePeopleCatchUpTooAndAStopIsKept() throws {
+        for rebuilding in [false, true] {
+            let (folder, _) = try account("_guests\(rebuilding)", role: .owner)
+            let zones: [URL] = [true, false].map { GuestZone.engineFolder(accountFolder: folder, id: "g", owned: $0) }
+            for zone in zones {
+                let engine = try SyncStateStore(folder: zone)
+                try engine.saveEngineState(Data([1]), for: .privateDatabase)
+                try engine.setZonePendingDeletion(true)
+            }
+            try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600), rebuildingEmptyLibrary: rebuilding)
+            for zone in zones {
+                let engine = try SyncStateStore(folder: zone)
+                XCTAssertNil(engine.engineState(for: .privateDatabase))
+                XCTAssertTrue(engine.isCatchingUpAfterRestore)
+                XCTAssertTrue(engine.isZonePendingDeletion)
+            }
+        }
+    }
+
     func testAnAccountThatDoesNotShareIsEmptiedWithoutAMark() throws {
         let (stopped, _) = try account("_stopped0000000000000000000000003", role: nil)
         let unreadable: URL = SyncStateStore.accountFolder(root: root, accountID: "_unreadable000000000000000000004")

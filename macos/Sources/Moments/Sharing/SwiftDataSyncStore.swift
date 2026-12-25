@@ -119,12 +119,14 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// comparison across another reader, scope, account or orphan-link edit.
     func reconcileSharedSnapshot(
         _ keys: Set<SyncRecordKey>, records: [SyncRecord], scope: SharingScope?,
-        coordinator: SyncCoordinator, didResolveScope: () -> Void = {}
+        coordinator: SyncCoordinator, isFiltered: Bool = false, didResolveScope: () -> Void = {}
     ) {
         let delta = snapshot.memoryDelta
-        let continuous = lastSharedRead?.id == delta?.previous && lastSharedRead?.scope == scope
+        // Seen through a filter, a record may show or hide without a change.
+        let continuous = !isFiltered && lastSharedRead?.id == delta?.previous && lastSharedRead?.scope == scope
             && lastSharedRead?.orphans == orphans.revision && accounts == coordinator.accounts
         lastSharedRead = (snapshot.readID, orphans.revision, scope)
+        if isFiltered { lastSharedRead = nil }
         coordinator.reconcileSharedSnapshot(records, keys: keys, memoryChanges: continuous ? delta?.keys : nil,
                                             wholeLibrary: scope == .wholeLibrary, didResolveScope: didResolveScope)
     }

@@ -124,13 +124,17 @@ targets:
       - path: Sources/Moments/Recent/DailyReplyDraft.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+GuestSends.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+GuestZones.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+SharedSlot.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Words.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+ZoneScopes.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
