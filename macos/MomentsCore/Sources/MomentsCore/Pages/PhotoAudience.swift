@@ -12,6 +12,9 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
     /// The other person sees the photo and that something was written, not the
     /// words, until they write too.
     case wordsSealed
+    /// It is shared, and not certainly with today's partner alone. Never an
+    /// answer of ``resolve``: ``PeopleAudience`` gives it.
+    case morePeople
 
     /// Whether the pages may say "only you can see this" and "written here,
     /// only you can see it", and the iPhone's writing page "Only me" next to
@@ -74,7 +77,7 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
         ) {
         case .bothOfUs: return sent.allSatisfy { $0 == .couple } ? .bothOfUs : nil
         case .onlyMe: return sent.isEmpty ? .onlyMe : nil
-        case .afterJoining, .wordsSealed, nil: return nil
+        case .afterJoining, .wordsSealed, .morePeople, nil: return nil
         }
     }
 }

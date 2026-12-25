@@ -41,9 +41,14 @@ struct PhotoAudienceLine: View {
     private var label: some View {
         HStack(spacing: 6) {
             HStack(spacing: -6) {
-                avatar(isOwn: true)
-                if audience != .onlyMe {
-                    avatar(isOwn: false).opacity(audience == .afterJoining ? 0.42 : 1)
+                if audience == .morePeople {
+                    // The mark on a shared chapter's card: two faces would say two people.
+                    Image(systemName: "person.2").font(.caption2).foregroundStyle(Paper.muted)
+                } else {
+                    avatar(isOwn: true)
+                    if audience != .onlyMe {
+                        avatar(isOwn: false).opacity(audience == .afterJoining ? 0.42 : 1)
+                    }
                 }
             }
             .accessibilityHidden(true)
@@ -76,10 +81,12 @@ struct PhotoAudienceLine: View {
             Text(verbatim: PhotoAudienceCopy.line(audience, partner: partner))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Paper.ink)
-            Text(verbatim: PhotoAudienceCopy.explanation(audience, partner: partner, chapter: chapterName ?? ""))
-                .font(.subheadline)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            if let why = PhotoAudienceCopy.explanation(audience, partner: partner, chapter: chapterName ?? "") {
+                Text(verbatim: why)
+                    .font(.subheadline)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let onOpenChapter, audience != .onlyMe {
                 Button {
                     isShowingWhy = false

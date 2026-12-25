@@ -3079,13 +3079,28 @@ struct WritingPage: View {
     private var isShowingQuickSendModal: Bool { isShowingRecipientPicker || circleSheet != nil || externalShareItems != nil }
     private var hasPartnerShareForQuickSend: Bool { status.facts.sharing == .joined || status.facts.sharing == .invited }
 
+    /// Whether somebody besides today's partner is concerned.
+    private func peopleAudience(chapterID: String?) -> PeopleAudience {
+        guard let people: any PeopleSharing = status.peopleSharing else { return .partnerOnly }
+        return PeopleAudience.resolve(people, chapterID: chapterID)
+    }
+
     /// Who will read the words saved on this photo without sending them.
     private var wordsAudience: WordsAudience {
-        let targetID: String = ownWritingTargetID
+        partnerWordsAudience.counting(peopleAudience(chapterID: wordsChapterID))
+    }
+
+    private var wordsChapterID: String? {
         // The shelf leaves out a photo whose chapter this phone does not have,
         // so the chapter is then read from the photo itself.
-        let chapterID: String? = activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID)
-            ?? actions.storedChapterID(ofPhoto: localDeck?.storedLibraryPhotoID(for: activePhotoID) ?? targetID)
+        activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: ownWritingTargetID)
+            ?? actions.storedChapterID(ofPhoto: localDeck?.storedLibraryPhotoID(for: activePhotoID) ?? ownWritingTargetID)
+    }
+
+    /// The same, as if today's partner were the only other person.
+    private var partnerWordsAudience: WordsAudience {
+        let targetID: String = ownWritingTargetID
+        let chapterID: String? = wordsChapterID
         return WordsAudience.resolve(
             account: status.facts.account,
             sharing: status.facts.sharing,
@@ -3106,15 +3121,19 @@ struct WritingPage: View {
         let targetID: String = ownWritingTargetID
         let isWriting: Bool = mode == .typing
         let sharing: SyncStatusFacts.Sharing = status.facts.sharing
-        let words: WordsAudience = wordsAudience
+        let words: WordsAudience = partnerWordsAudience
         let chapterID: String? = photo.tripID ?? shelf.chapterID(containingPhoto: photo.id)
         let isChapterShared: Bool = status.isShareStateSettled
             && chapterID.map { shelf.sharedChapterIDs?.contains($0) ?? true } == true
         // With the partner's copy of the same photo, which is folded into it.
         let copies = Set([photo.id, targetID] + shelf.foldedPhotoIDs(for: photo.id))
         let inZone: Bool? = status.sharedZoneHolds(photoIDs: copies, isChapterShared: isChapterShared)
+        let everybody: PeopleAudience = peopleAudience(chapterID: chapterID)
+        guard everybody != .notKnown else { return nil }
         let audience: PhotoAudience?
-        if isWriting {
+        if everybody == .morePeople {
+            audience = .morePeople
+        } else if isWriting {
             audience = PhotoAudience.whileWriting(
                 sharing: sharing, words: words, isPhotoInSharedZone: inZone,
                 sendingTo: isDailyQuickSendActive ? resolvedQuickSendState.selectedRecipients : [],

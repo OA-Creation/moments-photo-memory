@@ -153,6 +153,10 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
+                .onChange(of: session.status.chapterIDsWithMorePeople) { (_: Set<String>, _: Set<String>) in
+                    session.syncSharedChapterIDs()
+                    session.publishShareInboxContext()
+                }
                 .onChange(of: session.status.connection) { (_: PhoneStatus.Connection, _: PhoneStatus.Connection) in
                     session.refreshHeldShareBatches()
                 }

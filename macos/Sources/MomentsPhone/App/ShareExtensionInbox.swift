@@ -93,7 +93,7 @@ final class ShareExtensionInbox {
             let range = (card.startDate ?? card.endDate).flatMap { s in
                 (card.endDate ?? card.startDate).map { ChapterDateRange.text(from: s, to: $0, locale: locale, calendar: calendar) }
             }
-            return ShareExtensionChapterSummary(id: card.id, name: card.name, isSharedWithPartner: card.isShared, dateRangeText: range)
+            return ShareExtensionChapterSummary(id: card.id, name: card.name, isSharedWithPartner: card.showsSharedMark, dateRangeText: range)
         }
         do {
             try queue.writeContextSnapshot(ShareExtensionContextSnapshot(identity: identity, updatedAt: now, partnerDisplayName: partnerDisplayName, chapters: summaries))

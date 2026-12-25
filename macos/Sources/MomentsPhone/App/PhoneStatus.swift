@@ -164,6 +164,18 @@ final class PhoneStatus {
             effectiveIDs: sharing.effectiveSharedTripIDs
         )
     }
+    /// Everybody shared with; nil in a demo state, which has nobody else.
+    var peopleSharing: (any PeopleSharing)? {
+        #if DEBUG
+        if let demoPeopleSharing { return demoPeopleSharing }
+        #endif
+        return fixed != nil ? nil : sharing?.peopleSharing
+    }
+    #if DEBUG
+    /// Made-up people for tests and the tour.
+    var demoPeopleSharing: FakePeopleSharing?
+    #endif
+    var chapterIDsWithMorePeople: Set<String> { peopleSharing?.chapterIDsWithMorePeople ?? [] }
     /// The chapters the shared zone holds, whether or not they are (still)
     /// chosen for sharing: words on their photos may go out.
     var zoneTripIDs: Set<String> { fixed != nil ? [] : (sharing?.effectiveSharedTripIDs ?? []) }

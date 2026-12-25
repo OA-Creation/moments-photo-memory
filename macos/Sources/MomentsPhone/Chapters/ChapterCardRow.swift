@@ -109,7 +109,7 @@ struct ChapterCardRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if card.isShared {
+                if card.showsSharedMark {
                     PhoneGlassChip("Shared", symbol: "person.2", size: .small)
                 }
             }
@@ -134,7 +134,7 @@ struct ChapterCardRow: View {
                     Spacer(minLength: 0)
                 }
 
-                if card.isShared {
+                if card.showsSharedMark {
                     PhoneGlassChip("Shared", symbol: "person.2", size: .small)
                         .fixedSize()
                 }
@@ -218,7 +218,7 @@ struct ChapterCardRow: View {
         if card.ownMemoryCount > 0 || card.partnerMemoryCount > 0 {
             parts.append(String(localized: "you \(card.ownMemoryCount) memories, your partner \(card.partnerMemoryCount)"))
         }
-        if card.isShared {
+        if card.showsSharedMark {
             parts.append(String(localized: "Shared"))
         }
         return parts.joined(separator: ", ")

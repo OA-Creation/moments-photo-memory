@@ -160,7 +160,8 @@ struct PhotoInfoPanel: View {
                     tripField
                     if let audience = MacPhotoAudience.resolve(
                         photos: [item] + counterpartItems, sharing: sharing,
-                        sentPhotoIDs: sentPhotos.photoIDs(at: store.dailyMomentRevision)
+                        sentPhotoIDs: sentPhotos.photoIDs(at: store.dailyMomentRevision),
+                        people: sharing?.peopleSharing
                     ) {
                         PhotoAudienceRow(
                             audience: audience, chapterName: item.trip.map(tripDisplayTitle),

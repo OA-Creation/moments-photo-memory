@@ -702,6 +702,7 @@ final class SharingController {
                 // Everything is read, and the zone holds this chapter's photos.
                 let photos = (try? ModelContext(container).fetch(FetchDescriptor<MediaItem>())) ?? []
                 testSetSharedZone(photoIDs: Set(photos.filter { $0.tripID == tripID }.map(\.id)), hasRead: true)
+                testPeopleSharing = FakePeopleSharing(people: [firstPerson].compactMap { $0 })
             }
             return
         }
@@ -3082,7 +3083,16 @@ final class SharingController {
     // MARK: Sharing with more people (behind GuestSharingFlag)
 
     /// Everyone shared with, for the pages.
-    var peopleSharing: any PeopleSharing { guestSharing }
+    var peopleSharing: any PeopleSharing {
+        #if DEBUG
+        if let testPeopleSharing { return testPeopleSharing }
+        #endif
+        return guestSharing
+    }
+    #if DEBUG
+    /// Made-up people, in a copy that has no iCloud.
+    var testPeopleSharing: FakePeopleSharing?
+    #endif
 
     /// The person in `moments-shared`. When they joined is not kept, so
     /// `since` is when that share was made.
