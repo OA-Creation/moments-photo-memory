@@ -1913,6 +1913,97 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Sharing with chosen people (docs/design/approved/mac-share-people.md):
+    /// the picker, its questions, the people in Settings and the join card.
+    func test20SharePeople() {
+        let name: [String] = ["-MomentsUITestPeople", "-moments.people.partnerName", "Synthetic Kai"]
+        begin("20", "共享时选人", arguments: ["-MomentsUITestSharePeople", "people"] + name)
+        if openSharePicker(of: "journeyB") {
+            find("share.people.person.guest.second", timeout: 5)?.click()
+            settle(0.5)
+            shot("01", "共享给谁")
+            escapeAll()
+        } else {
+            missing("01", "共享给谁", "点「共享」没有打开选人")
+        }
+        app.terminate()
+
+        launch(["-MomentsUITestSharePeople", "offline"] + name)
+        if openSharePicker(of: "journeyA"), let row = find("share.people.person.guest.second", timeout: 5) {
+            row.click()
+            if app.sheets.firstMatch.waitForExistence(timeout: 5) || app.dialogs.firstMatch.exists {
+                settle(0.5)
+                shot("04", "不再共享一个篇章：先问")
+            } else {
+                missing("04", "不再共享一个篇章：先问", "取消勾没有问")
+            }
+            escapeAll()
+        } else {
+            missing("04", "不再共享一个篇章：先问", "点「共享」没有打开选人")
+        }
+        app.terminate()
+
+        launch(["-MomentsUITestSharePeople", "emptyOffline"] + name)
+        if openSharePicker(of: "journeyA"), let link = find("share.people.link", timeout: 5) {
+            settle(0.8)
+            shot("02", "共享给谁：还没有人加入")
+            link.click()
+            if find("share.people.problem", timeout: 10) != nil {
+                settle(0.4)
+                shot("03", "发链接：没联网")
+            } else {
+                missing("03", "发链接：没联网", "没联网时没有说")
+            }
+            escapeAll()
+        } else {
+            missing("02", "共享给谁：还没有人加入", "点「共享」没有打开选人")
+            missing("03", "发链接：没联网", "点「共享」没有打开选人")
+        }
+        app.terminate()
+
+        launch(["-MomentsUITestSharePeople", "people"] + name)
+        if let settings = openSettings() {
+            showSettingsTab(.sharing)
+            if let row = find("sharing.people.first", timeout: 10) {
+                settle(0.6)
+                shot("05", "设置：结伴的人", base: settings)
+                press(row)
+                if let stop = find("sharing.person.stop", timeout: 10) {
+                    settle(0.6)
+                    shot("06", "一个人的一页", base: settings)
+                    press(stop)
+                    settle(1.0)
+                    shot("07", "停止和一个人共享：先问", base: settings)
+                } else {
+                    missing("06", "一个人的一页", "点一个人没有打开")
+                    missing("07", "停止和一个人共享：先问", "点一个人没有打开")
+                }
+            } else {
+                missing("05", "设置：结伴的人", "设置里没有人的名单")
+            }
+        }
+        app.terminate()
+
+        launch(["-MomentsUITestSharePeople", "invited"] + name)
+        if find("sharing.join", timeout: 20) != nil {
+            settle(0.6)
+            shot("08", "加入共享")
+        } else {
+            missing("08", "加入共享", "打开链接后没有加入卡")
+        }
+        finish()
+    }
+
+    private func openSharePicker(of tripID: String) -> Bool {
+        find("sidebar.trips", timeout: 20)?.click()
+        guard let card = find("trips.card.\(tripID)", timeout: 25) else { return false }
+        card.click()
+        guard let share = find("trips.share", timeout: 20) else { return false }
+        settle(1.0)
+        press(share)
+        return find("share.people", timeout: 10) != nil
+    }
+
     private func shootUnsentReply(_ id: String, _ title: String) {
         guard find("unsentReply.words", timeout: 20) != nil else { return missing(id, title, "面板没有打开") }
         settle(0.6)
