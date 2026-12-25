@@ -937,19 +937,23 @@ final class PhoneSession {
         return true
     }
 
+    static func outcome(of route: SharingController.AcceptRouteOutcome?, sharing: SharingController) -> AcceptOutcome {
+        switch route {
+        case .ownInvitation?, .refusedWhileOwner?:
+            // Nothing to join or to wait for. Why a link was refused is told by
+            // `sharing.joining` alone, which ends with the own share.
+            return .unavailable
+        default:
+            if case .failed(let reason) = sharing.joining { return .failed(reason) }
+            return sharing.phase == .unavailable ? .unavailable : .accepted
+        }
+    }
+
     private static func acceptWithSharing(_ invitation: ShareInvitation, sharing: SharingController) async -> AcceptOutcome {
         switch invitation {
         case .cloudKit(let metadata):
             guard sharing.phase != .unavailable else { return .unavailable }
-            // The person's own link: there is nothing to join or to wait for.
-            if await sharing.accept(metadata) == .ownInvitation { return .unavailable }
-            if case .failed(let reason) = sharing.joining {
-                return .failed(reason)
-            }
-            if sharing.phase == .unavailable {
-                return .unavailable
-            }
-            return .accepted
+            return outcome(of: await sharing.accept(metadata), sharing: sharing)
         #if DEBUG
         case .synthetic:
             return .unavailable

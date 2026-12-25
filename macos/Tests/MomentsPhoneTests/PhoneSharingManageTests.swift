@@ -458,6 +458,36 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertFalse(joining.canStartSharing)
     }
 
+    /// Refused because this account shares itself: the notice and the block on
+    /// inviting go when the own share ends, also with the notice still open.
+    func testARefusedLinkStopsBlockingOnceTheOwnShareEnds() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let store = try SyncStateStore(folder: makeTempDir("refused-link"))
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["t1"]), role: .owner, zoneOwnerName: "acct-me")
+        let sharing = SharingController(phonePushOnly: true)
+        sharing.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+        sharing.testOnRebuildEngines = { _ in }
+        let status = PhoneStatus(sharing: sharing, network: NetworkWatch())
+        status.connection = .connected
+
+        let route = await sharing.routeAndAccept(
+            SharingController.IncomingInvitation(zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: "zone-partner", ownerAccountID: "acct-partner"),
+            acceptCloudShare: { XCTFail("an owner must not join") },
+            refreshAccountAfterAccept: {},
+            rebuildAndSync: { _ in }
+        )
+        XCTAssertEqual(route, .refusedWhileOwner)
+        // What the session does with each outcome.
+        if case .failed(let reason) = PhoneSession.outcome(of: route, sharing: sharing) { status.invitationState = .failed(reason) }
+        XCTAssertTrue(status.isJoinFailed)
+        XCTAssertNotNil(status.joinFailure)
+
+        await sharing.shareEnded()
+
+        XCTAssertFalse(status.isJoinFailed)
+        XCTAssertTrue(status.canStartSharing)
+    }
+
     func testJoiningPhoneNeverPreparesAnInvitation() async {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
         status.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])
