@@ -40,7 +40,7 @@ extension CloudSyncEngine {
         let makesPictures = hasActiveEngineForLiveDirectRead
         defer { if makesPictures { makeGuestPictures() } }
         for slot in slots where slot.settlesAsWhole && !slot.owesPhonePass && mayPassOver(slot) {
-            if slot.phoneWriter?.hasPictureToTakeOut() == true { slot.owesPhonePass = true }
+            if slot.phoneWriter?.hasPictureToTakeOut() == true || slot.phoneWriter?.hasPhotoToTakeBack() == true { slot.owesPhonePass = true }
         }
         guard slots.contains(where: { $0.settlesAsWhole && $0.owesPhonePass }) else { return }
         for slot in slots { noteReceivedTrips(slot) }
@@ -74,7 +74,7 @@ extension CloudSyncEngine {
         let queue = slot.coordinator.pending
         let going: [SyncRecordKey] = slot.state.allBaseKeys() + queue.keys(for: .save)
         return Set(going.lazy.filter { (key: SyncRecordKey) -> Bool in
-            key.type == .mediaItem && queue.pending(key)?.operation != .delete
+            key.type == .mediaItem && queue.pending(key)?.operation != .delete && slot.phoneWriter?.isPrivateHere(key) != true
         }.map(\.id))
     }
 

@@ -896,6 +896,25 @@ public final class SyncStateStore {
         refusedChanged = true
     }
 
+    private var ownZoneKnownFile: URL { folder.appendingPathComponent("own-zone-known") }
+    private var hasNotedOwnZone = false
+    /// Whether this person's own zone was ever seen here while this zone synced.
+    var knewOwnZone: Bool { hasNotedOwnZone || fileManager.fileExists(atPath: ownZoneKnownFile.path) }
+
+    func noteOwnZoneKnown() {
+        guard !hasNotedOwnZone || !fileManager.fileExists(atPath: ownZoneKnownFile.path) else { return }
+        // Known from here on, also when the disk refuses; then it is tried again.
+        hasNotedOwnZone = true
+        try? writeAtomically(Data(), to: ownZoneKnownFile)
+    }
+
+    /// Whether the zone holds it though the library did not take it. True
+    /// when that is not known.
+    func isRefused(_ key: SyncRecordKey) -> Bool {
+        if refused == nil { refused = try? readRefused() }
+        return refused?.values.contains(key) ?? true
+    }
+
     public func removeBase(_ key: SyncRecordKey) {
         let index = Self.shardIndex(key)
         var contents = shard(index)

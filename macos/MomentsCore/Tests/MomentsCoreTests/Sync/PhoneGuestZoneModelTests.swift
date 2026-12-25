@@ -24,12 +24,15 @@ final class PhoneGuestZoneModelTests: XCTestCase {
         let driver: InMemorySyncDriver
         let folder = SyncFixtures.temporaryFolder()
         let writer: PhoneSyncWriter?
+        /// Of a guest's iPhone: how often their own zone was read, or iCloud
+        /// said that they have none.
+        private var ownReads = 0
         /// Nil for what somebody else chose: all there is here.
         let trips: (() -> Set<String>)?
         let isGuestZone: Bool
 
         init(_ library: InMemorySyncLocalStore, view: SyncLocalStore, me: String, other: String, server: InMemorySyncServer,
-             isPhone: Bool, trips: (() -> Set<String>)?, ledger: (() -> GuestLedger)?, isGuestZone: Bool) throws {
+             isPhone: Bool, trips: (() -> Set<String>)?, ledger: (() -> GuestLedger)?, isGuestZone: Bool, hasOwnZone: Bool = true) throws {
             (self.library, self.trips, self.isGuestZone) = (library, trips, isGuestZone)
             let state = try SyncStateStore(folder: folder)
             coordinator = SyncCoordinator(
@@ -59,11 +62,18 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                 writer?.ownerRemovalScope = { .init(ids: Set(["trip0", "trip1", "trip2"]).subtracting(chosen())) }
             }
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)
+            guard isPhone, trips == nil else { return }
+            coordinator.ownZone = .init(
+                version: { hasOwnZone ? library.record(for: $0) : nil }, completedReads: { [unowned self] in hasOwnZone ? ownReads : 0 },
+                knowsOnlyPart: { false })
+            coordinator.ownZone?.isMissing = { !hasOwnZone }
+            coordinator.ownZone?.missingAnswers = { [unowned self] in hasOwnZone ? 0 : ownReads }
         }
 
         deinit { try? FileManager.default.removeItem(at: folder) }
 
         func pass(at now: Date) {
+            ownReads += 1
             driver.fetch()
             coordinator.settleDroppedAfterFetch { _ in false }
             if driver.server.isReachable { coordinator.zoneIsComplete = true }
@@ -88,7 +98,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
         }
     }
 
-    private struct Outcome { var leaks: [String] = [], arrived = 0, sentBack = 0 }
+    private struct Outcome { var leaks: [String] = [], arrived = 0, sentBack = 0, takenBack = 0, stillShared = 0 }
 
     private func run(seed: UInt64, hasMac: Bool) throws -> Outcome {
         var random = GuestRunGenerator(seed: seed), outcome = Outcome()
@@ -101,6 +111,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
             for photo in 0..<2 { library.write(F.media("p\(trip)\(photo)", trip: "trip\(trip)", place: "spot")) }
         }
         library.write(F.trip("private"))
+        for guest in guestLibraries { guest.write(F.trip("guests-own")) }
         var spot = F.place("spot", name: "place of \(Self.owner)")
         spot.set("updatedBy", SyncAccountMap.localAlias)
         library.write(spot)
@@ -118,7 +129,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
             let view = GuestZoneView(library: store, side: owner ? .owner : .guest, currentAccountID: me, otherAccountID: other)
             let trips: (() -> Set<String>)? = owner ? { ledgers.all[index].sharedTripIDs } : nil
             return try End(store, view: view, me: me, other: other, server: servers[index], isPhone: isPhone,
-                           trips: trips, ledger: owner ? { ledgers.all[index] } : nil, isGuestZone: true)
+                           trips: trips, ledger: owner ? { ledgers.all[index] } : nil, isGuestZone: true, hasOwnZone: seed % 2 == 0)
         }
         // Of each zone: the owner's iPhone, their Mac, and the other person.
         let phones = try [partnerEnd(isPhone: true)] + [0, 1].map { try guestEnd($0, owner: true, isPhone: true) }
@@ -161,7 +172,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                 me.records.values.filter { $0.type == type && isWanted($0) }.sorted { $0.key < $1.key }.randomElement(using: &random)
             }
             func isMine(_ record: SyncRecord) -> Bool { record.string("ownerAccountID") == nil || record.string("ownerAccountID") == SyncAccountMap.localAlias }
-            switch Int.random(in: 0..<16, using: &random) {
+            switch Int.random(in: 0..<18, using: &random) {
             case 0, 1:
                 if let photo = some(.mediaItem) { write(F.memory(id, media: photo.id, text: "words of \(name)", at: clock)) }
             case 2, 3:
@@ -183,7 +194,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                     write(trip)
                 }
             case 6:
-                if !isOwners, let trip = some(.trip) {
+                if !isOwners, let trip = some(.trip, { $0.id != "guests-own" }) {
                     var place = F.place("place-" + id, name: "place of \(name)")
                     place.set("updatedBy", SyncAccountMap.localAlias)
                     write(place, F.media("photo-" + id, trip: trip.id, place: place.id))
@@ -210,7 +221,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                 }
             case 10:
                 // Two people have the same file.
-                if !isOwners, who > 0, let trip = some(.trip), me.record(for: SyncRecordKey(.mediaItem, "p10")) == nil { write(F.media("p10", trip: trip.id)) }
+                if !isOwners, who > 0, let trip = some(.trip, { $0.id != "guests-own" }), me.record(for: SyncRecordKey(.mediaItem, "p10")) == nil { write(F.media("p10", trip: trip.id)) }
             case 11:
                 // Made private, or put back into any chapter.
                 if isOwners, var photo = me.record(for: SyncRecordKey(.mediaItem, "p\(who)1")) {
@@ -221,6 +232,13 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                 // Into Recently Deleted, or out of it.
                 if isOwners, var photo = me.record(for: SyncRecordKey(.mediaItem, "p\(who)1")) {
                     photo.fields["deletedAt"] = photo.fields["deletedAt"] == nil ? .date(now) : nil
+                    write(photo)
+                }
+            case 13, 14:
+                // A guest makes a photo of theirs private, or shares it again.
+                if !isOwners, who > 0, var photo = some(.mediaItem, isMine),
+                   let trip = some(.trip, { ($0.id == "guests-own") == (photo.string("tripID") != "guests-own") }) {
+                    photo.setReference("tripID", trip.id)
                     write(photo)
                 }
             default:
@@ -272,6 +290,21 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                       isOwn(photo), !theirs.contains(photo.id) else { continue }
                 XCTAssertTrue(ledger.sharedTripIDs.contains(photo.string("tripID") ?? ""), "seed \(seed): \(word.key) is private")
             }
+            // Nor does the zone keep what a guest made private, or their words on it.
+            for photo in guest.records.values where photo.type == .mediaItem && isOwn(photo) {
+                let row = server.records(of: .mediaItem).first { $0.id == photo.id }
+                if let row, row.string("ownerAccountID") != Self.guests[index] { continue }
+                guard server.records(of: .trip).contains(where: { $0.id == photo.string("tripID") }) else {
+                    XCTAssertNil(row, "seed \(seed): \(photo.key) of \(Self.guests[index]) is private")
+                    for word in server.records(of: .memory) where word.string("mediaID") == photo.id {
+                        XCTAssertNotEqual(word.string("authorAccountID"), Self.guests[index], "seed \(seed): \(word.key) is private")
+                    }
+                    outcome.takenBack += 1
+                    continue
+                }
+                XCTAssertNotNil(row, "seed \(seed): \(photo.key) of \(Self.guests[index]) is shared")
+                outcome.stillShared += 1
+            }
             // What a guest wrote on the owner's photo came here.
             for word in server.records(of: .memory) + server.records(of: .comment) where library.record(for: word.key) != nil {
                 if word.string("authorAccountID") == Self.guests[index] { outcome.sentBack += 1 }
@@ -286,15 +319,19 @@ final class PhoneGuestZoneModelTests: XCTestCase {
     }
 
     private func check(hasMac: Bool, seeds: ClosedRange<Int>) throws {
-        var arrived = 0, sentBack = 0
+        var arrived = 0, sentBack = 0, takenBack = 0, stillShared = 0
         for seed in seeds {
             let outcome = try run(seed: UInt64(seed), hasMac: hasMac)
             XCTAssertEqual(outcome.leaks.prefix(3), [])
             arrived += outcome.arrived
             sentBack += outcome.sentBack
+            takenBack += outcome.takenBack
+            stillShared += outcome.stillShared
         }
         XCTAssertGreaterThan(arrived, 20, "the runs share next to nothing")
         XCTAssertGreaterThan(sentBack, 20, "the guests bring next to nothing")
+        XCTAssertGreaterThan(takenBack, 10, "the guests take next to nothing back")
+        XCTAssertGreaterThan(stillShared, 10, "the guests share next to nothing")
     }
 
     func testAnOwnerWithOnlyAnIPhone() throws { try check(hasMac: false, seeds: 1...16) }

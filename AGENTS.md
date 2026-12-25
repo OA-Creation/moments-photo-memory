@@ -72,7 +72,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - A bug that loses data, corrupts sync or leaks private content is never released.
 - A store that cannot be opened is never deleted or overwritten: copy it to a timestamped backup, start a usable store, and tell the user where the backup is.
 - Every schema change ships a migration and a test that opens the previous schema's store with data in it; deploying the CloudKit schema to Production needs the owner's go-ahead.
-- The iPhone deletes from iCloud only what its person deleted by hand; a record missing on the phone is never read as a deletion.
+- The iPhone deletes from iCloud only what its person deleted by hand, or as a guest made private; a record missing on the phone is never read as a deletion.
 - Background jobs never download original photos from iCloud; the owner's exceptions are in `.claude/rules/people.md`.
 - Never lose user input, memories, tags or filter state on view switches.
 
