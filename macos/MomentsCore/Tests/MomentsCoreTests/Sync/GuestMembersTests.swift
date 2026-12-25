@@ -316,6 +316,17 @@ final class GuestMembersTests: XCTestCase {
             XCTAssertNotNil(try index().hosts[id]?.endedAt)
         }
 
+        // Its folder is cleared, and still its chapters stay its owner's.
+        state.setBase(SyncRecord(type: .trip, id: "hosts"), recordName: "Trip-hosts", systemFields: nil)
+        try state.flushBases()
+        try GuestZoneIndex.keepChapters(accountFolder: account)
+        try state.reset()
+        XCTAssertEqual(try index().hosts[id]?.chapters(id: id, accountFolder: account), ["hosts"])
+        cloud.joined[id] = host
+        try await launch().findZones(ownZoneWasRead: false)
+        XCTAssertNil(try index().hosts[id]?.endedAt, "Joined again")
+        XCTAssertEqual(try index().hosts[id]?.tripIDs, ["hosts"])
+
         // Records, and nothing says whose: not taken for nobody's.
         let nameless = GuestZone.newID()
         let other = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: nameless, owned: false))
@@ -323,6 +334,26 @@ final class GuestMembersTests: XCTestCase {
         other.setBase(SyncRecord(type: .trip, id: "theirs"), recordName: "Trip-theirs", systemFields: nil)
         try other.flushBases()
         XCTAssertEqual(try index().nameless, [nameless])
+        XCTAssertThrowsError(try GuestZoneIndex.keepChapters(accountFolder: account), "It must not be cleared")
+    }
+
+    /// Today's share is left while iCloud is asked about a zone that ended.
+    func testChaptersKeptWhileAZoneIsFoundEndedStayKept() async throws {
+        let sharing = launch(), id = GuestZone.newID()
+        try await join(sharing, id)
+        let account: URL = folder.appendingPathComponent("_owner")
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        state.setBase(SyncRecord(type: .trip, id: "hosts"), recordName: "Trip-hosts", systemFields: nil)
+        try state.flushBases()
+        cloud.joined = [:]
+        cloud.during = { (_: Int) in
+            try? GuestZoneIndex.keepChapters(accountFolder: account)
+            try? state.reset()
+        }
+        let gone = await sharing.hostEnded(id: id)
+        XCTAssertEqual(gone, true)
+        XCTAssertNotNil(try index().hosts[id]?.endedAt)
+        XCTAssertEqual(try index().hosts[id]?.chapters(id: id, accountFolder: account), ["hosts"])
     }
 
     // MARK: Both

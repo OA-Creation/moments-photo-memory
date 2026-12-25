@@ -403,6 +403,8 @@ final class SharingController {
     @ObservationIgnored private var guestBoard: GuestBoard?
     @ObservationIgnored private var guestPlan: GuestPlan?
     @ObservationIgnored private var guestMatch: Task<Void, Never>?
+    /// Today's share was just made, and its engines are being.
+    @ObservationIgnored private var isMakingShareEngines = false
     /// Asked for during another step, and whether the engines must be made
     /// anew in any case: done once that step is over.
     @ObservationIgnored private var owedGuestMatch: (isOwed: Bool, restarts: Bool) = (false, false)
@@ -1641,6 +1643,12 @@ final class SharingController {
         preselectedTripIDs = []
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner))
             .setZonePendingDeletion(false)
+        isMakingShareEngines = true
+        defer {
+            isMakingShareEngines = false
+            resumeGuestMatch()
+        }
+        if let guestMatch { try await whileSharingStaysAsItIs { await guestMatch.value } }
         try await rebuildEngines(folder: store.folder)
         scheduleSync(after: 0)
         return share
@@ -2215,7 +2223,7 @@ final class SharingController {
         await settleReconcile()
         if let oldShared {
             // Only `moments-shared` ends: circles and other people's zones stay.
-            if effectiveDailyCirclesEnabled || !guestFolders.isEmpty {
+            if effectiveDailyCirclesEnabled || hasGuestFolders {
                 try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
             } else {
                 await oldShared.forget()
@@ -3149,7 +3157,7 @@ final class SharingController {
         // One that ended tells its chapters from its folder, and is waited
         // for as well while that can't be read.
         let awaited = index.hosts.filter { (entry: (key: String, value: GuestZoneIndex.Host)) -> Bool in
-            entry.value.endedAt == nil || endedHostChapters(entry.key, folder: account.folder) == nil
+            entry.value.endedAt == nil || (try? entry.value.chapters(id: entry.key, accountFolder: account.folder)) == nil
         }
         let zones: [CKRecordZone.ID] = awaited.map { Self.hostZoneID($0.key, $0.value) }
         return GuestPlan(hosts: hosts, zones: Set(zones))
@@ -3165,32 +3173,29 @@ final class SharingController {
 
     private func makeGuestBoard(_ plan: GuestPlan, folder: URL) -> GuestBoard {
         let board = GuestBoard(hosts: plan.hosts, zones: plan.zones)
-        // Chapters of a zone that ended may still be in the library.
-        let ended: [String: GuestZoneIndex.Host] = ((try? GuestZoneIndex.load(accountFolder: folder))?.hosts ?? [:]).filter { $0.value.endedAt != nil }
-        for (id, host) in ended {
-            guard let trips = endedHostChapters(id, folder: folder) else { continue }
-            board.note(trips, from: Self.hostZoneID(id, host))
+        // Chapters of a zone that ended, or was left, may still be in the library.
+        let kept = CKRecordZone.ID(zoneName: GuestZone.zonePrefix + "kept", ownerName: "kept")
+        for (id, host) in (try? GuestZoneIndex.load(accountFolder: folder))?.hosts ?? [:] {
+            if let trips = try? host.chapters(id: id, accountFolder: folder) { board.note(trips, from: kept) }
         }
         return board
     }
 
-    /// What the zone brought before it ended. Nil when that can't be read.
-    private func endedHostChapters(_ id: String, folder: URL) -> Set<String>? {
-        let state: URL = GuestZone.engineFolder(accountFolder: folder, id: id, owned: false)
-        guard FileManager.default.fileExists(atPath: state.path) else { return [] }
-        guard let store = try? SyncStateStore(folder: state) else { return nil }
-        let trips: [String] = store.allBaseKeys().filter { $0.type == .trip }.map(\.id)
-        return Set(trips)
-    }
-
-    /// The state folders of all guest zones on this device, on either side.
-    private var guestFolders: [URL] {
+    /// The state folders of the guest zones on this device, on either side.
+    private func guestFolders() throws -> [URL] {
         guard let folder = settingsStore?.folder else { return [] }
         let guests: URL = GuestZoneIndex.fileURL(accountFolder: folder).deletingLastPathComponent()
-        let found: [URL] = (try? FileManager.default.contentsOfDirectory(at: guests, includingPropertiesForKeys: nil)) ?? []
-        return found.filter { $0.lastPathComponent.hasPrefix("with-") || $0.lastPathComponent.hasPrefix("from-") }
+        guard FileManager.default.fileExists(atPath: guests.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: guests, includingPropertiesForKeys: nil)
+            .filter { (folder: URL) -> Bool in
+                let name: String = folder.lastPathComponent
+                return name.hasPrefix("with-") || name.hasPrefix("from-")
+            }
             .map { $0.appendingPathComponent("engine", isDirectory: true) }
     }
+
+    /// Also when it can't be told.
+    private var hasGuestFolders: Bool { (try? guestFolders())?.isEmpty != true }
 
     /// Before everything received leaves the library: guest zones that still
     /// knew those records would take it for deletions made here, and delete
@@ -3198,7 +3203,9 @@ final class SharingController {
     /// False when one could not be cleared: nothing may leave the library then.
     private func readGuestZonesAnew() -> Bool {
         do {
-            for folder in guestFolders { try SyncStateStore(folder: folder).reset() }
+            let folders: [URL] = try guestFolders()
+            if !folders.isEmpty, let account = settingsStore?.folder { try GuestZoneIndex.keepChapters(accountFolder: account) }
+            for folder in folders { try SyncStateStore(folder: folder).reset() }
             return true
         } catch {
             noteFailure(error)
@@ -3248,7 +3255,7 @@ final class SharingController {
     /// another, which may be waiting for it: it comes after.
     private func matchGuestZonesNow(restarting: Bool) async {
         guard !accountCheckQueue.isPaused, runningAccountCheck == nil, accountChangeTeardownTask == nil,
-              !isExiting, joining != .inProgress else {
+              !isMakingShareEngines, !isExiting, joining != .inProgress else {
             owedGuestMatch = (true, restarting || owedGuestMatch.restarts)
             return
         }
@@ -3273,7 +3280,7 @@ final class SharingController {
     }
 
     private func resumeGuestMatch() {
-        guard owedGuestMatch.isOwed, !accountCheckQueue.isPaused, runningAccountCheck == nil else { return }
+        guard owedGuestMatch.isOwed, !isMakingShareEngines, !accountCheckQueue.isPaused, runningAccountCheck == nil else { return }
         let restarts: Bool = owedGuestMatch.restarts
         owedGuestMatch = (false, false)
         Task { [weak self] in await self?.matchGuestZones(restarting: restarts) }
@@ -3727,7 +3734,7 @@ final class SharingController {
             zoneMembership.withLock { $0.removeValue(forKey: .shared) }
             await oldShared.stop()
             await settleReconcile()
-            if effectiveDailyCirclesEnabled || !guestFolders.isEmpty {
+            if effectiveDailyCirclesEnabled || hasGuestFolders {
                 try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
             } else {
                 await oldShared.forget()
@@ -3742,7 +3749,7 @@ final class SharingController {
         }
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
         var mayRemove = true
-        if !guestFolders.isEmpty {
+        if hasGuestFolders {
             // This person's own guest zones run in the other engine; the
             // caller makes both anew.
             let oldPrivate = privateEngine

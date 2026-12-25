@@ -19,6 +19,9 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         public var accountID: String?
         public var since: Date?
         public var endedAt: Date?
+        /// Chapters it brought, kept when the zone's folder is cleared: they
+        /// stay its owner's while they are in the library (``keepChapters(accountFolder:)``).
+        public var tripIDs: Set<String>?
 
         public init(zoneOwnerName: String, accountID: String? = nil, since: Date? = nil, endedAt: Date? = nil) {
             self.zoneOwnerName = zoneOwnerName
@@ -70,6 +73,18 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         return index
     }
 
+    /// Before the folders of others' zones are cleared: what they say about
+    /// whose chapters are whose goes into the index.
+    public static func keepChapters(accountFolder: URL) throws {
+        var index = try load(accountFolder: accountFolder)
+        // Records that nobody can be named for: their folder is the only sign of them.
+        guard index.nameless.isEmpty else { throw PeopleSharingProblem.notReady }
+        for (id, host) in index.hosts {
+            index.hosts[id]?.tripIDs = try host.chapters(id: id, accountFolder: accountFolder)
+        }
+        if !index.hosts.isEmpty { try index.save(accountFolder: accountFolder) }
+    }
+
     public static func fileURL(accountFolder: URL) -> URL {
         accountFolder.appendingPathComponent("guests", isDirectory: true).appendingPathComponent("index.json")
     }
@@ -96,6 +111,16 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         let url = Self.fileURL(accountFolder: accountFolder)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+}
+
+extension GuestZoneIndex.Host {
+    /// The chapters known to have come from this zone, `id`.
+    public func chapters(id: String, accountFolder: URL) throws -> Set<String> {
+        let folder: URL = GuestZone.engineFolder(accountFolder: accountFolder, id: id, owned: false)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return tripIDs ?? [] }
+        let keys: [SyncRecordKey] = try SyncStateStore(folder: folder).allBaseKeys()
+        return (tripIDs ?? []).union(keys.filter { $0.type == .trip }.map(\.id))
     }
 }
 

@@ -129,6 +129,7 @@ extension GuestInvitations {
         do { try await wait(account, for: accept) } catch { throw Self.problem(error) }
         var joined = host
         joined.endedAt = nil
+        joined.tripIDs = (try? GuestZoneIndex.load(accountFolder: account.folder))?.hosts[id]?.tripIDs
         try kept { try note(host: joined, id, in: account) }
     }
 
@@ -139,7 +140,8 @@ extension GuestInvitations {
         do {
             guard let host = try GuestZoneIndex.load(accountFolder: account.folder).hosts[id], host.endedAt == nil else { return true }
             guard try await wait(account, for: { try await account.cloud.isGone(id: id, host: host) }) else { return nil }
-            var ended = host
+            // Read anew: its chapters may have been kept meanwhile.
+            guard var ended = try GuestZoneIndex.load(accountFolder: account.folder).hosts[id] else { return false }
             ended.endedAt = now()
             try note(host: ended, id, in: account)
             return true
@@ -164,7 +166,9 @@ extension GuestInvitations {
         for (id, host) in joined where !busy.contains("from-" + id) {
             guard GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
             if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName || known.endedAt == nil { continue }
+            let tripIDs: Set<String>? = index.hosts[id]?.tripIDs
             index.hosts[id] = host
+            index.hosts[id]?.tripIDs = tripIDs
         }
         if index != before { try kept { try index.save(accountFolder: account.folder) } }
 

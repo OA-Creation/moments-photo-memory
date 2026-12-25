@@ -311,7 +311,7 @@ final class GuestSharingManager: PeopleSharing {
         guard let controller, !guests.isEmpty || controller.mayHaveMorePeople else { return reload() }
         var changed = changedShares
         changedShares = []
-        if readsEveryShare {
+        if readsEveryShare, hasReadGuests {
             readsEveryShare = false
             for case .guest(let id) in guests.map(\.id) { changed.insert(id) }
         }
