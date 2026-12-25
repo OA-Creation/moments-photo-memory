@@ -190,9 +190,16 @@ extension CloudSyncEngine {
     /// Works out what each guest zone holds and queues the difference. One
     /// that may not send yet is left for the next pass.
     func reconcileGuestSlots(_ records: inout [SyncRecord]) throws {
+        let settled = settleWaitingPreviews()
+        if !settled.isEmpty {
+            store.refreshPreviews(mediaIDs: settled)
+            records = try allRecords()
+        }
         for slot in slots {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
+            guest.missingPreviews = []
+            if slot.isShut { guest.previewPhotos = [] }
             guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
                 continue
@@ -233,10 +240,22 @@ extension CloudSyncEngine {
         // The owner's ledger says which chapters; a guest adds to those the zone has.
         let chosen: SharingScope? = scope == .privateDatabase ? .selectedTrips(slot.guest?.ledger?.sharedTripIDs ?? []) : nil
         var keys = try sharedKeys(for: slot, sharingScope: chosen, records: seen)
-        // A preview whose file is not on this device was not deleted.
+        // One that is missing or too small here is made first. The zone keeps
+        // what it has until then.
+        if let guest = slot.guest {
+            guest.previewPhotos = Set(keys.lazy.filter { $0.type == .mediaItem }.map(\.id))
+            guest.missingPreviews = missingPreviewSources(for: guest.previewPhotos, prioritized: true)
+            let missing = Set(guest.missingPreviews.map { SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: $0.mediaID)) })
+            if !missing.isEmpty {
+                seen.removeAll { missing.contains($0.key) }
+                keys.subtract(missing)
+            }
+        }
+        // A preview whose file is not on this device was not deleted, nor one
+        // that waits for its photo.
         let listed = Set(seen.lazy.filter { $0.type == .previewAsset }.map(\.key))
         for key in slot.state.allBaseKeys() where key.type == .previewAsset && !listed.contains(key) {
-            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id), keys.contains(SyncRecordKey(.mediaItem, photo)),
+            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id), keys.contains(SyncRecordKey(.mediaItem, photo)) || slot.guest?.isWaiting(photo) == true,
                   let held = slot.state.base(for: key) else { continue }
             seen.append(held)
             keys.insert(key)
