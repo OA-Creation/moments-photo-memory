@@ -40,9 +40,12 @@ final class PhoneRecentPhotoDeck {
     /// `.attachedToMediaItem(mediaID:)` so paging away and back in the same
     /// deck reads the real `Memory` instead of appearing empty.
     private var attachedLibraryIDByPhotoID: [String: String] = [:]
-    /// Per-photo serialized async cloud-ID lookup tasks (used only when
-    /// `photosController.cachedCloudIdentifier` is not yet populated).
-    private var pendingCloudLookupTasks: [String: Task<Void, Never>] = [:]
+    /// Running lookups of cloud identifiers that were not known yet. They
+    /// carry no words, so a late answer cannot overwrite newer ones.
+    private var lookupTasks: [String: Task<Void, Never>] = [:]
+    private var unfinishedPhotoIDs: Set<String> = []
+    private var wordsAtStartByPhotoID: [String: String] = [:]
+    private let boxPrefix: String = UUID().uuidString
 
     init(
         photos: [RecentLocalPhoto],
@@ -75,12 +78,6 @@ final class PhoneRecentPhotoDeck {
         self.customPersistHandler = onPersistDraft
     }
 
-    deinit {
-        for task in pendingCloudLookupTasks.values {
-            task.cancel()
-        }
-    }
-
     func photo(for id: String) -> RecentLocalPhoto? {
         photosByID[id]
     }
@@ -105,58 +102,83 @@ final class PhoneRecentPhotoDeck {
                 return attachedText
             }
         }
-        let localID: String = photo.localAssetID ?? photo.id
-        let cachedCloudID: String? = photosController.cachedCloudIdentifier(forLocalIdentifier: localID)
+        let cachedCloudID: String? = cloudIdentifier(for: photo)
+        if let kept = actions.keptRecentWords(localID: photo.localAssetID ?? photo.id, cloudID: cachedCloudID) {
+            return kept.words
+        }
         let syncedDraft: String = actions.recentLocalPhotoDraft(forCloudIdentifier: cachedCloudID)
         if !syncedDraft.isEmpty {
             return syncedDraft
         }
+        // In the library, but the list does not know it yet.
+        let stored: String = actions.libraryWords(localID: photo.localAssetID ?? photo.id, cloudID: cachedCloudID)
+        if !stored.isEmpty {
+            return stored
+        }
         return dayMemoryStore.localPhotoMemory(for: photo.id)
     }
 
-    /// Persists a local photo draft synchronously to both `dayMemoryStore` and
-    /// `PhoneActions` whenever `cloudIdentifier` is cached in `photosController`,
-    /// eliminating any async window during fast paging, clearing, autosaving,
-    /// or backgrounding. When `cloudIdentifier` is not cached yet, cancels any
-    /// prior lookup for `photo.id` and re-reads the latest text from
-    /// `dayMemoryStore` upon completion so stale drafts can never overwrite newer edits.
-    func saveDraft(_ text: String, for photo: RecentLocalPhoto, actions: PhoneActions? = nil) {
+    /// Persists a local photo draft at once to `dayMemoryStore` and
+    /// `PhoneActions`, whether or not the photo's cloud identifier is known.
+    ///
+    /// `finished` is false for a pause in typing: the words stay on this iPhone
+    /// and the photo is not yet tied to its library item, which would swap the
+    /// open text field. Leaving the box saves them with `finished: true`.
+    func saveDraft(_ text: String, for photo: RecentLocalPhoto, finished: Bool = true, actions: PhoneActions? = nil) {
+        if finished {
+            unfinishedPhotoIDs.remove(photo.id)
+        } else {
+            unfinishedPhotoIDs.insert(photo.id)
+        }
         if let customPersistHandler {
             customPersistHandler(text, photo)
             return
         }
-        let resolvedActions: PhoneActions? = actions ?? self.actions
         dayMemoryStore.saveLocalPhotoMemory(text, for: photo.id)
-        pendingCloudLookupTasks[photo.id]?.cancel()
-        pendingCloudLookupTasks.removeValue(forKey: photo.id)
+        guard let resolvedActions = actions ?? self.actions else { return }
+        let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
+            text,
+            localIdentifier: photo.localAssetID ?? photo.id,
+            cloudIdentifier: cloudIdentifier(for: photo),
+            finished: finished,
+            wordsAtStart: wordsAtStartByPhotoID[photo.id] ?? ""
+        )
+        handleSaveOutcome(outcome, for: photo)
+        lookUpCloudIdentifierIfNeeded(for: photo, actions: resolvedActions)
+    }
 
-        guard let resolvedActions else { return }
+    private func lookUpCloudIdentifierIfNeeded(for photo: RecentLocalPhoto, actions: PhoneActions) {
+        guard cloudIdentifier(for: photo) == nil, lookupTasks[photo.id] == nil else { return }
         let localID: String = photo.localAssetID ?? photo.id
-        if let cachedCloudID = photosController.cachedCloudIdentifier(forLocalIdentifier: localID) {
-            let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
-                text,
-                localIdentifier: localID,
-                cloudIdentifier: cachedCloudID
-            )
-            handleSaveOutcome(outcome, for: photo)
-            return
+        lookupTasks[photo.id] = Task { @MainActor [weak self, photosController] in
+            let found: String? = await photosController.cloudIdentifier(forLocalIdentifier: localID)
+            self?.lookupTasks.removeValue(forKey: photo.id)
+            if let found, !found.isEmpty { actions.recentCloudIDFound(found, forLocalID: localID) }
         }
+    }
 
-        let photoID: String = photo.id
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let cloudID: String? = await self.photosController.cloudIdentifier(forLocalIdentifier: localID)
-            guard !Task.isCancelled else { return }
-            let latestText: String = self.dayMemoryStore.localPhotoMemory(for: photoID)
-            let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
-                latestText,
-                localIdentifier: localID,
-                cloudIdentifier: cloudID
-            )
-            self.handleSaveOutcome(outcome, for: photo)
-            self.pendingCloudLookupTasks.removeValue(forKey: photoID)
-        }
-        pendingCloudLookupTasks[photoID] = task
+    /// The writing box of `photo` opened with `words` in it. Until it closes, no
+    /// Recent draft joins the library.
+    func boxOpened(for photo: RecentLocalPhoto, words: String, actions: PhoneActions) {
+        wordsAtStartByPhotoID[photo.id] = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        boxShown(for: photo.id, actions: actions)
+        lookUpCloudIdentifierIfNeeded(for: photo, actions: actions)
+    }
+
+    /// The page came back into sight with its box still open.
+    func boxShown(for photoID: String, actions: PhoneActions) {
+        actions.openRecentBoxes.insert(boxPrefix + photoID)
+    }
+
+    /// Call it after the last save of the box.
+    func boxClosed(for photoID: String, actions: PhoneActions) {
+        guard actions.openRecentBoxes.remove(boxPrefix + photoID) != nil else { return }
+        actions.finishKeptRecentWords()
+    }
+
+    /// A pause saved words of this photo and the box has not been left since.
+    func hasUnfinishedDraft(for photo: RecentLocalPhoto) -> Bool {
+        unfinishedPhotoIDs.contains(photo.id)
     }
 
     private func handleSaveOutcome(_ outcome: RecentDraftSaveOutcome, for photo: RecentLocalPhoto) {
@@ -168,11 +190,12 @@ final class PhoneRecentPhotoDeck {
 
     func cloudIdentifier(for photo: RecentLocalPhoto) -> String? {
         photosController.cachedCloudIdentifier(forLocalIdentifier: photo.localAssetID ?? photo.id)
+            ?? actions?.recentCloudIDByLocalID[photo.localAssetID ?? photo.id]
     }
 
     func waitForPendingLookups() async {
-        while !pendingCloudLookupTasks.isEmpty {
-            let tasks = Array(pendingCloudLookupTasks.values)
+        while !lookupTasks.isEmpty {
+            let tasks = Array(lookupTasks.values)
             for task in tasks {
                 await task.value
             }

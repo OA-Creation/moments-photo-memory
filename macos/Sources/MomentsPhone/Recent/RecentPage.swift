@@ -209,7 +209,7 @@ private struct RecentPageContent: View {
         .task {
             await photosController.prepareIfNeeded()
         }
-        .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
+        .task(id: "\(shelf.revision)|\(photosController.assets.count)|\(actions.openRecentBoxes.isEmpty)") {
             let graduated: [String] = actions.reconcilePendingRecentDrafts(
                 localToCloudID: photosController.localToCloudIdentifiers
             )

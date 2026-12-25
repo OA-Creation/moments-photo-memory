@@ -339,6 +339,9 @@ struct WritingPage: View {
     @State private var weatherSettingsToken = 0
     @State private var localDraftText = ""
     @State private var localDraftBaseline = ""
+    /// The box opened here under a Recent photo that was not a library photo,
+    /// with its deck: undoing a Daily send can give this page another one.
+    @State private var localBox: (photoID: String, deck: PhoneRecentPhotoDeck)?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -432,7 +435,7 @@ struct WritingPage: View {
     }
 
     private var activeDeckPhoto: RecentLocalPhoto? {
-        localDeck?.photo(for: activePhotoID)
+        localDeck?.photo(for: activePhotoID) ?? localBox?.deck.photo(for: activePhotoID)
     }
 
     /// Underlying `MediaItem.id` when the active page belongs to `ChapterShelf`
@@ -440,9 +443,16 @@ struct WritingPage: View {
     /// a `localDeck`). `nil` for local-only Apple Photos assets not yet in the library.
     private var activeLibraryPhotoID: String? {
         if let localDeck {
+            // Arriving in the library is not leaving the box: the page changes
+            // to the library photo, and its text field, once the box is left.
+            if openLocalBoxPhotoID != nil { return nil }
             return localDeck.libraryPhotoID(for: activePhotoID, in: shelf)
         }
         return activePhotoID
+    }
+
+    private var openLocalBoxPhotoID: String? {
+        mode == .typing && localBox?.photoID == activePhotoID ? localBox?.photoID : nil
     }
 
     private var activeLibraryPhoto: TimelineItemSnapshot? {
@@ -896,6 +906,8 @@ struct WritingPage: View {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            // Back from a page on top: the box is still open.
+            if let openLocalBoxPhotoID { localBox?.deck.boxShown(for: openLocalBoxPhotoID, actions: actions) }
             syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
@@ -940,13 +952,15 @@ struct WritingPage: View {
             if !didSendDailyQuickSend {
                 commitWritingIfNeeded(settleToReading: false)
             }
+            // Kept in `localBox`: a page on top may only hide this one.
+            if let localBox { localBox.deck.boxClosed(for: localBox.photoID, actions: actions) }
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             switch phase {
             case .inactive:
                 videoController.pause()
                 if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
-                    flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+                    flushLocalDraftIfDirty(for: deckPhoto, finished: false, markSavedIndicator: false)
                 } else if !isCurrentlyAnsweringBlindBox {
                     actions.saveDraft(for: ownWritingTargetID)
                 }
@@ -2494,6 +2508,7 @@ struct WritingPage: View {
     private func configureIfNeeded(photo: TimelineItemSnapshot?, deckPhoto: RecentLocalPhoto?) {
         let currentID: String = activePhotoID
         guard configuredPhotoID != currentID else { return }
+        closeLocalBox()
         if let photo {
             let writingTargetID: String = ownWritingTargetID
             configuredPhotoID = currentID
@@ -2561,6 +2576,7 @@ struct WritingPage: View {
         }
         mode = explicitWriteEntry ? .typing : .reading
         if explicitWriteEntry {
+            openLocalBox(words: initial)
             giveBackUnsentWords()
             pendingFocusOnTypingAppear = true
             isEditorFocused = true
@@ -2584,7 +2600,7 @@ struct WritingPage: View {
         actions.finishVoiceRecordingIfActive()
         actions.stopVoicePlayback()
         if isLocalOnlyPhoto, let previousDeckPhoto = activeDeckPhoto {
-            flushLocalDraftIfDirty(for: previousDeckPhoto, markSavedIndicator: false)
+            flushLocalDraftIfDirty(for: previousDeckPhoto, finished: true, markSavedIndicator: false)
         } else {
             let previousWritingTargetID: String = ownWritingTargetID
             actions.leaveWriting(for: previousWritingTargetID)
@@ -2651,7 +2667,11 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
-        if !isLocalOnlyPhoto {
+        if isLocalOnlyPhoto {
+            openLocalBox(words: localDraftText)
+        } else {
+            // Before the mode changes: this box belongs to the library photo.
+            closeLocalBox()
             actions.beginWriting(for: ownWritingTargetID)
         }
         giveBackUnsentWords()
@@ -2672,24 +2692,43 @@ struct WritingPage: View {
         }
     }
 
+    private func openLocalBox(words: String) {
+        guard let localDeck, let deckPhoto = activeDeckPhoto else { return }
+        closeLocalBox()
+        localBox = (photoID: deckPhoto.id, deck: localDeck)
+        localDeck.boxOpened(for: deckPhoto, words: words, actions: actions)
+    }
+
+    private func closeLocalBox() {
+        guard let closing = localBox else { return }
+        localBox = nil
+        closing.deck.boxClosed(for: closing.photoID, actions: actions)
+    }
+
     private func scheduleLocalAutosave(for deckPhoto: RecentLocalPhoto) {
         localAutosaveTask?.cancel()
         let photoID: String = deckPhoto.id
         localAutosaveTask = Task { @MainActor in
             try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
             guard !Task.isCancelled, activePhotoID == photoID, let currentDeckPhoto = activeDeckPhoto else { return }
-            flushLocalDraftIfDirty(for: currentDeckPhoto, markSavedIndicator: true)
+            flushLocalDraftIfDirty(for: currentDeckPhoto, finished: false, markSavedIndicator: true)
         }
     }
 
+    /// `finished` is true only when the box is left (keyboard away, another
+    /// photo, page closed, app in the background), never for a pause.
     @discardableResult
-    private func flushLocalDraftIfDirty(for deckPhoto: RecentLocalPhoto, markSavedIndicator: Bool) -> Bool {
+    private func flushLocalDraftIfDirty(for deckPhoto: RecentLocalPhoto, finished: Bool, markSavedIndicator: Bool) -> Bool {
         localAutosaveTask?.cancel()
         localAutosaveTask = nil
+        // Words sent to Daily only must not come back to the photo.
+        guard !didSendDailyQuickSend else { return false }
         let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
-        localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
+        let deck: PhoneRecentPhotoDeck? = localBox?.deck ?? localDeck
+        let leavesKeptWords: Bool = finished && deck?.hasUnfinishedDraft(for: deckPhoto) == true
+        guard draftHasUnsavedEdits || trimmed != baselineTrimmed || leavesKeptWords else { return false }
+        deck?.saveDraft(localDraftText, for: deckPhoto, finished: finished, actions: actions)
         if let localUnsentWords {
             daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
             localDraftBaseline = localUnsentWords.previous
@@ -2742,7 +2781,7 @@ struct WritingPage: View {
             let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
             let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
             let didCommitChangedText: Bool = trimmed != baselineTrimmed
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            _ = flushLocalDraftIfDirty(for: deckPhoto, finished: true, markSavedIndicator: false)
             localDraftBaseline = localDraftText
             if !didCommitChangedText {
                 hasSavedDraftInSitting = false
@@ -2812,7 +2851,7 @@ struct WritingPage: View {
     private func commitForBackground() {
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             guard untouchedLocalUnsentWords == nil else { return }
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            _ = flushLocalDraftIfDirty(for: deckPhoto, finished: true, markSavedIndicator: false)
             localDraftBaseline = localDraftText
             let hasOwnNow: Bool = !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if mode == .typing && hasOwnNow {
@@ -3261,11 +3300,13 @@ struct WritingPage: View {
             if isLocalOnlyPhoto {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
-                // A pause in typing already saved the words with the photo.
-                // Take them out again, as `discardWritingForDailyQuickSend`
-                // does: that draft becomes a memory once the photo is imported.
-                if hasSavedDraftInSitting, let deckPhoto = activeDeckPhoto {
-                    localDeck?.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
+                // A pause in typing, or a glance at Notification Center, kept
+                // the words with the photo. Take them out again, as
+                // `discardWritingForDailyQuickSend` does: kept words become a
+                // memory once the photo is imported.
+                if let deckPhoto = activeDeckPhoto, let deck = localBox?.deck ?? localDeck,
+                   hasSavedDraftInSitting || deck.hasUnfinishedDraft(for: deckPhoto) {
+                    deck.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
                 }
                 if let localDeck {
                     router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
@@ -3319,8 +3360,10 @@ struct WritingPage: View {
             isPhotoZoomed: isPhotoZoomed,
             isChromeHidden: isChromeHidden,
             showsVersions: presentingVersions != nil,
+            isLocalBoxOpen: openLocalBoxPhotoID != nil,
             onZoomStateChange: { syncZoomSessionState() },
-            onUndoneDraft: { showUndoneWordsIfAlreadyOpen() }
+            onUndoneDraft: { showUndoneWordsIfAlreadyOpen() },
+            onLocalBoxClosed: { closeLocalBox() }
         )
     }
 
@@ -3402,8 +3445,10 @@ private struct WritingPageStateChanges: ViewModifier {
     let isPhotoZoomed: Bool
     let isChromeHidden: Bool
     let showsVersions: Bool
+    let isLocalBoxOpen: Bool
     let onZoomStateChange: () -> Void
     let onUndoneDraft: () -> Void
+    let onLocalBoxClosed: () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -3412,6 +3457,7 @@ private struct WritingPageStateChanges: ViewModifier {
             .onChange(of: isPhotoZoomed) { onZoomStateChange() }
             .onChange(of: isChromeHidden) { onZoomStateChange() }
             .onChange(of: showsVersions) { onZoomStateChange() }
+            .onChange(of: isLocalBoxOpen) { if !isLocalBoxOpen { onLocalBoxClosed() } }
     }
 }
 

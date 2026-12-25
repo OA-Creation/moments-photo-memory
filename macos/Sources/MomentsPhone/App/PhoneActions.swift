@@ -146,6 +146,22 @@ enum PhoneMediaDurationFormat {
 enum RecentSyncKeys {
     static let draftKeyPrefix = "moments.recent.draft."
     static let readActivityIDsKey = "moments.recent.readActivityIDs"
+    /// Words whose box is still open, or whose photo has no cloud identifier
+    /// yet. No synced key starts like this, so they stay on this iPhone.
+    static let unfinishedKeyPrefix = "moments.recent.unfinished."
+    private static let unfinishedCloudPrefix = unfinishedKeyPrefix + "cloud."
+    private static let unfinishedLocalPrefix = unfinishedKeyPrefix + "local."
+
+    static func unfinishedKey(cloudID: String) -> String { unfinishedCloudPrefix + cloudID }
+    static func unfinishedKey(localID: String) -> String { unfinishedLocalPrefix + localID }
+
+    static func cloudID(fromUnfinishedKey key: String) -> String? {
+        key.hasPrefix(unfinishedCloudPrefix) ? String(key.dropFirst(unfinishedCloudPrefix.count)) : nil
+    }
+
+    static func localID(fromUnfinishedKey key: String) -> String? {
+        key.hasPrefix(unfinishedLocalPrefix) ? String(key.dropFirst(unfinishedLocalPrefix.count)) : nil
+    }
 
     static func draftKey(forCloudID cloudID: String) -> String {
         "\(draftKeyPrefix)\(cloudID)"
@@ -155,6 +171,35 @@ enum RecentSyncKeys {
         guard key.hasPrefix(draftKeyPrefix) else { return nil }
         let suffix = String(key.dropFirst(draftKeyPrefix.count))
         return suffix.isEmpty ? nil : suffix
+    }
+}
+
+/// Words kept for a Recent photo, with what its box opened with: they replace
+/// those words, and are added to any others.
+struct KeptRecentWords: Codable, Equatable {
+    var words: String
+    var start: String
+
+    init(words: String, start: String) {
+        self.words = words
+        self.start = start
+    }
+
+    init?(stored: String) {
+        guard let value = try? JSONDecoder().decode(Self.self, from: Data(stored.utf8)) else { return nil }
+        self = value
+    }
+
+    var stored: String {
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    /// What `current` becomes once these words are filed.
+    func applied(to current: String) -> String {
+        if current == start { return words }
+        if words.isEmpty { return current }
+        if current.isEmpty || words.contains(current) { return words }
+        return current.contains(words) ? current : "\(current)\n\n\(words)"
     }
 }
 
@@ -170,6 +215,8 @@ enum RecentDraftSaveOutcome: Equatable, Sendable {
     case savedLocalOnly
     /// Empty text cleared any prior pending draft.
     case cleared
+    /// Kept on this iPhone only, because the person is still writing.
+    case keptWhileWriting
 }
 
 /// Lookup table linking local/cloud Apple Photos identifiers to synced
@@ -253,6 +300,11 @@ final class PhoneActions {
     /// Bumped when synced `Recent` drafts, day memories, or partner read state
     /// change locally so `RecentPage` refreshes immediately.
     private(set) var recentSyncRevision = 0
+    /// Writing boxes open under Recent photos. In memory only: after a crash
+    /// the kept words count as finished.
+    var openRecentBoxes: Set<String> = []
+    /// Cloud identifiers found after the Recent list was read.
+    @ObservationIgnored private(set) var recentCloudIDByLocalID: [String: String] = [:]
     private(set) var capsuleRevision = 0
     @ObservationIgnored private let capsules: TimeCapsuleStore
     @ObservationIgnored lazy var rituals = PhoneCoupleRitualsStore.makeStore(capsules: capsules)
@@ -2125,38 +2177,72 @@ final class PhoneActions {
     ///    `moments.recent.draft.<cloudID>` AND mirrors to a private `moments-own`
     ///    `CollectionMemory(scope: .photo, scopeKey: ...)` so words sync across
     ///    the user's own devices immediately without leaking to `moments-shared`.
+    ///
+    /// A pause in typing passes `finished: false`: the words are then only kept
+    /// on this iPhone, outside the library, sync and AI, until the box is left.
+    /// `wordsAtStart` is what the box opened with: if those words joined the
+    /// photo meanwhile, leaving an emptied box takes them out there too.
     @discardableResult
     func saveRecentLocalPhotoDraft(
         _ text: String,
         localIdentifier: String,
-        cloudIdentifier: String?
+        cloudIdentifier: String?,
+        finished: Bool = true,
+        wordsAtStart: String = ""
     ) -> RecentDraftSaveOutcome {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCloud: String? = cloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validCloud: String? = (cleanedCloud?.isEmpty == false) ? cleanedCloud : nil
 
+        // Words still waiting from an earlier box keep what that one opened with.
+        let start: String = keptRecentWords(localID: localIdentifier, cloudID: validCloud)?.start
+            ?? wordsAtStart.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kept: String = KeptRecentWords(words: trimmed, start: start).stored
+
+        guard finished else {
+            if trimmed.isEmpty {
+                deleteUnfinishedRecentWords(localID: localIdentifier, cloudID: validCloud)
+            } else if let validCloud {
+                deleteUnfinishedRecentWords(localID: localIdentifier, cloudID: nil)
+                upsertLocalDecision(string: kept, forKey: RecentSyncKeys.unfinishedKey(cloudID: validCloud))
+            } else {
+                upsertLocalDecision(string: kept, forKey: RecentSyncKeys.unfinishedKey(localID: localIdentifier))
+            }
+            _ = saveNonMediaLocally()
+            return .keptWhileWriting
+        }
+
         if let matchingItem = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: validCloud) {
             if !trimmed.isEmpty {
-                _ = finishWriting(trimmed, for: matchingItem.id)
-                if let validCloud {
-                    clearPendingRecentDraft(forCloudID: validCloud)
-                }
+                // Not saved: keep the words on this iPhone rather than clear them.
+                guard finishWriting(trimmed, for: matchingItem.id) else { return .savedLocalOnly }
+                clearPendingRecentDraft(localID: localIdentifier, cloudID: validCloud)
                 return .attachedToMediaItem(mediaID: matchingItem.id)
             } else {
-                if let validCloud {
-                    clearPendingRecentDraft(forCloudID: validCloud)
+                if !start.isEmpty, start == matchingItem.ownMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    guard finishWriting("", for: matchingItem.id) else { return .savedLocalOnly }
                 }
+                clearPendingRecentDraft(localID: localIdentifier, cloudID: validCloud)
                 return .cleared
             }
         }
 
         guard let validCloud else {
+            // Finished, but nothing to file them under yet: they wait here, and
+            // so does the wish to take out the words the box opened with.
+            if trimmed.isEmpty, start.isEmpty {
+                deleteUnfinishedRecentWords(localID: localIdentifier, cloudID: nil)
+            } else {
+                upsertLocalDecision(string: kept, forKey: RecentSyncKeys.unfinishedKey(localID: localIdentifier))
+            }
+            _ = saveNonMediaLocally()
             return trimmed.isEmpty ? .cleared : .savedLocalOnly
         }
 
         let key: String = RecentSyncKeys.draftKey(forCloudID: validCloud)
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
+        deleteUnfinishedRecentWords(localID: localIdentifier, cloudID: validCloud)
 
         if trimmed.isEmpty {
             deleteLocalDecision(forKey: key)
@@ -2184,6 +2270,10 @@ final class PhoneActions {
     /// those photos arrive via import or sync. Returns the graduated media IDs.
     @discardableResult
     func reconcilePendingRecentDrafts(localToCloudID: [String: String] = [:]) -> [String] {
+        // Words are finished when the box is left, not when a photo arrives.
+        guard openRecentBoxes.isEmpty else { return [] }
+        recentCloudIDByLocalID.merge(localToCloudID) { _, latest in latest }
+        finishKeptRecentWords()
         var pendingByCloudID: [String: String] = [:]
 
         let decisionRows: [LocalDecision] = (try? context.fetch(FetchDescriptor<LocalDecision>())) ?? []
@@ -2283,6 +2373,65 @@ final class PhoneActions {
         }
         recentSyncRevision &+= 1
         return graduatedMediaIDs
+    }
+
+    /// The words kept for a Recent photo outside its draft, or nil. An empty
+    /// text means that the person emptied the box.
+    func keptRecentWords(localID: String, cloudID: String?) -> KeptRecentWords? {
+        let stored: String? = cloudID.flatMap { fetchLocalDecisionString(forKey: RecentSyncKeys.unfinishedKey(cloudID: $0)) }
+            ?? fetchLocalDecisionString(forKey: RecentSyncKeys.unfinishedKey(localID: localID))
+        return stored.flatMap(KeptRecentWords.init(stored:))
+    }
+
+    /// The person's own words on the library photo behind a Recent photo.
+    func libraryWords(localID: String, cloudID: String?) -> String {
+        findLiveMediaItem(localIdentifier: localID, cloudIdentifier: cloudID)?.ownMemory?.text ?? ""
+    }
+
+    /// The lookup of a cloud identifier ended. It carries no words: what is
+    /// saved is always what the last save left.
+    func recentCloudIDFound(_ cloudID: String, forLocalID localID: String) {
+        recentCloudIDByLocalID[localID] = cloudID
+        finishKeptRecentWords()
+    }
+
+    /// With no box open, kept words are finished: the box was left before the
+    /// photo's cloud identifier was known, or the app crashed. They go to the
+    /// photo's memory, or become an ordinary Recent draft when the photo is not
+    /// in the library yet.
+    func finishKeptRecentWords() {
+        guard openRecentBoxes.isEmpty else { return }
+        let rows: [LocalDecision] = (try? context.fetch(FetchDescriptor<LocalDecision>())) ?? []
+        let entries: [(key: String, kept: KeptRecentWords, date: Date)] = rows.compactMap { row in
+            guard row.key.hasPrefix(RecentSyncKeys.unfinishedKeyPrefix),
+                  let stored = LibraryDecisions.decode(row.value) as? String,
+                  let kept = KeptRecentWords(stored: stored) else { return nil }
+            return (key: row.key, kept: kept, date: row.updatedAt)
+        }
+        for entry in entries {
+            let localID: String? = RecentSyncKeys.localID(fromUnfinishedKey: entry.key)
+            let cloudID: String? = RecentSyncKeys.cloudID(fromUnfinishedKey: entry.key)
+                ?? localID.flatMap { recentCloudIDByLocalID[$0] }
+            // A draft that another own device finished later counts too.
+            let draftKey: String? = cloudID.map(RecentSyncKeys.draftKey(forCloudID:))
+            let newer: CollectionMemory? = draftKey.flatMap(newestMirroredPhotoDraft(forKey:))
+            var words: String = entry.kept.words
+            if let newer, newer.updatedAt > entry.date {
+                words = entry.kept.applied(to: newer.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            if let item = findLiveMediaItem(localIdentifier: localID, cloudIdentifier: cloudID) {
+                // Its own box is open on another page: wait until that is left.
+                guard writingSessions[item.id] == nil else { continue }
+                let stored: String = (item.ownMemory?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let filed: String = KeptRecentWords(words: words, start: entry.kept.start).applied(to: stored)
+                if filed != stored {
+                    guard finishWriting(filed, for: item.id) else { continue }
+                }
+                clearPendingRecentDraft(localID: localID ?? "", cloudID: cloudID)
+            } else if let cloudID {
+                saveRecentLocalPhotoDraft(words, localIdentifier: localID ?? "", cloudIdentifier: cloudID)
+            }
+        }
     }
 
     /// Partner activity IDs marked as read in SwiftData `LocalDecision`
@@ -2753,6 +2902,16 @@ final class PhoneActions {
         }
     }
 
+    private func newestMirroredPhotoDraft(forKey key: String) -> CollectionMemory? {
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope && $0.scopeKey == key }
+        )
+        return ((try? context.fetch(descriptor)) ?? [])
+            .filter { AuthorNames.isLocal($0.authorAccountID) }
+            .max { $0.updatedAt < $1.updatedAt }
+    }
+
     private func deleteMirroredPhotoDraft(forKey key: String, deletedKeys: inout Set<SyncRecordKey>) {
         let photoScope: String = NoteMemoryScope.photo.rawValue
         let descriptor = FetchDescriptor<CollectionMemory>(
@@ -2767,11 +2926,19 @@ final class PhoneActions {
         }
     }
 
-    private func clearPendingRecentDraft(forCloudID cloudID: String) {
-        let key: String = RecentSyncKeys.draftKey(forCloudID: cloudID)
+    private func deleteUnfinishedRecentWords(localID: String, cloudID: String?) {
+        deleteLocalDecision(forKey: RecentSyncKeys.unfinishedKey(localID: localID))
+        if let cloudID { deleteLocalDecision(forKey: RecentSyncKeys.unfinishedKey(cloudID: cloudID)) }
+    }
+
+    private func clearPendingRecentDraft(localID: String, cloudID: String?) {
         var deletedKeys = Set<SyncRecordKey>()
-        deleteLocalDecision(forKey: key)
-        deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+        deleteUnfinishedRecentWords(localID: localID, cloudID: cloudID)
+        if let cloudID {
+            let key: String = RecentSyncKeys.draftKey(forCloudID: cloudID)
+            deleteLocalDecision(forKey: key)
+            deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+        }
         if context.hasChanges, saveNonMediaLocally() {
             if !deletedKeys.isEmpty {
                 onLocalSave([], deletedKeys)
