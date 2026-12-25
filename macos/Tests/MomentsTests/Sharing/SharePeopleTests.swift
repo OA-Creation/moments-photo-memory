@@ -149,6 +149,34 @@ final class SharePeopleTests: XCTestCase {
         return try drawn(page)
     }
 
+    func testChaptersWithoutADateKeepTheirOrder() throws {
+        let container = try ModelContainer(for: Schema(versionedSchema: SchemaV14.self), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        for id in ["c", "a", "d", "b"] { context.insert(Trip(id: id, name: id)) }
+        context.insert(Trip(id: "z", name: "z", startDate: Date(timeIntervalSince1970: 2_000)))
+        context.insert(Trip(id: "y", name: "y", startDate: Date(timeIntervalSince1970: 1_000)))
+        try context.save()
+        let ids: [String] = try context.fetch(FetchDescriptor<Trip>(sortBy: SharingSettingsSections.tripOrder)).map(\.id)
+        XCTAssertEqual(ids, ["z", "y", "a", "b", "c", "d"])
+    }
+
+    /// The row of a person must not say more than the Sync section below it.
+    func testNobodyIsUpToDateBeforeTheFirstPass() {
+        var status = CloudSyncEngine.Status()
+        XCTAssertEqual(PeopleSharingText.syncLine(SharedPerson.Sync(status)), String(localized: "Waiting for the first sync"))
+        status.pendingCount = 2
+        XCTAssertEqual(PeopleSharingText.syncLine(SharedPerson.Sync(status)), String(localized: "\(2) changes waiting to be sent"))
+        status.pendingCount = 0
+        status.lastSync = .now
+        XCTAssertEqual(PeopleSharingText.syncLine(SharedPerson.Sync(status)), String(localized: "Up to date", table: "Sharing"))
+        // Waiting would not help, whether or not a pass ran.
+        status.needsUpdate = true
+        for last in [Date.now, nil] {
+            status.lastSync = last
+            XCTAssertEqual(PeopleSharingText.syncLine(SharedPerson.Sync(status)), String(localized: "Update Moments to keep syncing"))
+        }
+    }
+
     /// Syncing goes on in the background: no chapter is drawn again for it.
     func testSyncingChangesNothingForTheChapterPages() {
         let sharing = FakePeopleSharing(people: [partner(), guest("j", .joined)])

@@ -12,6 +12,9 @@ import SwiftUI
 struct SharingSettingsSections: View {
     @Environment(SharingController.self) private var sharing
     @Environment(\.peopleSharing) private var peopleSharing
+    /// Newest first. Chapters without a date, or with the same one, would
+    /// change places from one launch to the next without the second part.
+    static var tripOrder: [SortDescriptor<Trip>] { [SortDescriptor(\Trip.startDate, order: .reverse), SortDescriptor(\Trip.id)] }
     /// Without a library there is nothing to share (and no store to query).
     var hasStore = true
 
@@ -164,7 +167,7 @@ private struct SharingLibrarySections: View {
     @Environment(\.peopleSharing) private var peopleSharing
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
+    @Query(sort: SharingSettingsSections.tripOrder) private var trips: [Trip]
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @State private var chosen: Set<String> = []
@@ -603,13 +606,16 @@ private struct SharingLibrarySections: View {
     private var authorNamesSection: some View {
         Section {
             LabeledContent(String(localized: "Your name")) {
-                TextField(String(localized: "Me"), text: $myName)
+                // A title would stand beside the typed name, as part of it.
+                TextField("", text: $myName, prompt: Text(String(localized: "Me")))
+                    .accessibilityLabel(String(localized: "Your name"))
                     .textFieldStyle(.paper)
                     .frame(width: 220)
                     .accessibilityIdentifier("sharing.author.my-name")
             }
             LabeledContent(String(localized: "Your partner's name")) {
-                TextField(String(localized: "Partner"), text: $storedPartnerName)
+                TextField("", text: $storedPartnerName, prompt: Text(String(localized: "Partner")))
+                    .accessibilityLabel(String(localized: "Your partner's name"))
                     .textFieldStyle(.paper)
                     .frame(width: 220)
                     .accessibilityIdentifier("sharing.author.partner-name")
