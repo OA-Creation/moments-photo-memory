@@ -138,6 +138,29 @@ final class UnfinishedWordsTests: XCTestCase {
         XCTAssertNil(hisMac.text(of: "on hers"), "it does not come back")
     }
 
+    /// Edited and deleted while the own zone is still being read: nothing is
+    /// deleted yet, but the tidy-up afterwards is asked for and does it.
+    func testADeletionAfterAnUnsentEditWaitsForTheWholeOwnZone() {
+        write(on: hisMac)
+        let own = hisMac.own.coordinator
+        own.zoneIsComplete = false
+        own.waitedForWholeZone = false
+        autosave("unfin", at: 20, on: hisMac)
+        own.reconcile(localRecords: Array(hisMac.local.records.values))
+        XCTAssertFalse(own.waitedForWholeZone)
+        XCTAssertTrue(own.pending.hasPendingSave(words))
+        hisMac.local.remove(words)
+        writing.left("box")
+        own.reconcile(localRecords: Array(hisMac.local.records.values))
+        XCTAssertTrue(own.waitedForWholeZone)
+        XCTAssertFalse(own.pending.keys(for: .delete).contains(words))
+        own.zoneIsComplete = true
+        own.reconcile(localRecords: Array(hisMac.local.records.values))
+        XCTAssertTrue(own.pending.keys(for: .delete).contains(words))
+        settle()
+        XCTAssertNil(hisPhone.text(of: "m"))
+    }
+
     func testOnThePhoneAnEmptiedBoxDeletesTheMemoryWhenItIsLeft() {
         write(on: hisPhone)
         autosave("unfin", at: 20, on: hisPhone)

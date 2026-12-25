@@ -1982,26 +1982,25 @@ public final class SyncCoordinator {
             noteDeletedHere(present: present)
             return
         }
+        // Words edited and then deleted before the edit was sent (it waited
+        // for its box, or offline): the queued save has nothing left to send,
+        // and must not hide the deletion.
+        func isMissing(_ key: SyncRecordKey) -> Bool {
+            guard key.type.spaces.contains(space), !isIgnored(key), !present.contains(key) else { return false }
+            return pending.pending(key) == nil
+                || (pending.hasPendingSave(key) && key.type.spec.fields.contains(where: \.isAuthoredText))
+        }
         // In the own zone, never delete server records while a fetch is still
         // under way or before the first fetch after launch has finished: a
         // freshly reset or mid-fetch Mac waits until the whole zone is here.
         if space == .own && !zoneIsComplete {
-            let hasMissingBase = state.allBaseKeys().contains { key in
-                key.type.spaces.contains(space) && !isIgnored(key) && !present.contains(key) && pending.pending(key) == nil
-            }
-            if hasMissingBase { waitedForWholeZone = true }
+            if state.allBaseKeys().contains(where: isMissing) { waitedForWholeZone = true }
             return
         }
         // Decided before anything is let go, while every photo is known.
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
-        // Words edited and then deleted before the edit was sent (it waited
-        // for its box, or offline): the queued save has nothing left to send,
-        // and must not hide the deletion.
-        let missingKeys = state.allBaseKeys().filter {
-            $0.type.spaces.contains(space) && !isIgnored($0) && !present.contains($0)
-                && (pending.pending($0) == nil || (pending.hasPendingSave($0) && $0.type.spec.fields.contains(where: \.isAuthoredText)))
-        }
+        let missingKeys = state.allBaseKeys().filter(isMissing)
         for key in bucketed(missingKeys, key: { $0 }) {
             guard exitedSaves[key] == nil, let base = state.base(for: key), accounts.canEdit(base) else { continue }
             if setAsideKeys.contains(key) {
