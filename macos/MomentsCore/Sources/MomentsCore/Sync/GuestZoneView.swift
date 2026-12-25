@@ -18,9 +18,6 @@ public final class GuestZoneView: SyncLocalStore {
     private let otherAccountID: String?
     /// Chapters that came from another person's zone: not this person's to share.
     private let isOthersTrip: (String) -> Bool
-    /// A place or tag without a maker's name that is surely this person's,
-    /// because it was never in a zone someone else writes to.
-    private let isSurelyOwn: (SyncRecordKey) -> Bool
     /// The zone's version of a record, as this device last saw it.
     public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
 
@@ -29,15 +26,13 @@ public final class GuestZoneView: SyncLocalStore {
         side: Side,
         currentAccountID: String,
         otherAccountID: String?,
-        isOthersTrip: @escaping (String) -> Bool = { _ in false },
-        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false }
+        isOthersTrip: @escaping (String) -> Bool = { _ in false }
     ) {
         self.library = library
         self.side = side
         self.currentAccountID = currentAccountID
         self.otherAccountID = otherAccountID
         self.isOthersTrip = isOthersTrip
-        self.isSurelyOwn = isSurelyOwn
     }
 
     // MARK: Reading
@@ -105,11 +100,18 @@ public final class GuestZoneView: SyncLocalStore {
             guard let photo = photo.flatMap({ inZone ? zoneVersion($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
         case .place, .tag, .mediaTag, .userGroupItem:
-            if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
+            if record.editor == nil { return Self.isNamedByTheApp(record) ? .me : .unknown }
             return who(record.editor)
         default:
             return who(authorField(of: record.type).flatMap { record.string($0) })
         }
+    }
+
+    /// A place from an import made before the app noted who imported it. Its
+    /// name was looked up from a position, and nobody wrote it: what a person
+    /// types is a pin of theirs, with their name, or an override.
+    private static func isNamedByTheApp(_ record: SyncRecord) -> Bool {
+        record.type == .place && record.editor == nil && !record.id.hasPrefix(ManualLocation.placeIDPrefix)
     }
 
     private func authorField(of type: SyncRecordType) -> String? {
@@ -155,6 +157,11 @@ public final class GuestZoneView: SyncLocalStore {
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
+        // Whose photos such a place was first made for is not known, so only
+        // its name goes. A photo has its own position.
+        if Self.isNamedByTheApp(record) {
+            for field in ["latitude", "longitude", "mapLink"] { copy.fields[field] = nil }
+        }
         // A place somebody else named stays out; the photo keeps its position.
         for field in ["placeID", "parentID"] {
             if record.type == .mediaItem || record.type == .place, let id = record.string(field),

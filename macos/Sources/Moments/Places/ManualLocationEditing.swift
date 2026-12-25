@@ -88,7 +88,7 @@ enum ManualLocationEditing {
 
     /// Places made here start with this, so Change and Clear can remove the
     /// ones left empty, and never a place the import made.
-    nonisolated static let placeIDPrefix = "manual-"
+    nonisolated static let placeIDPrefix = ManualLocation.placeIDPrefix
 
     /// Photos by id, a few hundred ids to a fetch, so a large selection
     /// stays under the store's limit on values in one query.
