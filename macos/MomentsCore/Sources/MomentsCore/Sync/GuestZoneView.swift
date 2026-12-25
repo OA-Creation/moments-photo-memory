@@ -64,7 +64,7 @@ public final class GuestZoneView: SyncLocalStore {
     /// in turns.
     private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
         let zone = zoneVersion(record.key)
-        if maker(of: record, lookup: lookup) != .me || zone.map({ maker(of: $0, lookup: lookup) != .me }) == true { return zone }
+        if maker(of: record, inZone: true, lookup: lookup) != .me || zone.map({ maker(of: $0, inZone: true, lookup: lookup) != .me }) == true { return zone }
         return allowed(record, lookup: lookup, depth: 0)
     }
 
@@ -80,13 +80,14 @@ public final class GuestZoneView: SyncLocalStore {
 
     /// Whose record it is. The app did not always note who made a tag or a
     /// place, and a partner's arrives without a name too: that one is unknown.
-    private func maker(of record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> Maker {
+    private func maker(of record: SyncRecord, inZone: Bool = false, lookup: (SyncRecordKey) -> SyncRecord?) -> Maker {
         func who(_ account: String?) -> Maker { isMe(account) ? .me : isOther(account) ? .other : .stranger }
         switch record.type {
         case .trip: return side == .owner ? .me : .other
         case .previewAsset:
+            // The same file in two libraries: each has a preview of its own.
             let photo = record.string("mediaID").map { SyncRecordKey(.mediaItem, $0) }
-            guard let photo = photo.flatMap({ zoneVersion($0) ?? lookup($0) }) else { return .unknown }
+            guard let photo = photo.flatMap({ inZone ? zoneVersion($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
         case .place, .tag, .mediaTag, .userGroupItem:
             if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }

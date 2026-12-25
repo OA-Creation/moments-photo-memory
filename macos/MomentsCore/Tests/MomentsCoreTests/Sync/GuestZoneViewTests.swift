@@ -124,6 +124,30 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(view().applyDeletion(preview.key), [preview.key])
     }
 
+    func testThePreviewOfMyCopyOfTheSameFileIsMine() {
+        for side in [GuestZoneView.Side.owner, .guest] {
+            var theirs = SyncFixtures.media("p", trip: "t")
+            theirs["ownerAccountID"] = .string("x")
+            var preview = SyncRecord(type: .previewAsset, id: "preview:p")
+            preview.setReference("mediaID", "p")
+            preview.set("updatedAt", SyncFixtures.t0)
+            library.write(SyncFixtures.media("p", trip: "t"))
+            library.write(preview)
+            var other = preview
+            other.set("updatedAt", SyncFixtures.at(9))
+            other.set("updatedBy", "x")
+            let zone = view(side: side)
+            zone.zoneVersion = { $0 == theirs.key ? theirs : $0 == preview.key ? other : nil }
+            zone.apply(other)
+            XCTAssertEqual(library.record(for: preview.key), preview)
+            XCTAssertEqual(zone.applyDeletion(preview.key), [])
+            XCTAssertEqual(zone.applyDeletion(theirs.key), [])
+            XCTAssertNotNil(library.record(for: preview.key))
+            // Nothing of it is sent either: the zone holds theirs.
+            XCTAssertEqual(zone.record(for: preview.key), other)
+        }
+    }
+
     func testACoverNamesOnlyPhotosTheZoneMaySee() {
         var theirs = SyncFixtures.media("of-y", trip: "t")
         theirs["ownerAccountID"] = .string("y")

@@ -67,8 +67,15 @@ final class GuestZoneModelTests: XCTestCase {
         library.write(place("spot", by: "the owner", at: 0))
         for index in owners.indices { owners[index].trips = ["trip\(index)", "trip0"] }
 
+        // Photos that left a zone at some time, and those there now.
+        var left = guestIDs.map { _ in Set<SyncRecordKey>() }
+        var there = left
+
         func check(_ step: Int) {
             for index in guestIDs.indices {
+                let now = Set(servers[index].records(of: .mediaItem).map(\.key))
+                left[index].formUnion(there[index].subtracting(now))
+                there[index] = now
                 let strangers = guestIDs.filter { $0 != guestIDs[index] }
                 for type in SyncRecordType.allCases {
                     for record in servers[index].records(of: type) {
@@ -115,7 +122,7 @@ final class GuestZoneModelTests: XCTestCase {
                     me.write(trip)
                 }
             case 5:
-                if me !== library, let trip = me.records.values.first(where: { $0.type == .trip }) {
+                if me !== library, let trip = me.records.values.sorted(by: { $0.key < $1.key }).first(where: { $0.type == .trip }) {
                     me.write(SyncFixtures.media("photo-" + id, trip: trip.id))
                 }
             case 6:
@@ -137,18 +144,18 @@ final class GuestZoneModelTests: XCTestCase {
             case 11:
                 // A photo with a place of its own; the owner puts one of
                 // their photos at a place a guest brought.
-                if me !== library, let trip = me.records.values.first(where: { $0.type == .trip }) {
+                if me !== library, let trip = me.records.values.sorted(by: { $0.key < $1.key }).first(where: { $0.type == .trip }) {
                     me.write(place("place-" + id, by: name, at: clock))
                     me.write(SyncFixtures.media("photo-" + id, trip: trip.id, place: "place-" + id))
                 } else if var photo = photos.first(where: { $0.id.hasPrefix("p") && !$0.id.hasPrefix("photo") }),
-                          let brought = me.records.values.first(where: { $0.type == .place && $0.id != "spot" }) {
+                          let brought = me.records.values.sorted(by: { $0.key < $1.key }).first(where: { $0.type == .place && $0.id != "spot" }) {
                     photo.setReference("placeID", brought.id)
                     photo.set("updatedAt", SyncFixtures.at(clock))
                     me.write(photo)
                 }
             case 12:
                 // The guest imported the same file as the owner.
-                if me !== library, let trip = me.records.values.first(where: { $0.type == .trip }) {
+                if me !== library, let trip = me.records.values.sorted(by: { $0.key < $1.key }).first(where: { $0.type == .trip }) {
                     let file = "p\(Int.random(in: 0..<3, using: &random))0"
                     if me.record(for: SyncRecordKey(.mediaItem, file)) == nil {
                         var copy = SyncFixtures.media(file, trip: trip.id)
@@ -203,10 +210,10 @@ final class GuestZoneModelTests: XCTestCase {
                 XCTAssertEqual(guests[index].library.record(for: word.key)?.string("text"), word.string("text"), "seed \(seed): \(word.key)")
                 arrived += 1
             }
-            // The owner has every word in the zone whose photo and memory are
-            // there. What hung off something its maker took out may stay
-            // behind, as in `moments-shared`.
-            let photosThere = Set(servers[index].records(of: .mediaItem).map(\.key))
+            // The owner has every word in the zone, except on a photo that was
+            // taken out, also when it came back: what others hung on it may
+            // stay behind, as in `moments-shared`.
+            let photosThere = there[index].subtracting(left[index])
             let held = photosThere.union(servers[index].records(of: .memory).filter { $0.anchorKeys().allSatisfy(photosThere.contains) }.map(\.key))
             for word in servers[index].records(of: .memory) + servers[index].records(of: .comment)
                 where word.anchorKeys().allSatisfy(held.contains) {
