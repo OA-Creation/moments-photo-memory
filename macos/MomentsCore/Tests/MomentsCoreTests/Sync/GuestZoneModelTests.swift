@@ -7,6 +7,8 @@ final class GuestZoneModelTests: XCTestCase {
     private let ownerID = "acct-owner"
     private let guestIDs = ["acct-xena", "acct-yuri", "acct-zoe"]
 
+    private var arrived = 0
+
     private final class Side {
         let library: InMemorySyncLocalStore
         let view: GuestZoneView
@@ -24,8 +26,7 @@ final class GuestZoneModelTests: XCTestCase {
                 state: try SyncStateStore(folder: folder),
                 database: side == .owner ? .privateDatabase : .sharedDatabase, local: view
             )
-            coordinator.pushOnly = { view.maySend($0) }
-            view.isInZone = { [weak coordinator] in coordinator?.isInZone($0) == true }
+            view.zoneVersion = { [weak coordinator] in coordinator?.state.base(for: $0) }
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)
         }
 
@@ -41,7 +42,15 @@ final class GuestZoneModelTests: XCTestCase {
     }
 
     func testNoZoneEverHoldsAnythingOfAThirdPerson() throws {
-        for seed in 1...40 { try run(seed: UInt64(seed)) }
+        for seed in 1...12 { try run(seed: UInt64(seed)) }
+        XCTAssertGreaterThan(arrived, 40, "the runs share next to nothing")
+    }
+
+    private func place(_ id: String, by name: String, at seconds: Double) -> SyncRecord {
+        var place = SyncFixtures.place(id, name: "place of \(name)")
+        place.set("updatedBy", SyncAccountMap.localAlias)
+        place.set("updatedAt", SyncFixtures.at(seconds))
+        return place
     }
 
     private func run(seed: UInt64) throws {
@@ -55,7 +64,7 @@ final class GuestZoneModelTests: XCTestCase {
             library.write(SyncFixtures.trip("trip\(trip)"))
             for photo in 0..<2 { library.write(SyncFixtures.media("p\(trip)\(photo)", trip: "trip\(trip)", place: "spot")) }
         }
-        library.write(SyncFixtures.place("spot", name: "Spot"))
+        library.write(place("spot", by: "the owner", at: 0))
         for index in owners.indices { owners[index].trips = ["trip\(index)", "trip0"] }
 
         func check(_ step: Int) {
@@ -72,7 +81,7 @@ final class GuestZoneModelTests: XCTestCase {
             }
         }
 
-        for step in 0..<60 {
+        for step in 0..<120 {
             clock += 1
             let who = Int.random(in: 0..<3, using: &random)
             let me = Bool.random(using: &random) ? library : guests[who].library
@@ -81,7 +90,7 @@ final class GuestZoneModelTests: XCTestCase {
             let memories = me.records.values.filter { $0.type == .memory }.sorted { $0.key < $1.key }
             let comments = me.records.values.filter { $0.type == .comment }.sorted { $0.key < $1.key }
             let id = "s\(step)"
-            switch Int.random(in: 0..<11, using: &random) {
+            switch Int.random(in: 0..<14, using: &random) {
             case 0:
                 if let photo = photos.randomElement(using: &random) { me.write(SyncFixtures.memory(id, media: photo.id, text: "words of \(name)", at: clock)) }
             case 1, 2:
@@ -120,8 +129,40 @@ final class GuestZoneModelTests: XCTestCase {
                 owners[who].pass(scope: owners[who].trips, at: SyncFixtures.at(clock))
             case 9:
                 guests[who].pass(scope: Set(guests[who].library.records.values.filter { $0.type == .trip }.map(\.id)), at: SyncFixtures.at(clock))
+            case 10:
+                // Anyone names a pin, the other side's too.
+                if let known = me.records.values.filter({ $0.type == .place }).sorted(by: { $0.key < $1.key }).randomElement(using: &random) {
+                    me.write(place(known.id, by: name, at: clock))
+                }
+            case 11:
+                // A photo with a place of its own; the owner puts one of
+                // their photos at a place a guest brought.
+                if me !== library, let trip = me.records.values.first(where: { $0.type == .trip }) {
+                    me.write(place("place-" + id, by: name, at: clock))
+                    me.write(SyncFixtures.media("photo-" + id, trip: trip.id, place: "place-" + id))
+                } else if var photo = photos.first(where: { $0.id.hasPrefix("p") && !$0.id.hasPrefix("photo") }),
+                          let brought = me.records.values.first(where: { $0.type == .place && $0.id != "spot" }) {
+                    photo.setReference("placeID", brought.id)
+                    photo.set("updatedAt", SyncFixtures.at(clock))
+                    me.write(photo)
+                }
+            case 12:
+                // The guest imported the same file as the owner.
+                if me !== library, let trip = me.records.values.first(where: { $0.type == .trip }) {
+                    let file = "p\(Int.random(in: 0..<3, using: &random))0"
+                    if me.record(for: SyncRecordKey(.mediaItem, file)) == nil {
+                        var copy = SyncFixtures.media(file, trip: trip.id)
+                        copy.set("updatedAt", SyncFixtures.at(clock))
+                        me.write(copy)
+                    }
+                }
             default:
                 servers[who].isReachable.toggle()
+            }
+            // Devices sync far more often than people write.
+            for index in guestIDs.indices {
+                if Int.random(in: 0..<3, using: &random) == 0 { owners[index].pass(scope: owners[index].trips, at: SyncFixtures.at(clock)) }
+                if Int.random(in: 0..<3, using: &random) == 0 { guests[index].pass(scope: Set(guests[index].library.records.values.filter { $0.type == .trip }.map(\.id)), at: SyncFixtures.at(clock)) }
             }
             check(step)
         }
@@ -134,6 +175,18 @@ final class GuestZoneModelTests: XCTestCase {
             check(1_000 + round)
         }
         for index in guestIDs.indices {
+            let settled = servers[index].latestToken
+            for _ in 0..<2 {
+                owners[index].pass(scope: owners[index].trips, at: SyncFixtures.at(clock + 2_000))
+                guests[index].pass(scope: Set(guests[index].library.records.values.filter { $0.type == .trip }.map(\.id)), at: SyncFixtures.at(clock + 2_000))
+            }
+            XCTAssertEqual(servers[index].latestToken, settled, "seed \(seed): the two sides keep sending")
+            // Nobody took the owner's photos over or moved them.
+            for trip in 0..<3 {
+                let mine = library.record(for: SyncRecordKey(.mediaItem, "p\(trip)0"))
+                XCTAssertEqual(mine?.string("tripID"), "trip\(trip)", "seed \(seed)")
+                XCTAssertNil(mine?.string("ownerAccountID"), "seed \(seed)")
+            }
             // Each guest has the chapters chosen for them, under the owner's
             // names, and no others.
             let trips = guests[index].library.records.values.filter { $0.type == .trip }
@@ -141,8 +194,22 @@ final class GuestZoneModelTests: XCTestCase {
             for trip in library.records.values where trip.type == .trip {
                 XCTAssertFalse(guestIDs.contains { trip.string("name")?.contains($0) == true }, "seed \(seed): a guest renamed the owner's chapter")
             }
-            // The owner has every word that is in the zone.
-            for word in servers[index].records(of: .memory) + servers[index].records(of: .comment) {
+            // What the owner wrote on their photos of these chapters arrived.
+            let photos = Set(library.records.values.filter {
+                $0.type == .mediaItem && $0.string("ownerAccountID") == nil && owners[index].trips.contains($0.string("tripID") ?? "")
+            }.map(\.id))
+            for word in library.records.values where word.type == .memory && word.string("authorAccountID") == SyncAccountMap.localAlias
+                && photos.contains(word.string("mediaID") ?? "") {
+                XCTAssertEqual(guests[index].library.record(for: word.key)?.string("text"), word.string("text"), "seed \(seed): \(word.key)")
+                arrived += 1
+            }
+            // The owner has every word in the zone whose photo and memory are
+            // there. What hung off something its maker took out may stay
+            // behind, as in `moments-shared`.
+            let photosThere = Set(servers[index].records(of: .mediaItem).map(\.key))
+            let held = photosThere.union(servers[index].records(of: .memory).filter { $0.anchorKeys().allSatisfy(photosThere.contains) }.map(\.key))
+            for word in servers[index].records(of: .memory) + servers[index].records(of: .comment)
+                where word.anchorKeys().allSatisfy(held.contains) {
                 XCTAssertNotNil(library.record(for: word.key), "seed \(seed): \(word.key)")
             }
             XCTAssertTrue(owners[index].trips.isSubset(of: Set(trips.map(\.id))), "seed \(seed)")
@@ -152,7 +219,8 @@ final class GuestZoneModelTests: XCTestCase {
 
 private struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
-    init(seed: UInt64) { state = seed &* 0x9E37_79B9_7F4A_7C15 }
+    /// Not a multiple of the step below: the runs would then share one stream.
+    init(seed: UInt64) { state = (seed &* 0xD134_2543_DE82_EF95) ^ (seed << 29) }
     mutating func next() -> UInt64 {
         state &+= 0x9E37_79B9_7F4A_7C15
         var z = state

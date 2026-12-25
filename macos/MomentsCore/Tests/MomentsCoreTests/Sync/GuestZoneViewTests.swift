@@ -13,8 +13,10 @@ final class GuestZoneViewTests: XCTestCase {
         library.write(SyncFixtures.comment("c-y", memory: "m", text: "from Y", author: "y"))
         library.write(SyncFixtures.comment("c-me", memory: "m", parent: "c-y", text: "answer to Y"))
         library.write(SyncFixtures.comment("c-x", memory: "m", text: "from X", author: "x"))
-        let seen = Set(view().visible(Array(library.records.values)).map(\.id))
-        XCTAssertEqual(seen, ["p", "m", "c-x"])
+        let zone = view()
+        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["p", "m"], "each side sends only its own")
+        zone.zoneVersion = { $0.id == "c-x" ? self.library.record(for: $0) : nil }
+        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["p", "m", "c-x"])
         XCTAssertNil(view().record(for: SyncRecordKey(.comment, "c-me")))
     }
 
@@ -66,7 +68,7 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertNil(zone.record(for: key))
         XCTAssertFalse(zone.visible(Array(library.records.values)).contains { $0.key == key })
         // Answering X, it was in the zone before X deleted their words.
-        zone.isInZone = { $0 == key }
+        zone.zoneVersion = { $0 == key ? self.library.record(for: key) : nil }
         XCTAssertNotNil(zone.record(for: key))
         // The guest's own reply may arrive before what it answers.
         zone.apply(SyncFixtures.comment("early", memory: "m", parent: "later", text: "from X", author: "x"))
@@ -140,6 +142,27 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(hidden?.contains("of-y"), false)
         XCTAssertEqual(hidden?.hasPrefix("2023-11-14\n#moments.cover="), true)
         XCTAssertEqual(hidden?.contains("mine"), true)
+    }
+
+    func testMyAnswerReachesMyOtherDeviceBeforeWhatItAnswers() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        let answer = SyncFixtures.comment("answer", memory: "m", parent: "later", text: "mine, to X")
+        view().apply(answer)
+        XCTAssertEqual(library.record(for: answer.key), answer)
+    }
+
+    func testAPlaceSomebodyElseNamedStaysOut() throws {
+        var place = SyncFixtures.place("cafe", name: "Y's place")
+        place["updatedBy"] = .string("y")
+        library.write(place)
+        library.write(SyncFixtures.place("unnamed", name: "Whose?"))
+        library.write(SyncFixtures.media("p", trip: "t", place: "cafe"))
+        library.write(SyncFixtures.media("q", trip: "t", place: "unnamed"))
+        XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "q"])
+        XCTAssertNil(view().record(for: SyncRecordKey(.mediaItem, "p"))?.string("placeID"))
+        let own = GuestZoneView(library: library, side: .owner, currentAccountID: "me", otherAccountID: "x", isSurelyOwn: { $0.id == "unnamed" })
+        XCTAssertEqual(Set(own.visible(Array(library.records.values)).map(\.id)), ["p", "q", "unnamed"])
     }
 
     func testRitualsDailyAndOthersChaptersStayOut() {

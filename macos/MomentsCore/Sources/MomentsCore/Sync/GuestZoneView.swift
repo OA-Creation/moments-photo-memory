@@ -18,21 +18,26 @@ public final class GuestZoneView: SyncLocalStore {
     private let otherAccountID: String?
     /// Chapters that came from another person's zone: not this person's to share.
     private let isOthersTrip: (String) -> Bool
-    /// Whether the zone already holds a record (``SyncCoordinator/isInZone(_:)``).
-    public var isInZone: (SyncRecordKey) -> Bool = { _ in false }
+    /// A place or tag without a maker's name that is surely this person's,
+    /// because it was never in a zone someone else writes to.
+    private let isSurelyOwn: (SyncRecordKey) -> Bool
+    /// The zone's version of a record, as this device last saw it.
+    public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
 
     public init(
         library: SyncLocalStore,
         side: Side,
         currentAccountID: String,
         otherAccountID: String?,
-        isOthersTrip: @escaping (String) -> Bool = { _ in false }
+        isOthersTrip: @escaping (String) -> Bool = { _ in false },
+        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false }
     ) {
         self.library = library
         self.side = side
         self.currentAccountID = currentAccountID
         self.otherAccountID = otherAccountID
         self.isOthersTrip = isOthersTrip
+        self.isSurelyOwn = isSurelyOwn
     }
 
     // MARK: Reading
@@ -51,20 +56,16 @@ public final class GuestZoneView: SyncLocalStore {
         library.livePhotos(ids: ids).compactMap { shown($0, lookup: library.record(for:)) }
     }
 
-    /// Whether this device may send the record. The guest adds their own
-    /// photos, words and tags; the owner's chapters, dates and places are
-    /// the owner's to change.
-    public func maySend(_ record: SyncRecord) -> Bool {
-        guard side == .guest, case .shared = record.type.spec.ownership else { return true }
-        switch record.type {
-        case .trip: return false
-        case .mediaItem: return isMe(record.string("ownerAccountID"))
-        case .previewAsset:
-            return record.string("mediaID").flatMap { library.record(for: SyncRecordKey(.mediaItem, $0)) }
-                .map { isMe($0.string("ownerAccountID")) } ?? false
-        case .userGroup: return isMe(record.string("ownerAccountID"))
-        default: return isMe(record.editor)
-        }
+    /// What the coordinator may compare with the zone and send. Each side
+    /// sends only what its person made. For everything else, and where the
+    /// zone holds the other's record under the same ID (the same file in two
+    /// libraries, a place both named), it shows what the zone holds, so there
+    /// is no difference to send and the two sides never overwrite each other
+    /// in turns.
+    private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
+        let zone = zoneVersion(record.key)
+        if maker(of: record, lookup: lookup) != .me || zone.map({ maker(of: $0, lookup: lookup) != .me }) == true { return zone }
+        return allowed(record, lookup: lookup, depth: 0)
     }
 
     private func isMe(_ account: String?) -> Bool {
@@ -77,18 +78,19 @@ public final class GuestZoneView: SyncLocalStore {
 
     private enum Maker { case me, other, stranger, unknown }
 
-    /// Whose record it is. The app did not always note who made a tag, and a
-    /// partner's tag arrives without a name too: that one is unknown.
+    /// Whose record it is. The app did not always note who made a tag or a
+    /// place, and a partner's arrives without a name too: that one is unknown.
     private func maker(of record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> Maker {
         func who(_ account: String?) -> Maker { isMe(account) ? .me : isOther(account) ? .other : .stranger }
         switch record.type {
         case .trip: return side == .owner ? .me : .other
-        case .place: return isOther(record.editor) ? .other : .me
         case .previewAsset:
-            guard let photo = record.string("mediaID").flatMap({ lookup(SyncRecordKey(.mediaItem, $0)) }) else { return .unknown }
+            let photo = record.string("mediaID").map { SyncRecordKey(.mediaItem, $0) }
+            guard let photo = photo.flatMap({ zoneVersion($0) ?? lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
-        case .tag, .mediaTag, .userGroupItem:
-            return record.editor == nil ? .unknown : who(record.editor)
+        case .place, .tag, .mediaTag, .userGroupItem:
+            if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
+            return who(record.editor)
         default:
             return who(authorField(of: record.type).flatMap { record.string($0) })
         }
@@ -101,17 +103,14 @@ public final class GuestZoneView: SyncLocalStore {
         case .shared:
             switch type {
             case .mediaItem, .userGroup: return "ownerAccountID"
-            case .tag, .mediaTag, .userGroupItem: return type.spec.editorField
+            case .place, .tag, .mediaTag, .userGroupItem: return type.spec.editorField
             default: return nil
             }
         }
     }
 
-    private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
-        shown(record, lookup: lookup, depth: 0)
-    }
-
-    private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int) -> SyncRecord? {
+    /// The record as it may stand in this zone, or nil when it has to stay out.
+    private func allowed(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int) -> SyncRecord? {
         // Daily moments and the couple's rituals stay in `moments-shared`.
         switch record.type {
         case .dailyMoment, .dailyReply, .dailyReaction, .circleMeta: return nil
@@ -135,16 +134,23 @@ public final class GuestZoneView: SyncLocalStore {
         // An answer to words that are gone: nobody can say any more whose they
         // were. It stays where it already is, and goes nowhere new.
         if record.type == .comment, isMe(record.string("authorAccountID")), let parent = record.string("parentCommentID"),
-           lookup(SyncRecordKey(.comment, parent)) == nil, !isInZone(record.key) { return nil }
+           lookup(SyncRecordKey(.comment, parent)) == nil, zoneVersion(record.key) == nil { return nil }
         for key in rests {
-            if let anchor = lookup(key), shown(anchor, lookup: lookup, depth: depth + 1) == nil { return nil }
+            if let anchor = lookup(key), allowed(anchor, lookup: lookup, depth: depth + 1) == nil { return nil }
         }
 
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
+        // A place somebody else named stays out; the photo keeps its position.
+        for field in ["placeID", "parentID"] {
+            if record.type == .mediaItem || record.type == .place, let id = record.string(field),
+               let place = lookup(SyncRecordKey(.place, id)), allowed(place, lookup: lookup, depth: depth + 1) == nil {
+                copy.fields[field] = nil
+            }
+        }
         if record.type == .trip { copy.set("splitOverrideDayKeys", cover(record.string("splitOverrideDayKeys"), lookup: lookup, depth: depth)) }
-        // The owner's own chapter, photo or place that somebody else edited
+        // The owner's own chapter or photo that somebody else edited
         // goes out as the owner's.
         for field in record.type.spec.accountFields {
             if let account = copy.string(field.name), !belongs(account) {
@@ -164,7 +170,7 @@ public final class GuestZoneView: SyncLocalStore {
         let plain = days.isEmpty ? nil : days
         guard var choice = (try? JSONSerialization.jsonObject(with: Data(raw[marker.upperBound...].utf8))) as? [String: Any] else { return plain }
         func mayName(_ id: String) -> Bool {
-            lookup(SyncRecordKey(.mediaItem, id)).map { shown($0, lookup: lookup, depth: depth + 1) != nil } ?? false
+            lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
         }
         let focus = choice["focus"] as? [String: Any] ?? [:]
         if (choice["coverID"] as? String).map(mayName) != false, focus.keys.allSatisfy(mayName) { return raw }
@@ -210,7 +216,7 @@ public final class GuestZoneView: SyncLocalStore {
         // This app names the maker of all it sends, so what has no name is
         // not this person's.
         let incoming = naming(otherAccountID, in: arrived)
-        guard shown(incoming, lookup: lookup) != nil || isReplyAhead(incoming) else { return nil }
+        guard allowed(incoming, lookup: lookup, depth: 0) != nil || isReplyAhead(incoming) else { return nil }
         // An edit of this person's words by the other is not theirs to make.
         if maker(of: incoming, lookup: lookup) == .me, !isMe(incoming.editor) { return nil }
         if let existing = library.record(for: incoming.key) {
@@ -246,6 +252,7 @@ public final class GuestZoneView: SyncLocalStore {
         if record.type == .collectionMemory, record.string("scopeRaw") == "trip", let trip = record.string("scopeKey") {
             rests.append(SyncRecordKey(.trip, trip))
         }
+        if record.type == .comment, isReplyAhead(record) { return true }
         let here = rests.compactMap { library.record(for: $0) }
         // Not here yet: the own zone would have brought it, or it is the other's.
         if here.isEmpty { return !rests.isEmpty }
