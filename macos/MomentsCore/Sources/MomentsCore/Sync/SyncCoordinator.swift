@@ -1747,12 +1747,36 @@ public final class SyncCoordinator {
     /// since taken out. Only the photo's owner takes it out of the zone;
     /// this Mac drops its copy and its zone copy.
     private func letGo(_ key: SyncRecordKey) {
+        if isOwnText(key) { return leaveInTheZone(key) }
         setAsideKeys.remove(key)
         discardPending(key)
         state.removeBase(key)
         sharedKeys?.remove(key)
         deferred.remove(key)
         local.applyDeletion(key)
+    }
+
+    /// On the owner's devices: text this person wrote, with its earlier
+    /// versions. When the partner's photo it is on leaves them, it stays in
+    /// the library without the photo, unseen, and is on it when it returns
+    /// (the library keeps this person's memories the same way,
+    /// ``SyncLocalStore/applyDeletion(_:)``). Choices (a favorite, a name for
+    /// a place) go with the photo.
+    private func isOwnText(_ key: SyncRecordKey) -> Bool {
+        let texts: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory]
+        guard space == .shared, database == .privateDatabase, texts.contains(key.type), let mine = local.record(for: key) else { return false }
+        return isOwnWriting(mine)
+    }
+
+    /// Own text on the other person's photo that left the owner's share: the
+    /// zone keeps it for the photo's return, and so does this Mac, with the
+    /// zone's version. So a newer version from another device still comes in,
+    /// and its deletion there is one made by hand.
+    private func leaveInTheZone(_ key: SyncRecordKey) {
+        discardPending(key)
+        sharedKeys?.remove(key)
+        deferred.remove(key)
+        setAsideKeys.remove(key)
     }
 
     /// Keys this Mac set aside in this session, so later scope updates skip
@@ -1767,6 +1791,7 @@ public final class SyncCoordinator {
     /// (``restoreSetAside(trips:)``). Their Mac's deletion clears the zone
     /// copy here too.
     private func setAside(_ key: SyncRecordKey) {
+        if isOwnText(key) { return leaveInTheZone(key) }
         discardPending(key)
         sharedKeys?.remove(key)
         deferred.remove(key)
@@ -4163,6 +4188,9 @@ public final class InMemorySyncLocalStore: SyncLocalStore {
     /// photo's memories with their earlier versions, a memory's earlier
     /// versions. Off unless a test asks for it.
     public var deletesAlongAsTheAppDoes = false
+    /// As the app does on the owner's devices: a photo of the other person
+    /// leaves this person's own memories on it here.
+    public var keepsOwnMemoriesWithoutPhoto = false
     /// Photos this person imported here too (the same file as the other
     /// person's): a deletion from the server keeps them, as theirs, with
     /// what is on them, as the app does.
@@ -4182,11 +4210,14 @@ public final class InMemorySyncLocalStore: SyncLocalStore {
             records[key] = kept
             return []
         }
-        guard records.removeValue(forKey: key) != nil else { return [] }
+        guard let photo = records.removeValue(forKey: key) else { return [] }
         guard deletesAlongAsTheAppDoes else { return [key] }
         var memoryIDs: Set<String> = key.type == .memory ? [key.id] : []
         if key.type == .mediaItem {
-            for record in records.values where record.type == .memory && record.fields["mediaID"]?.stringValue == key.id {
+            // This person's own on the other person's photo stay without it.
+            let theirs: Bool = keepsOwnMemoriesWithoutPhoto && photo.fields["ownerAccountID"]?.stringValue.map { $0 != SyncAccountMap.localAlias } ?? false
+            for record in records.values where record.type == .memory && record.fields["mediaID"]?.stringValue == key.id
+                && !(theirs && [nil, SyncAccountMap.localAlias].contains(record.fields["authorAccountID"]?.stringValue)) {
                 memoryIDs.insert(record.id)
             }
         }

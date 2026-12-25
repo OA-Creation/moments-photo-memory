@@ -701,6 +701,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             coupleRitualsEnabled: coupleRitualsEnabled,
             scaleEnabled: scaleEnabled
         )
+        store.keepsOwnMemoriesWithoutPhoto = scope == .privateDatabase && seenKinds.contains(.partnerShared)
 
         var builtSlots: [ZoneSlot] = []
         builtSlots.reserveCapacity(resolvedRegistrations.count)
