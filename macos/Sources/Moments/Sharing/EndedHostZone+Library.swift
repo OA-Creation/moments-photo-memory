@@ -6,8 +6,9 @@ import SwiftData
 extension EndedHostZone {
     /// Takes out of the library, in one save, what this zone brought and
     /// nobody else holds, and then the files. A second run finds the files a
-    /// first one left. Returns what waits for another zone. The pictures in the
-    /// zone's own folder go once nothing waits: until then a photo may show one.
+    /// first one left. Returns what waits for another zone. The zone's own
+    /// folder goes once nothing waits: until then a photo that stays may show
+    /// a picture from it, and only those of the photos that go are taken out.
     @MainActor
     func remove(
         from container: ModelContainer,
@@ -63,14 +64,15 @@ extension EndedHostZone {
         let photoIDs: Set<String> = removedPhotos.union(photosWithoutRow(photoRows))
         let voiceIDs: Set<String> = removedVoices.union(voicesWithoutRow(voiceRows))
         for id in photoIDs { previews?.remove(mediaID: id) }
+        if let previews { ZonePictures.remove(photoIDs, zoneID: id, in: previews) }
         if let voiceAudioRoot, !voiceIDs.isEmpty {
             VoiceAudioStore.removeAudioFiles(voiceIDs: Array(voiceIDs), bucket: nil, in: voiceAudioRoot)
         }
-        if removeThumbnails, !photoIDs.isEmpty { ThumbnailCache.shared.removeFiles(for: photoIDs) }
+        if removeThumbnails, !photoIDs.isEmpty { ThumbnailCache.shared.removeFiles(for: photoIDs.union(photoIDs.map { ZonePictures.thumbnailID($0) })) }
         if leaving.waitsFor.isEmpty, let previews {
             // Also of photos that are this person's own again. A thumbnail
             // that another zone's picture still needs is made anew.
-            let drawn = Set(photosWithoutRow([]).union(removedPhotos).map { ZonePictures.thumbnailID($0) })
+            let drawn = Set(photosWithoutRow([]).map { ZonePictures.thumbnailID($0) })
             if removeThumbnails { ThumbnailCache.shared.removeFiles(for: drawn) }
             // Thrown, so that the zone is not called cleared and this runs again.
             try ZonePictures.remove(zoneID: id, in: previews)

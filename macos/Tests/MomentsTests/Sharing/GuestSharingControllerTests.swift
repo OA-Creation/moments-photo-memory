@@ -993,6 +993,7 @@ final class GuestSharingControllerTests: XCTestCase {
 
             XCTAssertFalse(sharing.clearEnded(remove: remove), "The neighbour holds the photo")
             XCTAssertTrue(isThere("photo", in: ended.shown))
+            XCTAssertFalse(isThere("aside", in: ended.aside), "Nobody else holds this one, so it does not wait")
             let beside = try state(other)
             beside.removeBase(SyncRecordKey(.mediaItem, "photo"))
             try beside.flushBases()

@@ -43,6 +43,12 @@ struct ZonePictures {
         try ZonePictures(zoneID: zoneID, in: common).removeAll()
     }
 
+    /// The pictures of single photos, of a zone that is over but whose folder is still needed.
+    static func remove(_ photos: Set<String>, zoneID: String, in common: SharedPreviewFiles) {
+        let pictures = ZonePictures(zoneID: zoneID, in: common)
+        for photo in photos { pictures.remove(mediaID: photo) }
+    }
+
     func removeAll() throws {
         if FileManager.default.fileExists(atPath: shown.folder.path) { try FileManager.default.removeItem(at: shown.folder) }
         SharedPreviewFiles.presence.clearCache()
