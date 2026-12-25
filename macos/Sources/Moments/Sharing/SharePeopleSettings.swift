@@ -9,15 +9,16 @@ struct SharePeopleRows: View {
     /// The chapters that can be shared, and all of them for their names.
     let ownTrips: [Trip]
     let trips: [Trip]
+    /// Today's page below shows the person in today's share itself.
+    var showsFirst = true
     @State private var isChoosing = false
     @State private var steps = PeopleSharingSteps()
     @State private var anchor = SharingPickerAnchor.Holder()
 
     var body: some View {
         SharePeopleWaitingLine(sharing: sharing)
-        let existing: Set<String> = Set(trips.map(\.id))
-        ForEach(sharing.people) { (person: SharedPerson) in
-            SharePeopleSettingsRow(sharing: sharing, person: SharePeople.shown(person, existing: existing), ownTrips: ownTrips, trips: trips)
+        ForEach(listed) { (person: SharedPerson) in
+            SharePeopleSettingsRow(sharing: sharing, person: person, ownTrips: ownTrips, trips: trips)
         }
         // 「我的名字和头像」 has its row here with PR 7.
         if sharing.canInvite {
@@ -36,6 +37,12 @@ struct SharePeopleRows: View {
                 }
             }
         }
+    }
+}
+
+private extension SharePeopleRows {
+    var listed: [SharedPerson] {
+        showsFirst ? sharing.people : sharing.people.filter { (person: SharedPerson) -> Bool in person.id != .first }
     }
 }
 
@@ -61,7 +68,7 @@ private struct SharePeopleSettingsRow: View {
                     link(String(localized: "Withdraw", table: "Sharing"), "withdraw") { isWithdrawing = true }
                 }
             case .left:
-                SharePeopleRow(name: name, detail: PeopleSharingText.line(for: person)) {
+                SharePeopleRow(name: name, detail: PeopleSharingText.line(for: counted)) {
                     SharePeopleFace(name: name)
                 } trailing: {
                     if sharing.canInvite {
@@ -70,7 +77,7 @@ private struct SharePeopleSettingsRow: View {
                 }
             case .joined, .closing:
                 Button { isOpen = true } label: {
-                    SharePeopleRow(name: name, detail: PeopleSharingText.line(for: person)) {
+                    SharePeopleRow(name: name, detail: PeopleSharingText.line(for: counted)) {
                         SharePeopleFace(name: name)
                     } trailing: {
                         Image(systemName: "chevron.right").foregroundStyle(Paper.muted).accessibilityHidden(true)
@@ -98,6 +105,8 @@ private struct SharePeopleSettingsRow: View {
         }
     }
 
+    private var counted: SharedPerson { SharePeople.counted(person, existing: Set(trips.map(\.id))) }
+
     private var hasPage: Bool { person.state == .joined || person.state == .closing }
 
     private func sendAgain() async {
@@ -119,7 +128,7 @@ private struct SharePeopleSettingsRow: View {
     private var withdrawal: PeopleSharingText.Question { PeopleSharingText.withdrawQuestion(line: chapterNames) }
 
     private var chapterNames: String {
-        guard person.knowsTrips else { return "" }
+        guard counted.knowsTrips else { return "" }
         let names: [String] = trips.filter { (trip: Trip) -> Bool in person.tripIDs.contains(trip.id) }.map(\.effectiveName)
         return PeopleSharingText.waitingLine(chapterNames: names, count: person.tripIDs.count)
     }
@@ -150,13 +159,14 @@ struct SharePeoplePersonSheet: View {
 
     var body: some View {
         let name: String = PeopleSharingText.name(of: person, partnerName: partnerName)
-        let stop: PeopleSharingText.Question = PeopleSharingText.stopQuestion(name: name, count: person.knowsTrips ? person.tripIDs.count : 0)
+        let isCounted: Bool = SharePeople.counted(person, existing: Set(trips.map(\.id))).knowsTrips
+        let stop: PeopleSharingText.Question = PeopleSharingText.stopQuestion(name: name, count: isCounted ? person.tripIDs.count : 0)
         PaperSheet(name, subtitle: since) {
             VStack(alignment: .leading, spacing: 12) {
                 // 「对应的人物」 has its row here with PR 8.
                 SharePeopleWaitingLine(sharing: sharing)
                 if person.knowsTrips {
-                    (Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(person.tripIDs.count)"))
+                    (Text(String(localized: "Shared chapters")) + Text(verbatim: isCounted ? " · \(person.tripIDs.count)" : ""))
                         .font(.callout)
                         .foregroundStyle(Paper.muted)
                     chapterList

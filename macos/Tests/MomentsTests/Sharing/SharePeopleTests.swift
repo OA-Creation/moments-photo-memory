@@ -79,9 +79,11 @@ final class SharePeopleTests: XCTestCase {
         XCTAssertNotNil(PeopleSharingText.waitingForLedger(sharing))
     }
 
-    func testADeletedChapterIsNotCounted() {
-        let person = partner(trips: ["a", "gone"])
-        XCTAssertEqual(SharePeople.shown(person, existing: ["a", "b"]).tripIDs, ["a"])
+    func testNoNumberWhileAChapterIsNotHere() {
+        let person = partner(trips: ["a", "missing"])
+        XCTAssertFalse(SharePeople.counted(person, existing: ["a", "b"]).knowsTrips)
+        XCTAssertEqual(PeopleSharingText.line(for: SharePeople.counted(person, existing: ["a", "b"]), showsSync: false), "")
+        XCTAssertEqual(SharePeople.counted(person, existing: ["a", "b", "missing"]), person)
     }
 
     /// Whoever takes the first link is `.first`: not the partner by that alone.

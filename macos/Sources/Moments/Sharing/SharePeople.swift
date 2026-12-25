@@ -42,12 +42,13 @@ enum SharePeople {
         return offered
     }
 
-    /// The person without chapters that are not in the library any more: a
-    /// choice outlives its chapter, and no page should count that.
-    static func shown(_ person: SharedPerson, existing: Set<String>) -> SharedPerson {
-        var shown = person
-        shown.tripIDs.formIntersection(existing)
-        return shown
+    /// The person for a text that counts their chapters. When one is not in
+    /// this library, it was deleted or has not arrived yet, and nobody can
+    /// tell which: the text then gives no number, since any could be untrue.
+    static func counted(_ person: SharedPerson, existing: Set<String>) -> SharedPerson {
+        var counted = person
+        if !person.tripIDs.isSubset(of: existing) { counted.knowsTrips = false }
+        return counted
     }
 
     /// The chapters somebody sees, or will once they open their link.
