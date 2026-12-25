@@ -170,6 +170,27 @@ final class SharedZonePreviewTests: XCTestCase {
         await engine.stop()
     }
 
+    /// One's other Mac made its own picture, and the zone brings it before the
+    /// photo: it is taken once the photo is here, and none goes up.
+    func testAnOwnPreviewBeforeItsPhotoIsNotSentAgain() async throws {
+        let mine = try picture(7), other = try picture(5)
+        try addPhoto("mine", chapter: "chapter", preview: mine)
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await start(fake)
+        _ = await engine.syncNow()
+        let preview = try previewRecord("mine", other, in: sharedZone), photo = try photoRecord("mine", of: owner, in: sharedZone)
+        fake.seedRecord(preview)
+        await engine.testApplyFetched(modifications: [preview])
+        XCTAssertEqual(shown("mine"), mine, "Whose photo it is, is not known yet")
+        fake.seedRecord(photo)
+        await engine.testApplyFetched(modifications: [photo])
+        XCTAssertEqual(shown("mine"), other)
+        await passes(engine)
+        XCTAssertEqual(try held(fake, "mine"), SharedPreview.sha256(other))
+        XCTAssertEqual(previewSaves(fake, "mine"), 0)
+        await engine.stop()
+    }
+
     /// Everything else goes as before: a photo of one's own takes its picture
     /// along, once, and a newer one from one's other Mac is taken.
     func testOnesOwnPictureStillGoesAndComes() async throws {

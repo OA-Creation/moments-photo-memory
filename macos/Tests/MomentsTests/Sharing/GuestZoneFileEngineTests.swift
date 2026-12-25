@@ -146,7 +146,9 @@ final class GuestZoneFileEngineTests: XCTestCase {
                           file: try file("incoming-\(UUID().uuidString).jpg", data))
     }
 
-    private func shown(_ photo: String) -> Data? { try? Data(contentsOf: previews.shownURL(mediaID: photo)) }
+    private func shown(_ photo: String) -> Data? {
+        common(photo) ?? ZonePictures.urlForScreensOnly(mediaID: photo, in: previews).flatMap { try? Data(contentsOf: $0) }
+    }
     /// The common folder's file: all that is ever sent.
     private func common(_ photo: String) -> Data? { previews.data(mediaID: photo) }
     private var pictures: ZonePictures { ZonePictures(zoneID: guestID, in: previews) }
@@ -304,6 +306,75 @@ final class GuestZoneFileEngineTests: XCTestCase {
         _ = try await engine.unregisterGuestSlot(zoneID: secondZone)
         XCTAssertEqual(theOther.shown.data(mediaID: "same") ?? theOther.aside.data(mediaID: "same"), seconds, "Only paused")
         await engine.stop()
+    }
+
+    /// Both have the same file, and this person's picture waits to be sent when
+    /// the guest's turns up, fetched or as the server's answer to the save.
+    func testAWaitingPictureDoesNotReplaceTheGuests() async throws {
+        let ids = (0..<8).map { "same-\($0)" }
+        for (index, id) in ids.enumerated() { try addPhoto(id, preview: try picture(index + 1)) }
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        _ = await engine.syncNow()
+        for _ in 0..<2 {
+            clock.withLock { $0 = $0.addingTimeInterval(20) }
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        }
+        var theirs: [String: Data] = [:]
+        for (index, id) in ids.enumerated() {
+            let data = try picture(10 - index) + Data([UInt8(index)])
+            theirs[id] = data
+            let record = try previewRecord(id, data, in: guestZone)
+            fake.seedRecord(record)
+            if index % 2 == 0 { await engine.applyFetched(modifications: [record], deletions: []) }
+        }
+        await passes(engine)
+        for id in ids {
+            XCTAssertEqual(try held(fake, guestZone, id), SharedPreview.sha256(try XCTUnwrap(theirs[id])), id)
+            XCTAssertNotEqual(common(id), theirs[id], id)
+        }
+        await engine.stop()
+    }
+
+    /// The partner's picture does not fill in for one's own photo of the same
+    /// file, nor for the guest's, so it does not travel on to the guest.
+    func testThePartnersPictureDoesNotGoToAGuest() async throws {
+        let partners = try picture(4), theirs = try picture(3)
+        try addPhoto("mine")
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [
+            try photoRecord("theirs", of: guest, in: guestZone), try previewRecord("theirs", theirs, in: guestZone)])
+        let engine = try await start(fake)
+        await passes(engine)
+        for photoFirst in [false, true] {
+            for id in ["mine", "theirs"] {
+                let photo = try photoRecord(id, of: partner, in: sharedZone), preview = try previewRecord(id, partners, in: sharedZone)
+                fake.seedRecord(photo)
+                fake.seedRecord(preview)
+                for record in photoFirst ? [photo, preview] : [preview, photo] {
+                    await engine.applyFetched(modifications: [record], deletions: [])
+                }
+                XCTAssertNil(common(id), "\(id) \(photoFirst)")
+            }
+        }
+        await passes(engine)
+        XCTAssertNil(shown("mine"))
+        XCTAssertEqual(shown("theirs"), theirs)
+        XCTAssertNil(try held(fake, guestZone, "mine"))
+        await engine.stop()
+    }
+
+    /// Everything that sends, saves or exports asks the common lookup, which
+    /// does not find a guest's picture.
+    func testOnlyScreensFindAGuestsPicture() async throws {
+        let theirs = try picture(3)
+        try pictures.write(theirs, mediaID: "theirs", isShown: true)
+        let presence = PreviewPresence()
+        XCTAssertNil(presence.url(mediaID: "theirs", in: previews))
+        XCTAssertNil(presence.validatedURL(mediaID: "theirs", in: previews))
+        XCTAssertEqual(shown("theirs"), theirs)
+        XCTAssertNotEqual(ZonePictures.thumbnailID("theirs"), "theirs")
     }
 
     /// The guest takes a picture out: only the zone's own file goes.

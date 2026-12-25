@@ -519,7 +519,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Media IDs verified on this engine as not needing preview generation
     /// (partner-sourced items or local items with a valid non-degraded preview
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
-    private var verifiedPreviewReadyMediaIDs: Set<String> = []
+    var verifiedPreviewReadyMediaIDs: Set<String> = []
     private var previewPresenceToken: Int?
     private var previewOverflowMidReconcile = false
     private var sharedPreviewStreamTask: Task<Void, Never>?
@@ -2662,6 +2662,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         for slot in knownSlots {
             slot.pendingArrivalNames.removeAll()
+            removeGuestPictures(of: slot)
             try slot.state.reset()
         }
     }
@@ -2721,7 +2722,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             latestSharedMediaIDs.removeAll(keepingCapacity: false)
             lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
         }
-        try slot.guest?.pictures?.removeAll()
+        removeGuestPictures(of: slot)
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         #if DEBUG
         if let fakeBackend = testFakeSyncBackend {
@@ -3724,6 +3725,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 touchedZoneIDs.insert(slot.zoneID)
             }
         }
+        settleWaitingPreviews(of: arrivedPhotos)
         settleGuestPictures(of: arrivedPhotos)
         announceWrittenPreviews()
         var deletedVoiceIDs: [String] = []
@@ -3768,6 +3770,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
                 touchedOwnerSharingScope = true
             }
+            if type == .previewAsset, slot.guest != nil,
+               let photo = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName).flatMap({ SwiftDataSyncStore.mediaID(previewID: $0.id) }) {
+                batchWrittenPreviewMediaIDs.insert(photo)
+            }
             let candidateUnsharedTripKey: SyncRecordKey? =
                 (explicitDeletions
                  && slot.kind == .partnerShared
@@ -3798,6 +3804,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.fetchBroughtDeletions = true
             touchedZoneIDs.insert(slot.zoneID)
         }
+        announceWrittenPreviews()
         if let lateApplyError = store.takeApplyError() {
             applyError = applyError ?? lateApplyError
         }
@@ -6182,8 +6189,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
             guard let mediaID, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             let arrived = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
-            if leavesOwnPicture(of: mediaID, in: slot) { return arrived }
+            let answer = arrival(of: mediaID, in: slot)
+            if answer == .leave { return arrived }
             do {
+                if answer == .setAside {
+                    try setAside(data, of: mediaID)
+                    return arrived
+                }
                 _ = try previews.write(data, mediaID: mediaID)
             } catch {
                 assetWriteFailedInBatch = true

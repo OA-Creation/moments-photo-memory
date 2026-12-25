@@ -285,16 +285,6 @@ struct SharedPreviewFiles {
     /// Where each further person's zone has its own folder (``ZonePictures``).
     var zonesFolder: URL { folder.appending(path: "from", directoryHint: .isDirectory) }
 
-    /// The file to show for a photo: the common one, else the one its zone
-    /// brought. Only for showing: whatever is sent uses ``url(mediaID:)``.
-    func shownURL(mediaID: String) -> URL {
-        let common = url(mediaID: mediaID)
-        guard !FileManager.default.fileExists(atPath: common.path),
-              let zones = try? FileManager.default.contentsOfDirectory(at: zonesFolder, includingPropertiesForKeys: nil) else { return common }
-        return zones.lazy.map { SharedPreviewFiles(folder: $0).url(mediaID: mediaID) }
-            .first { FileManager.default.fileExists(atPath: $0.path) } ?? common
-    }
-
     var isStandardFolder: Bool {
         guard let standardFolder = Self.defaultFolder else { return false }
         return folder.standardizedFileURL == standardFolder.standardizedFileURL
@@ -416,7 +406,7 @@ final class PreviewPresence: Sendable {
         let (known, generation) = state.withLock { ($0.found[mediaID], $0.generation) }
         if let known { return known }
         guard let files = files() else { return nil }
-        let url = files.shownURL(mediaID: mediaID)
+        let url = files.url(mediaID: mediaID)
         let found: URL?
         var evictedCorrupt = false
         if FileManager.default.fileExists(atPath: url.path) {
@@ -454,7 +444,7 @@ final class PreviewPresence: Sendable {
         let (known, generation) = state.withLock { ($0.validatedFound[mediaID], $0.generation) }
         if let known { return known }
         guard let files = files() else { return nil }
-        let url = files.shownURL(mediaID: mediaID)
+        let url = files.url(mediaID: mediaID)
         let found: URL?
         var evictedCorrupt = false
         if FileManager.default.fileExists(atPath: url.path) {

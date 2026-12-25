@@ -326,7 +326,9 @@ struct PostcardSheet: View {
         applyCaptions()
         // The photo as the viewer shows it; the thumbnail when that cannot be
         // read (the sheet then says the photo is small).
-        var image = await PhotoViewerImageCache.shared.load(item, allowDownload: true)
+        // A postcard leaves the app, so it takes no picture that is only for the screen.
+        let isScreenOnly: Bool = SharedPreviewFiles.previewURL(for: item) == nil && ZonePictures.urlForScreensOnly(item) != nil
+        var image = isScreenOnly ? nil : await PhotoViewerImageCache.shared.load(item, allowDownload: true)
         if image == nil {
             image = await ThumbnailCache.shared.image(for: item, width: 1_600, height: 1_200)
         }

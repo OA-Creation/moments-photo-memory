@@ -37,12 +37,25 @@ extension CloudSyncEngine {
     /// The same for all the zone holds, also for photos that left.
     func settleGuestPictures(in slot: ZoneSlot, records: [SyncRecord]) {
         guard let guest = slot.guest, guest.pictures != nil else { return }
-        let held = Set(slot.state.allBaseKeys().compactMap { (key: SyncRecordKey) -> String? in
-            key.type == .previewAsset ? SwiftDataSyncStore.mediaID(previewID: key.id) : nil
-        })
+        let held = photosWithPreview(in: slot)
         guard !held.isEmpty else { return }
         let theirs = Set(records.lazy.filter { $0.type == .mediaItem && guest.local.isOthersPhoto($0) }.map(\.id))
         settle(held, of: guest) { theirs.contains($0) }
+        announceWrittenPreviews()
+    }
+
+    private func photosWithPreview(in slot: ZoneSlot) -> Set<String> {
+        Set(slot.state.allBaseKeys().compactMap { (key: SyncRecordKey) -> String? in
+            key.type == .previewAsset ? SwiftDataSyncStore.mediaID(previewID: key.id) : nil
+        })
+    }
+
+    /// The zone is forgotten, and its files with it. Before its state goes,
+    /// which knows what the files were.
+    func removeGuestPictures(of slot: ZoneSlot) {
+        guard let pictures = slot.guest?.pictures else { return }
+        batchWrittenPreviewMediaIDs.formUnion(photosWithPreview(in: slot))
+        do { try pictures.removeAll() } catch { noteLocalFailure(error) }
         announceWrittenPreviews()
     }
 
@@ -65,8 +78,10 @@ extension CloudSyncEngine {
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         store.refreshPreviews(mediaIDs: written)
         if previews.isStandardFolder {
+            let hasGuests = slots.contains { $0.guest != nil }
+            let shown = hasGuests ? written.union(written.map { ZonePictures.thumbnailID($0) }) : written
             Task { @MainActor in
-                await ThumbnailCache.shared.invalidatePreviews(for: written)
+                await ThumbnailCache.shared.invalidatePreviews(for: shown)
             }
         }
     }

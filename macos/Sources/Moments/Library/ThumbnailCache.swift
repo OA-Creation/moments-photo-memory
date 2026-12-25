@@ -454,8 +454,21 @@ final class ThumbnailCache {
         Self.cacheKey(id: id, edition: editions.count(of: id), width: width, height: height)
     }
 
-    /// A thumbnail that is already in memory, for drawing it in the first frame.
+    /// A thumbnail that is already in memory, for drawing it in the first
+    /// frame. For screens only, like ``bestCachedImage(for:)``: both also find
+    /// the picture from one more person's zone (``ZonePictures``).
     func cachedImage(for id: String, width: Int, height: Int) -> ThumbnailImage? {
+        if let own = residentImage(for: id, width: width, height: height) { return own }
+        #if os(macOS)
+        guard ZonePictures.isInUse.withLock({ $0 }) else { return nil }
+        return residentImage(for: ZonePictures.thumbnailID(id), width: width, height: height)
+        #else
+        // The iPhone's exports read this too.
+        return nil
+        #endif
+    }
+
+    private func residentImage(for id: String, width: Int, height: Int) -> ThumbnailImage? {
         let edition = editions.count(of: id)
         let cacheKey = Self.cacheKey(id: id, edition: edition, width: width, height: height)
         guard let image = cache.object(forKey: cacheKey) else { return nil }
@@ -468,6 +481,16 @@ final class ThumbnailCache {
     /// actor hop. Safe to call directly inside SwiftUI `View.body` or off the
     /// main actor.
     nonisolated func bestCachedImage(for id: String) -> ThumbnailImage? {
+        if let own = bestResidentImage(for: id) { return own }
+        #if os(macOS)
+        guard ZonePictures.isInUse.withLock({ $0 }) else { return nil }
+        return bestResidentImage(for: ZonePictures.thumbnailID(id))
+        #else
+        return nil
+        #endif
+    }
+
+    private nonisolated func bestResidentImage(for id: String) -> ThumbnailImage? {
         guard let entry = bestVariantByID.withLock({ $0[id] }) else { return nil }
         let currentEdition = editions.currentCount(of: id)
         guard entry.edition == currentEdition else {
@@ -854,7 +877,7 @@ final class ThumbnailCache {
 
     /// Pre-decodes upcoming thumbnails at low priority without starving active
     /// gesture or layout frames. Cancelling the returned task stops remaining
-    /// items cleanly; `onDecoded` notifies callers (such as the CALayer pinch
+    /// items cleanly; for screens only. `onDecoded` notifies callers (such as the CALayer pinch
     /// canvas) as each bitmap becomes ready in RAM.
     func prewarm(
         _ sources: [ThumbnailSource],
@@ -878,7 +901,7 @@ final class ThumbnailCache {
                     continue
                 }
                 syncHits = 0
-                if let loaded = await self.image(for: source, width: width, height: height, priority: .utility) {
+                if let loaded = await self.image(for: .forScreensOnly(source), width: width, height: height, priority: .utility) {
                     guard !Task.isCancelled else { return }
                     onDecoded?(source.id, loaded)
                 }
@@ -1793,7 +1816,7 @@ struct ThumbnailView: View {
                 }
                 let hadFallback = fallback.picture(for: id) != nil
                 slot.begin(id)
-                guard let resolvedSource = explicitSource ?? item.map(ThumbnailSource.init(item:)) else { return }
+                guard let resolvedSource = (explicitSource ?? item.map(ThumbnailSource.init(item:))).map(ThumbnailSource.forScreensOnly) else { return }
                 let loaded = await ThumbnailCache.shared.image(
                     for: resolvedSource,
                     width: width,

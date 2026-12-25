@@ -12,22 +12,59 @@ extension CloudSyncEngine {
     /// or not fetched yet. Without a preview known here the save is a new
     /// one: where the zone has one after all, the server refuses it, and the
     /// zone's photo is known the next time.
+    ///
+    /// The zone of one more person keeps the first picture it has, whoever's:
+    /// one that arrived while a save waited must not be replaced by it.
     func keepsItsPreview(_ key: SyncRecordKey, in slot: ZoneSlot) -> Bool {
+        if slot.guest != nil { return key.type == .previewAsset && slot.state.hasBase(for: key) }
         guard key.type == .previewAsset, slot.kind == .partnerShared, slot.state.hasBase(for: key),
               let photo = SwiftDataSyncStore.mediaID(previewID: key.id), !SharedPreview.isOnDemandMediaKey(photo) else { return false }
         guard let zones = slot.state.base(for: SyncRecordKey(.mediaItem, photo)) else { return true }
         return accounts.role(of: zones.string("ownerAccountID")) != .me
     }
 
-    /// Whether a preview that arrives in `slot` leaves the file here alone:
-    /// the photo here is this person's and the zone's is not known to be.
-    func leavesOwnPicture(of photo: String, in slot: ZoneSlot) -> Bool {
+    enum Arrival { case take, setAside, leave }
+
+    /// What a preview that arrives in today's zone does to the file here. The
+    /// photo of this person, or of one more person, takes only a picture of
+    /// that same person's photo. Until the zone's photo is known, it waits.
+    func arrival(of photo: String, in slot: ZoneSlot) -> Arrival {
         let key = SyncRecordKey(.mediaItem, photo)
         guard slot.kind == .partnerShared, !SharedPreview.isOnDemandMediaKey(photo),
-              SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: photo)),
-              let mine = store.record(for: key), accounts.role(of: mine.string("ownerAccountID")) == .me else { return false }
-        guard let zones = slot.state.base(for: key) else { return true }
-        return accounts.role(of: zones.string("ownerAccountID")) != .me
+              let photoHere = store.record(for: key) else { return .take }
+        let here = photoHere.string("ownerAccountID")
+        guard accounts.role(of: here) != .partner else { return .take }
+        guard let zones = slot.state.base(for: key) else { return .setAside }
+        let owner = zones.string("ownerAccountID")
+        let isSame = accounts.role(of: here) == .me ? accounts.role(of: owner) == .me : owner == here
+        return isSame ? .take : .leave
+    }
+
+    private var waitingShared: SharedPreviewFiles { ZonePictures(zoneID: SyncStateStore.defaultZoneName, in: previews).aside }
+
+    func setAside(_ data: Data, of photo: String) throws { _ = try waitingShared.write(data, mediaID: photo) }
+
+    /// The zone's photo is known now: its picture is taken, as if both had
+    /// come together, so this device has nothing newer to send; or it goes.
+    func settleWaitingPreviews(of photos: Set<String>) {
+        guard let slot = sharedSlot, FileManager.default.fileExists(atPath: waitingShared.folder.path) else { return }
+        for photo in photos {
+            guard let data = waitingShared.data(mediaID: photo) else { continue }
+            let answer = arrival(of: photo, in: slot)
+            if answer == .setAside { continue }
+            let zones = slot.state.base(for: SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: photo)))
+            if answer == .take, case .asset(let ref)? = zones?["preview"], ref.sha256 == SharedPreview.sha256(data) {
+                do {
+                    _ = try previews.write(data, mediaID: photo)
+                    verifiedPreviewReadyMediaIDs.remove(photo)
+                    batchWrittenPreviewMediaIDs.insert(photo)
+                } catch {
+                    noteLocalFailure(error)
+                    continue
+                }
+            }
+            waitingShared.remove(mediaID: photo)
+        }
     }
 
     /// The record to send; nil refuses the save as a whole.
