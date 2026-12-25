@@ -46,7 +46,7 @@ struct SharePeoplePage: View {
             }
         }
         .sharePeopleLinkSheet(steps)
-        .sharePeoplePageShown(steps)
+        .sharePeoplePageShown(steps, sharing: sharing)
         .sharePeopleQuestion($withdrawing) { (answered: SharePeopleAsked) in run(.withdraw(answered.personID)) }
     }
 
@@ -128,7 +128,7 @@ struct SharePersonPage: View {
     private var person: SharedPerson? {
         sharing.people.first { (other: SharedPerson) -> Bool in
             other.id == personID && (other.state == .joined || other.state == .closing)
-        }.map(shelf.shown)
+        }
     }
 
     var body: some View {
@@ -220,7 +220,7 @@ struct SharePersonPage: View {
                 .accessibilityIdentifier("sharePeople.addChapters")
                 .sharePeopleRow()
             }
-        } header: { Text(verbatim: "\(title) · \(shared.count)").sharePeopleHeader() }
+        } header: { Text(verbatim: shelf.shown(person).knowsTrips ? "\(title) · \(shared.count)" : title).sharePeopleHeader() }
         .disabled(person.state == .closing || steps.isBusy)
     }
 
@@ -237,7 +237,7 @@ struct SharePersonPage: View {
     private func askToEnd(_ person: SharedPerson, name: String) {
         guard !person.isMine else {
             asked = SharePeopleAsked(
-                question: PeopleSharingText.stopQuestion(name: name, count: person.knowsTrips ? person.tripIDs.count : 0), personID: person.id, tripID: nil
+                question: PeopleSharingText.stopQuestion(name: name, count: shelf.shown(person).knowsTrips ? person.tripIDs.count : 0), personID: person.id, tripID: nil
             )
             return
         }

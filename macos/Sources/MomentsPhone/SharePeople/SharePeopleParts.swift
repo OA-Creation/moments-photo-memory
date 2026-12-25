@@ -138,8 +138,8 @@ struct SharePeopleAsked: Equatable {
 
 extension View {
     /// Tells `steps` whether there is a page to hand a finished link to.
-    func sharePeoplePageShown(_ steps: PeopleSharingSteps) -> some View {
-        onAppear { steps.isPageShown = true }.onDisappear { steps.isPageShown = false }
+    func sharePeoplePageShown(_ steps: PeopleSharingSteps, sharing: any PeopleSharing) -> some View {
+        onAppear { steps.isPageShown = true }.onDisappear { Task { await steps.closePage(with: sharing) } }
     }
 
     func sharePeopleRow() -> some View { listRowBackground(Paper.well).listRowSeparatorTint(Paper.line) }
@@ -174,17 +174,20 @@ extension View {
         sheet(isPresented: Binding(get: { steps.link != nil }, set: { (shown: Bool) in if !shown { steps.link = nil } })) {
             if let link = steps.link {
                 PhoneCloudShareSheet(link: link.url) { (_: Bool) in steps.link = nil }
+                    .onAppear { steps.isLinkHandedOut = true }
             }
         }
     }
 }
 
 extension ChapterShelf {
-    /// The person with only the chapters that are on this phone, so that every
-    /// number matches the rows: not one deleted meanwhile, or not here yet.
+    /// The person for the lines that count or name their chapters. While one of
+    /// them is not on this phone, deleted or not here yet, no number is right:
+    /// they then count as not known. Whether a chapter is shared comes from the
+    /// person as they are.
     func shown(_ person: SharedPerson) -> SharedPerson {
         var shown: SharedPerson = person
-        shown.tripIDs.formIntersection(cards.map(\.id))
+        if !isBuilt || !person.tripIDs.isSubset(of: cards.map(\.id)) { shown.knowsTrips = false }
         return shown
     }
 }

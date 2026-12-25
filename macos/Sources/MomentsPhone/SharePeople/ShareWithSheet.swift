@@ -20,7 +20,7 @@ struct ShareWithSheet: View {
             person.isMine && (person.state == .joined || person.state == .closing)
         }
     }
-    private var isGone: Bool { !shelf.cards.contains { (other: ChapterCard) -> Bool in other.id == card.id } }
+    private var isGone: Bool { shelf.isBuilt && !shelf.cards.contains { (other: ChapterCard) -> Bool in other.id == card.id } }
     /// Those chosen who can still be given the chapter.
     private var picked: [SharedPerson] {
         joined.filter { (person: SharedPerson) -> Bool in chosen.contains(person.id) && person.state == .joined && person.knowsTrips && !sees(person) }
@@ -68,7 +68,7 @@ struct ShareWithSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .close) { dismiss() }.accessibilityIdentifier("sharePeople.close")
+                    Button(role: .close) { close() }.accessibilityIdentifier("sharePeople.close")
                 }
             }
             .accessibilityIdentifier("sharePeople.pick")
@@ -78,9 +78,9 @@ struct ShareWithSheet: View {
                 run(.chapters([tripID], shared: false, with: [answered.personID]))
             }
             .sharePeopleLinkSheet(steps)
-            .sharePeoplePageShown(steps)
+            .sharePeoplePageShown(steps, sharing: sharing)
             // Deleted meanwhile, here or on another device: nothing to share.
-            .onChange(of: isGone) { (_: Bool, gone: Bool) in if gone { dismiss() } }
+            .onChange(of: isGone) { (_: Bool, gone: Bool) in if gone { close() } }
         }
         .phoneSheetFillsScreen()
     }
@@ -158,12 +158,18 @@ struct ShareWithSheet: View {
         Task { await steps.run(step, with: sharing, isForPartner: isForPartner) }
     }
 
+    /// A link that is ready during the animation has no page any more either.
+    private func close() {
+        steps.isPageShown = false
+        dismiss()
+    }
+
     /// Closes once everybody chosen has the chapter. Who could not get it
     /// stays ticked; who left meanwhile is gone from the list.
     private func share() {
         let ids: Set<SharedPerson.ID> = Set(picked.map(\.id))
         Task {
-            if await steps.run(.chapters([card.id], shared: true, with: ids), with: sharing) { dismiss() }
+            if await steps.run(.chapters([card.id], shared: true, with: ids), with: sharing) { close() }
         }
     }
 }
