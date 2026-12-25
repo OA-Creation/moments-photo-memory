@@ -166,6 +166,11 @@ final class SharingController {
     #endif
     /// An invitation link is being made; the buttons that end the share wait.
     private(set) var isInviting = false
+    /// The share as this device made it, while no link to it went out from here.
+    private struct UnlinkedShare: Equatable { let changeTag: String? }
+    @ObservationIgnored private var unlinkedShare: UnlinkedShare?
+    /// Why the last invitation to `moments-shared` could not be accepted.
+    @ObservationIgnored private(set) var joinProblem: PeopleSharingProblem?
     /// Someone who left is being taken out of the share.
     @ObservationIgnored private var endingPlaces: Task<Bool, Never>?
     /// The owner's share could not be read, or someone who left is still on it.
@@ -1570,6 +1575,19 @@ final class SharingController {
 
     /// The same, for a page that says itself why there is no link.
     func firstPersonLink(tripIDs: Set<String>) async throws -> URL {
+        guard let url = try await makeFirstLink(tripIDs, onlyIfUnlinked: false) else { throw PeopleSharingProblem.changed }
+        return url
+    }
+
+    /// The share can be there and its link fail. The next link is for that
+    /// place, but only with the same chapters, and while iCloud shows that no
+    /// device changed the share since: then nobody can hold a link to it. Nil otherwise.
+    func firstLinkAfterFailure(tripIDs: Set<String>) async throws -> URL? {
+        guard unlinkedShare != nil, settings.role == .owner, phase == .invited, sharedTripIDs == tripIDs else { return nil }
+        return try await makeFirstLink(tripIDs, onlyIfUnlinked: true)
+    }
+
+    private func makeFirstLink(_ tripIDs: Set<String>, onlyIfUnlinked: Bool) async throws -> URL? {
         guard !isInviting, !isExiting, joining != .inProgress else { throw PeopleSharingProblem.notReady }
         isInviting = true
         defer {
@@ -1586,7 +1604,16 @@ final class SharingController {
             guard settings.role == .owner, accounts?.currentAccountID == account,
                   !isExiting, joining != .inProgress
             else { throw CancellationError() }
-            return try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
+            if onlyIfUnlinked {
+                let plan = InvitationLinkPlan(for: planParticipants(of: share))
+                guard unlinkedShare == UnlinkedShare(changeTag: share.recordChangeTag), plan.link == .new else {
+                    unlinkedShare = nil
+                    return nil
+                }
+            }
+            let url: URL = try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
+            unlinkedShare = nil
+            return url
         } catch {
             if !(error is CancellationError) { noteFailure(error) }
             throw PeopleSharingProblem(error)
@@ -1628,6 +1655,7 @@ final class SharingController {
             share = try await whileSharingStaysAsItIs { try await self.savedShare() }
         }
         if settings.role != .owner {
+            unlinkedShare = UnlinkedShare(changeTag: share.recordChangeTag)
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
             settings.zoneOwnerName = accounts.currentAccountID
@@ -2624,7 +2652,8 @@ final class SharingController {
         /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is on:
         /// handed to the circle invitation hook without touching couple share state.
         case routedToCircleHook(circleID: String, zoneName: String)
-        /// `moments-with-*`: kept until the person says whether to join
+        /// `moments-with-*`, and `moments-shared` while more people can be
+        /// shared with: kept until the person says whether to join
         /// (``PeopleSharing/invitation``); nothing else changed.
         case openedGuestInvitation(id: String)
         /// Any unrecognized, malformed, forged, or reserved zone name:
@@ -2638,13 +2667,19 @@ final class SharingController {
     /// couple share.
     @discardableResult
     func accept(_ metadata: CKShare.Metadata) async -> AcceptRouteOutcome? {
-        guard let cloud else { return nil }
-        return await routeAndAccept(
-            IncomingInvitation(metadata),
+        guard cloud != nil else { return nil }
+        return await accept(IncomingInvitation(metadata), metadata: metadata, isConfirmed: false)
+    }
+
+    /// `isConfirmed`: the person said to join.
+    func accept(_ invitation: IncomingInvitation, metadata: CKShare.Metadata?, isConfirmed: Bool) async -> AcceptRouteOutcome {
+        await routeAndAccept(
+            invitation,
             metadata: metadata,
             dailyCirclesEnabled: effectiveDailyCirclesEnabled,
+            isConfirmed: isConfirmed,
             acceptCloudShare: {
-                _ = try await cloud.accept(metadata)
+                try await self.acceptGuestShare(metadata)
             },
             refreshAccountAfterAccept: {
                 _ = await self.performAccountCheck(depth: .fetchUserID, readZoneIfKept: false, allowWhilePaused: true)
@@ -2661,12 +2696,17 @@ final class SharingController {
         _ invitation: IncomingInvitation,
         metadata: CKShare.Metadata? = nil,
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        isConfirmed: Bool = false,
         acceptCloudShare: @MainActor () async throws -> Void,
         refreshAccountAfterAccept: @MainActor () async -> Void,
         rebuildAndSync: @MainActor (URL) async throws -> Void
     ) async -> AcceptRouteOutcome {
         switch CircleZoneDiscovery.routeInvitation(zoneName: invitation.zoneName) {
         case .partnerShared:
+            // With more people a first link asks as well. Not one who is in already.
+            if effectiveGuestSharingEnabled, !isConfirmed, metadata?.participantStatus != .accepted {
+                return keepInvitation(invitation, metadata, id: invitation.zoneName)
+            }
             return await acceptPartnerShare(
                 invitation,
                 metadata: metadata,
@@ -2695,17 +2735,22 @@ final class SharingController {
 
         case .guest(let id):
             guard effectiveGuestSharingEnabled else { return refuseUnknownZone(invitation.zoneName) }
-            if metadata?.participantRole == .owner || invitation.zoneOwnerName == CKCurrentUserDefaultName
-                || (invitation.ownerAccountID != nil && invitation.ownerAccountID == accounts?.currentAccountID) {
-                MomentsLog.notice(.sharing, "accept-own-invitation")
-                return .ownInvitation
-            }
-            guestSharing.opened(invitation, metadata: metadata, id: id)
-            return .openedGuestInvitation(id: id)
+            return keepInvitation(invitation, metadata, id: id)
 
         case .unknown(let zoneName):
             return refuseUnknownZone(zoneName)
         }
+    }
+
+    /// Until the person says whether to join.
+    private func keepInvitation(_ invitation: IncomingInvitation, _ metadata: CKShare.Metadata?, id: String) -> AcceptRouteOutcome {
+        if metadata?.participantRole == .owner || invitation.zoneOwnerName == CKCurrentUserDefaultName
+            || (invitation.ownerAccountID != nil && invitation.ownerAccountID == accounts?.currentAccountID) {
+            MomentsLog.notice(.sharing, "accept-own-invitation")
+            return .ownInvitation
+        }
+        guestSharing.opened(invitation, metadata: metadata, id: id)
+        return .openedGuestInvitation(id: id)
     }
 
     private func refuseUnknownZone(_ zoneName: String) -> AcceptRouteOutcome {
@@ -2767,6 +2812,7 @@ final class SharingController {
             try await acceptCloudShare()
             await refreshAccountAfterAccept()
             guard let store = settingsStore, let accounts else {
+                joinProblem = .notReady
                 joining = .failed(lastError)
                 return .failedPartnerShare
             }
@@ -2789,6 +2835,7 @@ final class SharingController {
             return .acceptedPartnerShare
         } catch {
             noteFailure(error)
+            joinProblem = PeopleSharingProblem(error)
             joining = .failed(Self.joinFailureMessage(for: error))
             return .failedPartnerShare
         }
@@ -3568,7 +3615,7 @@ final class SharingController {
     /// Opens the same invitation again after joining failed.
     func retryJoining() async {
         guard let lastInvitation else { return }
-        await accept(lastInvitation)
+        _ = await accept(IncomingInvitation(lastInvitation), metadata: lastInvitation, isConfirmed: true)
     }
 
     /// Leaves the other person's share. What this person wrote and sent

@@ -87,9 +87,11 @@ public struct SharingLink: Equatable, Sendable {
 
 /// A link this person opened. Nothing is joined before they say so.
 public struct OpenedInvitation: Identifiable, Equatable, Sendable {
-    /// The zone's ID (``GuestZone``).
+    /// The zone's ID (``GuestZone``), or the name of today's share.
     public let id: String
     public let ownerAccountID: String?
+    /// The link leads into the other person's `moments-shared`.
+    public var isFirst: Bool { id == SyncStateStore.defaultZoneName }
 
     public init(id: String, ownerAccountID: String?) {
         self.id = id

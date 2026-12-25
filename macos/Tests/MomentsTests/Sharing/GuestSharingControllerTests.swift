@@ -289,6 +289,70 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Today's share asks as well, once more people can be shared with.
+    func testAFirstLinkJoinsOnlyWhenThePersonSaysSo() async throws {
+        let (controller, engine) = try makeController(SyncStateStore.Settings())
+        var accepted = 0
+        controller.testAcceptGuestShare = { accepted += 1 }
+        controller.testOnRebuildEngines = { _ in }
+        let people = controller.peopleSharing
+        let link = SharingController.IncomingInvitation(
+            zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: "_synthetic-host", ownerAccountID: "_synthetic-host", sharingSince: t0)
+
+        let outcome = await controller.accept(link, metadata: nil, isConfirmed: false)
+        XCTAssertEqual(outcome, .openedGuestInvitation(id: SyncStateStore.defaultZoneName))
+        XCTAssertEqual(accepted, 0)
+        XCTAssertNil(controller.testSettingsSnapshot.role)
+        let first = try XCTUnwrap(people.invitation)
+        XCTAssertTrue(first.isFirst)
+
+        controller.testAcceptGuestShare = { throw CKError(.networkUnavailable) }
+        await expect(.offline) { try await people.join(first) }
+        XCTAssertEqual(people.invitation, first, "It can be tried again")
+        XCTAssertNil(controller.joining, "Told once, by the page")
+
+        controller.testAcceptGuestShare = { accepted += 1 }
+        try await people.join(first)
+        XCTAssertEqual(accepted, 1)
+        XCTAssertNil(people.invitation)
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .participant)
+        XCTAssertEqual(people.people.map(\.id), [.first])
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// The place is there and its link failed. The same try again is for that
+    /// place; other chapters, or a share somebody changed since, are not.
+    func testAFirstLinkThatFailedIsTriedAgainForTheSamePlace() async throws {
+        let (controller, engine) = try makeController(SyncStateStore.Settings())
+        controller.testOnRebuildEngines = { _ in }
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testSavedShareOverride = { share }
+        controller.testFetchOwnerShareOverride = { (_: CKRecordZone.ID) -> CKShare? in share }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        controller.testSaveShareOverride = { (_: CKShare) -> CKShare in throw CKError(.networkUnavailable) }
+        let people = controller.peopleSharing
+        for _ in 0..<2 {
+            await expect(.offline) { _ = try await people.makeLink(tripIDs: ["kyoto"]) }
+            XCTAssertEqual(people.people.map(\.id), [.first])
+            XCTAssertEqual(people.people.map(\.state), [.waiting])
+        }
+        XCTAssertTrue(cloud.zones.isEmpty, "No zone for a second person")
+
+        let other = try await people.makeLink(tripIDs: ["oslo"])
+        XCTAssertNotEqual(other.person, .first)
+        XCTAssertEqual(controller.sharedTripIDs, ["kyoto"])
+
+        // Another device sent a link for that place: it is somebody else's now.
+        controller.testPlanParticipantsOverride = { _ in
+            [InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)]
+        }
+        let another = try await people.makeLink(tripIDs: ["kyoto"])
+        XCTAssertNotEqual(another.person, .first)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     func testAnOwnLinkAndTheFlagOffChangeNothing() async throws {
         let (controller, engine) = try makeController(ownerSettings)
         let id = GuestZone.newID()

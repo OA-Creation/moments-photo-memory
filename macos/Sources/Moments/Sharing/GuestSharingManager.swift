@@ -348,6 +348,9 @@ final class GuestSharingManager: PeopleSharing {
         if controller.mayInviteFirstPerson {
             return SharingLink(person: .first, url: try await controller.firstPersonLink(tripIDs: tripIDs))
         }
+        if let url = try await controller.firstLinkAfterFailure(tripIDs: tripIDs) {
+            return SharingLink(person: .first, url: url)
+        }
         guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
         defer { reload() }
         return try await invitations.makeLink(tripIDs: tripIDs)
@@ -399,6 +402,7 @@ final class GuestSharingManager: PeopleSharing {
     func join(_ invitation: OpenedInvitation) async throws {
         guard isEnabled(), let controller else { throw PeopleSharingProblem.unavailable }
         guard self.invitation == invitation, let link = openedLink else { throw PeopleSharingProblem.changed }
+        if invitation.isFirst { return try await joinFirst(invitation, link, controller) }
         // Their zone waits for this person's own zone, so without it nothing would come.
         guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
         guard !controller.isThisPerson(invitation.ownerAccountID) else { throw PeopleSharingProblem.changed }
@@ -409,6 +413,24 @@ final class GuestSharingManager: PeopleSharing {
         if self.invitation == invitation { dismissInvitation() }
         reload()
         await controller.matchGuestZones()
+    }
+
+    /// Today's way of joining, once the person said so.
+    private func joinFirst(
+        _ invitation: OpenedInvitation, _ link: (invitation: SharingController.IncomingInvitation, metadata: CKShare.Metadata?),
+        _ controller: SharingController
+    ) async throws {
+        guard controller.joining != .inProgress else { throw PeopleSharingProblem.notReady }
+        let outcome = await controller.accept(link.invitation, metadata: link.metadata, isConfirmed: true)
+        if outcome == .failedPartnerShare {
+            // The page says it, and the link stays for another try.
+            controller.dismissJoinFailure()
+            throw controller.joinProblem ?? .refused
+        }
+        if self.invitation == invitation { dismissInvitation() }
+        reload()
+        // Why one who shares their own chapters can't join is told by `joining`.
+        guard outcome == .acceptedPartnerShare else { throw PeopleSharingProblem.changed }
     }
 
     // Ending comes with PR 4.
