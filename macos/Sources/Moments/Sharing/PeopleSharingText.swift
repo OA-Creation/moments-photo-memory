@@ -1,0 +1,208 @@
+import Foundation
+import MomentsCore
+import Observation
+
+/// What the pages for sharing with chosen people say, on the Mac and on the
+/// iPhone: names, the grey line under them, and the questions before
+/// something is taken back.
+@MainActor
+enum PeopleSharingText {
+    /// Whether the pages with one row for each person take the place of
+    /// today's page for one partner. Not while the feature is off and there
+    /// is nobody but the person in today's share. An opened link shows its
+    /// card whatever this says.
+    static func showsPeople(_ sharing: (any PeopleSharing)?) -> Bool {
+        guard let sharing else { return false }
+        return sharing.canInvite || sharing.people.contains { (person: SharedPerson) -> Bool in person.id != .first }
+    }
+
+    /// What a person is called. The names people chose for themselves and the
+    /// matched people (PRs 7b and 8b) go here; until then only the person in
+    /// today's share has a name, the one typed in Settings.
+    static func name(of person: SharedPerson, partnerName: String) -> String {
+        AuthorNames.label(isOwn: false, myName: "", partnerName: person.id == .first ? partnerName : "")
+    }
+
+    /// Whether somebody in the photos is offered a link: not oneself, and not
+    /// the partner while today's share is with them.
+    static func isOffered(_ relation: PersonRelation?, people: [SharedPerson]) -> Bool {
+        switch relation?.role {
+        case .me: return false
+        case .partner: return !people.contains { (person: SharedPerson) -> Bool in person.id == .first && person.isMine && person.state != .left }
+        default: return true
+        }
+    }
+
+    /// "Lea and Mum", each name once.
+    static func joined(_ names: [String]) -> String {
+        var said: Set<String> = []
+        return names.filter { (name: String) -> Bool in said.insert(name).inserted }.formatted(.list(type: .and))
+    }
+
+    /// The grey line under a person: how many chapters, and how syncing goes.
+    static func line(for person: SharedPerson, showsSync: Bool = true) -> String {
+        if person.state == .left { return String(localized: "Left the share", table: "Sharing") }
+        let count = String(localized: "\(person.tripIDs.count) shared chapters", table: "Sharing")
+        guard showsSync, let sync = person.sync else { return count }
+        return "\(count) · \(syncLine(sync))"
+    }
+
+    static func syncLine(_ sync: SharedPerson.Sync) -> String {
+        if sync.isStorageFull {
+            #if os(macOS)
+            return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
+            #else
+            return String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
+            #endif
+        }
+        switch sync.trouble {
+        case .offline: return String(localized: "No connection")
+        case .busy: return String(localized: "iCloud is busy right now. Moments tries again later.")
+        case .signedOut: return String(localized: "Sign in to iCloud first")
+        case .notSavedHere, .other: return generalProblem
+        case nil: break
+        }
+        if sync.isSyncing { return String(localized: "Syncing…") }
+        if sync.pendingCount > 0 { return String(localized: "\(sync.pendingCount) changes waiting to be sent") }
+        return String(localized: "Up to date", table: "Sharing")
+    }
+
+    /// Under a link nobody opened yet: its chapters by name, or how many.
+    static func waitingLine(chapterNames: [String], count: Int) -> String {
+        guard !chapterNames.isEmpty, chapterNames.count == count, count <= 3 else {
+            return String(localized: "\(count) shared chapters", table: "Sharing")
+        }
+        return joined(chapterNames)
+    }
+
+    /// One question before something is taken back.
+    struct Question: Equatable {
+        let title: String
+        let message: String
+        let confirm: String
+    }
+
+    /// Takes one chapter back from one person. `others` are the names of
+    /// everybody else who sees it now.
+    static func unshareQuestion(name: String, chapter: String, others: [String]) -> Question {
+        var message = String(localized: "This chapter disappears from \(name)’s devices. What \(name) wrote stays with you.", table: "Sharing")
+        var said: Set<String> = [name]
+        // While two people are both called "Partner", a sentence about the
+        // other one would contradict the first.
+        for other in others where said.insert(other).inserted {
+            let more = String(localized: "\(other) can still see it.", table: "Sharing")
+            message = String(localized: "\(message) \(more)", table: "Sharing")
+        }
+        return Question(
+            title: String(localized: "Stop sharing “\(chapter)” with \(name)?", table: "Sharing"),
+            message: message,
+            confirm: String(localized: "Stop sharing with \(name)", table: "Sharing")
+        )
+    }
+
+    static func stopQuestion(name: String, count: Int) -> Question {
+        let message: String = count == 0
+            ? String(localized: "What \(name) wrote stays with you, and your photos and memories are not deleted. To share again, send a new link.", table: "Sharing")
+            : String(localized: "All \(count) chapters disappear from \(name)’s devices. What \(name) wrote stays with you, and your photos and memories are not deleted. To share again, send a new link.", table: "Sharing")
+        return Question(
+            title: String(localized: "Stop sharing with \(name)?", table: "Sharing"),
+            message: message,
+            confirm: String(localized: "Stop sharing everything with \(name)", table: "Sharing")
+        )
+    }
+
+    /// Why a step was not done; nil when the list already shows how it is.
+    static func problem(_ problem: PeopleSharingProblem, in step: PeopleSharingSteps.Step) -> String? {
+        switch (problem, step) {
+        case (.changed, _): return nil
+        case (.offline, .link), (.offline, .newLink):
+            return String(localized: "You’re offline, so there is no link yet. Try again once you’re online.", table: "Sharing")
+        case (.offline, .withdraw), (.offline, .stop):
+            return String(localized: "You need to be online to stop sharing")
+        case (.offline, .leave):
+            return String(localized: "You need to be online to leave the share")
+        case (.offline, .join):
+            return String(localized: "Couldn't join because there's no internet connection. Check your connection and try again.", table: "Settings")
+        case (_, .join):
+            return String(localized: "Couldn't join the shared chapters right now. Try again in a moment.", table: "Settings")
+        case (.refused, _), (.notReady, _), (.unavailable, _):
+            return generalProblem
+        }
+    }
+
+    /// Today's words for a refusal, until maple has chosen some for these pages.
+    private static var generalProblem: String {
+        String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
+    }
+}
+
+/// The steps on these pages that wait for iCloud: one at a time, and what
+/// went wrong stays on the page until it is tried again.
+@MainActor
+@Observable
+final class PeopleSharingSteps {
+    enum Step: Equatable, Sendable {
+        /// A new link. `localPersonID` is whose row was tapped: a second tap
+        /// hands out the same link again, not another one.
+        case link(tripIDs: Set<String>, localPersonID: String?)
+        case newLink(SharedPerson.ID)
+        case withdraw(SharedPerson.ID)
+        case stop(SharedPerson.ID)
+        case leave(SharedPerson.ID)
+        case join(OpenedInvitation)
+    }
+
+    private(set) var running: Step?
+    private(set) var failed: Step?
+    private(set) var problem: String?
+    /// A link to hand to the system's share sheet.
+    var link: SharingLink?
+    @ObservationIgnored private var linksByLocalPerson: [String: SharedPerson.ID] = [:]
+
+    var isBusy: Bool { running != nil }
+
+    func forgetProblem() {
+        failed = nil
+        problem = nil
+    }
+
+    func tryAgain(with sharing: any PeopleSharing) async {
+        guard let failed else { return }
+        await run(failed, with: sharing)
+    }
+
+    /// Whether it was done.
+    @discardableResult
+    func run(_ step: Step, with sharing: any PeopleSharing) async -> Bool {
+        guard running == nil else { return false }
+        running = step
+        forgetProblem()
+        defer { running = nil }
+        do {
+            switch step {
+            case .link(let tripIDs, let localPersonID): link = try await makeLink(tripIDs, localPersonID, sharing)
+            case .newLink(let id): link = try await sharing.newLink(for: id)
+            case .withdraw(let id): try await sharing.withdraw(id)
+            case .stop(let id): try await sharing.stop(with: id)
+            case .leave(let id): try await sharing.leave(id)
+            case .join(let invitation): try await sharing.join(invitation)
+            }
+            return true
+        } catch {
+            let reason: PeopleSharingProblem = (error as? PeopleSharingProblem) ?? .refused
+            problem = PeopleSharingText.problem(reason, in: step)
+            failed = problem == nil ? nil : step
+            return false
+        }
+    }
+
+    private func makeLink(_ tripIDs: Set<String>, _ localPersonID: String?, _ sharing: any PeopleSharing) async throws -> SharingLink {
+        if let localPersonID, let id = linksByLocalPerson[localPersonID],
+           sharing.people.contains(where: { (person: SharedPerson) -> Bool in person.id == id && person.state == .waiting }) {
+            return try await sharing.linkAgain(for: id)
+        }
+        let made: SharingLink = try await sharing.makeLink(tripIDs: tripIDs)
+        if let localPersonID { linksByLocalPerson[localPersonID] = made.person }
+        return made
+    }
+}

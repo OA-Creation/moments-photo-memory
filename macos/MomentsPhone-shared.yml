@@ -147,6 +147,7 @@ targets:
       - path: Sources/Moments/Sharing/PhotoAudienceCopy.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
       - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
+      - path: Sources/Moments/Sharing/PeopleSharingText.swift
       - path: Sources/Moments/Sharing/SavedReplyNotice.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift
       - path: Sources/Moments/Sharing/SharedPreviewProducer.swift
