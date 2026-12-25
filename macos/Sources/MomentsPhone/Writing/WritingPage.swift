@@ -388,8 +388,8 @@ struct WritingPage: View {
     @State private var isScrubbingFilmstrip = false
 
     @FocusState private var isEditorFocused: Bool
-    /// The typing box holds more than fits above the keyboard, so it scrolls.
-    @State private var typingBoxOverflows = false
+    /// Height of everything in the typing box, also of what it has no room for.
+    @State private var typingContentHeight: CGFloat = 0
     /// The last change was at the end of the words, where the cursor then is.
     @State private var typesAtTheEnd = true
     @State private var typingFieldHeight: CGFloat = 0
@@ -1982,22 +1982,26 @@ struct WritingPage: View {
         // One text field for every height. Choosing between a plain and a
         // scrolling copy (`ViewThatFits`) swaps the field when the box outgrows
         // its room; that drops the keyboard, and losing it saves the words.
+        // The box scrolls only when it holds more than fits above the keyboard.
+        // Worked out here, not kept: a box that fades out must not change this
+        // for the one that replaces it.
+        let overflows: Bool = typingContentHeight > maxCapsuleHeight + 0.5
         return CappedHeightLayout(maxHeight: maxCapsuleHeight) {
             ScrollViewReader { (reader: ScrollViewProxy) in
                 ScrollView(.vertical, showsIndicators: false) {
                     capsuleContent
+                        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                            proxy.size.height
+                        } action: { (height: CGFloat) in
+                            typingContentHeight = height
+                        }
                 }
-                .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
-                    geometry.contentSize.height > geometry.containerSize.height + 0.5
-                } action: { (_: Bool, overflows: Bool) in
-                    typingBoxOverflows = overflows
-                }
-                .onDisappear { typingBoxOverflows = false; typesAtTheEnd = true }
+                .onDisappear { typesAtTheEnd = true }
                 .scrollBounceBehavior(.basedOnSize)
                 // While everything fits, a downward drag belongs to the gesture
                 // that puts the keyboard away, and nothing is cut at the edge.
-                .scrollDisabled(!typingBoxOverflows)
-                .scrollClipDisabled(!typingBoxOverflows)
+                .scrollDisabled(!overflows)
+                .scrollClipDisabled(!overflows)
                 // Reading back must not end the writing: that saves the words.
                 .scrollDismissesKeyboard(.never)
                 // "Draft saved" makes the top taller; the words stay where they are.
@@ -2033,7 +2037,7 @@ struct WritingPage: View {
             )
             .allowsHitTesting(false)
         )
-        .simultaneousGesture(capsuleKeyboardDismissGesture)
+        .simultaneousGesture(capsuleKeyboardDismissGesture(boxScrolls: overflows))
         .onAppear {
             if pendingFocusOnTypingAppear {
                 pendingFocusOnTypingAppear = false
@@ -2050,11 +2054,11 @@ struct WritingPage: View {
         reader.scrollTo(Self.typingFieldID, anchor: .bottom)
     }
 
-    private var capsuleKeyboardDismissGesture: some Gesture {
+    private func capsuleKeyboardDismissGesture(boxScrolls: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onEnded { (value: DragGesture.Value) in
                 // A box that scrolls uses the drag for scrolling.
-                guard isEditorFocused, !typingBoxOverflows else { return }
+                guard isEditorFocused, !boxScrolls else { return }
                 let absX: CGFloat = abs(value.translation.width)
                 let absY: CGFloat = abs(value.translation.height)
                 guard absY > absX,
