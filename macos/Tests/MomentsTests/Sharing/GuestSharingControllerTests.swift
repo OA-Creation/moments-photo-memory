@@ -61,6 +61,10 @@ final class GuestSharingControllerTests: XCTestCase {
             try ask()
             return joined[id] == nil
         }
+        func leaveZone(id: String, host: GuestZoneIndex.Host) async throws {
+            try ask()
+            joined[id] = nil
+        }
     }
 
     private final class VoiceSource: VoiceAudioCloudBackend {
@@ -91,7 +95,7 @@ final class GuestSharingControllerTests: XCTestCase {
     }
 
     private func makeController(
-        _ settings: SyncStateStore.Settings, isPhone: Bool = false
+        _ settings: SyncStateStore.Settings, isPhone: Bool = false, sharedEngine: CloudSyncEngine? = nil
     ) throws -> (controller: SharingController, engine: CloudSyncEngine) {
         let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
         let own = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
@@ -111,7 +115,7 @@ final class GuestSharingControllerTests: XCTestCase {
         controller.testConfigureAccountSwitchState(
             container: container, accountID: "_synthetic-owner",
             settingsStore: try SyncStateStore(folder: folder.appending(path: "account")),
-            settings: settings, ownZoneKey: ownKey, privateEngine: engine)
+            settings: settings, ownZoneKey: ownKey, privateEngine: engine, sharedEngine: sharedEngine)
         return (controller, engine)
     }
 
@@ -291,6 +295,34 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    // MARK: Ending
+
+    /// Also with the flag off, and offline first: then it syncs on.
+    func testStoppingWithOnePersonLeavesTheOthers() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let one = try await people.makeLink(tripIDs: ["oslo"]), other = try await people.makeLink(tripIDs: ["oslo"])
+        guard case .guest(let id) = one.person, case .guest(let otherID) = other.person else { return XCTFail("A zone each") }
+        controller.testGuestSharingEnabled = false
+        cloud.problem = .offline
+        await expect(.offline) { try await people.stop(with: one.person) }
+        var zones = await engine.registeredZoneIDs
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(people.people.map(\.state), [.joined, .waiting, .waiting])
+
+        cloud.problem = nil
+        try await people.withdraw(one.person)
+        zones = await engine.registeredZoneIDs
+        XCTAssertFalse(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(otherID)))
+        XCTAssertEqual(Set(cloud.zones.keys), [otherID])
+        XCTAssertEqual(Set(people.people.map(\.id)), [.first, other.person])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        XCTAssertNotNil(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.closedAt)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     /// With the flag off and nobody else there, both apps run as before.
     func testWithNobodyElseNothingIsRegistered() async throws {
         for isPhone: Bool in [false, true] {
@@ -370,6 +402,62 @@ final class GuestSharingControllerTests: XCTestCase {
             XCTAssertEqual(previews.counts, [OwnPreviewTransport.recordName(mediaID: "photo-oslo", key: ownKey): 1])
             await engine.stop()
         }
+    }
+
+    /// Without iCloud at hand today's share stays, and the page is told why.
+    func testStoppingWithTheFirstPersonSaysWhatWentWrong() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        await expect(.refused) { try await controller.peopleSharing.stop(with: .first) }
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+        XCTAssertNil(controller.exitProblem, "Told once")
+        XCTAssertNil(controller.lastError)
+        await expect(.changed) { try await controller.peopleSharing.stop(with: .host("nobody")) }
+        await expect(.changed) { try await controller.peopleSharing.withdraw(.first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// They left today's share: nobody else is let into it.
+    func testANewLinkAfterTheFirstPersonLeftIsAZoneOfItsOwn() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: account),
+            settings: ownerSettings, phase: .invited)
+        XCTAssertEqual(people.people.first?.state, .left)
+        await expect(.changed) { _ = try await people.linkAgain(for: .first) }
+        XCTAssertThrowsError(try people.setTrip("oslo", shared: true, with: .first))
+        let link = try await people.newLink(for: .first)
+        guard case .guest = link.person else { return XCTFail("A zone of their own") }
+        XCTAssertEqual(people.people.last?.tripIDs, ["kyoto"])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// Another device sent a new link into the share the first person left:
+    /// it waits, although the settings still name them.
+    func testALinkSentIntoTheShareTheyLeftWaits() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testFetchOwnerShareOverride = { (_: CKRecordZone.ID) -> CKShare? in share }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(people.people.first?.state, .left)
+
+        controller.testPlanParticipantsOverride = { _ in
+            [InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)]
+        }
+        try await controller.testRefreshOwnerShare()
+        let first = try XCTUnwrap(people.people.first)
+        XCTAssertEqual(first.state, .waiting)
+        XCTAssertNil(first.accountID, "Nobody opened it yet")
+        XCTAssertNoThrow(try people.setTrip("oslo", shared: true, with: .first))
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
     }
 
     // MARK: Joining
@@ -690,6 +778,294 @@ final class GuestSharingControllerTests: XCTestCase {
         await controller.testForgetSyncing(removingReceived: true)
         XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.othersTrips, ["theirs"])
         await engine.stop()
+    }
+
+    // MARK: Leaving
+
+    /// Also with the flag off, and offline first: then it syncs on.
+    func testLeavingOneShareLeavesTheOthersAndMakesTheEnginesAnew() async throws {
+        let id = GuestZone.newID(), other = GuestZone.newID()
+        var index = GuestZoneIndex()
+        index.hosts = [id: host, other: host]
+        try index.save(accountFolder: account)
+        cloud.joined = index.hosts
+        func zone(_ id: String) -> CKRecordZone.ID { CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: "_synthetic-host") }
+        let shared = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [id, other].map { (id: String) -> CloudSyncEngine.ZoneRegistration in
+                .init(kind: .guest(id: id), zoneID: zone(id),
+                      stateFolder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+            },
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-people")
+        let (controller, engine) = try makeController(ownerSettings, sharedEngine: shared)
+        controller.testGuestSharingEnabled = false
+        XCTAssertNotNil(controller.testPrepareGuestBoard(folder: account))
+        var rebuilt = 0
+        controller.testOnRebuildEngines = { _ in rebuilt += 1 }
+        let people = controller.peopleSharing
+
+        cloud.problem = .offline
+        await expect(.offline) { try await people.leave(.host(id), sendingFirst: false) }
+        var zones = await shared.registeredZoneIDs
+        XCTAssertEqual(Set(zones), [zone(id), zone(other)])
+        XCTAssertEqual(rebuilt, 0)
+
+        // Their zone was never read here, so what waits is not known, and
+        // sending first can't be promised.
+        cloud.problem = nil
+        let unsent = await people.unsentChanges(for: .host(id))
+        XCTAssertNil(unsent)
+        await expect(.notReady) { try await people.leave(.host(id), sendingFirst: true) }
+        XCTAssertNotNil(cloud.joined[id])
+        XCTAssertEqual(rebuilt, 0)
+
+        try await people.leave(.host(id), sendingFirst: false)
+        zones = await shared.registeredZoneIDs
+        XCTAssertEqual(Set(zones), [zone(other)])
+        XCTAssertEqual(Set(cloud.joined.keys), [other])
+        XCTAssertGreaterThan(rebuilt, 0, "What it brought goes then")
+        XCTAssertEqual(controller.testGuestRegistrations(folder: account).hosts, [zone(other)])
+        XCTAssertFalse(people.people.contains { $0.id == .host(id) })
+        XCTAssertTrue(people.people.contains { $0.id == .host(other) })
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings, "Today's share never notices")
+        await expect(.changed) { try await people.leave(.host(id), sendingFirst: false) }
+        // One's own shares are stopped, not left.
+        await expect(.changed) { try await people.leave(.first, sendingFirst: false) }
+        await expect(.changed) { try await people.leave(.guest(other), sendingFirst: false) }
+        await controller.testWaitForPendingSync()
+        await shared.stop()
+        await engine.stop()
+    }
+
+    /// Today's way out of today's share; without iCloud at hand they stay, and
+    /// the page is told why, once.
+    func testLeavingTodaysShareSaysWhatWentWrong() async throws {
+        var settings = ownerSettings
+        settings.role = .participant
+        let (controller, engine) = try makeController(settings)
+        await expect(.refused) { try await controller.peopleSharing.leave(.first, sendingFirst: false) }
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+        XCTAssertNil(controller.exitProblem)
+        XCTAssertNil(controller.lastError)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    // MARK: What an ended share brought
+
+    /// In the library and its files; which records go, and every restart, is
+    /// in the package's `GuestClearingTests`.
+    func testWhatAnEndedZoneBroughtGoesAndOwnWordsWaitForThePhoto() throws {
+        let id = GuestZone.newID(), theirs = "_synthetic-host"
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let voices: URL = folder.appending(path: "voices")
+        func file(_ voice: String) -> URL {
+            voices.appending(path: VoiceCachePolicy.StorageBucket.cache.folderName).appending(path: VoiceCachePolicy.fileName(for: voice))
+        }
+        try FileManager.default.createDirectory(at: file("v").deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: file("v"))
+
+        let context = ModelContext(container)
+        let trip = Trip(id: "t", name: "Kyoto", startDate: t0, endDate: t0)
+        func photo(_ id: String, source: String, owner: String?) throws -> MediaItem {
+            let photo = MediaItem(id: id, captureDate: t0, width: 8, height: 8, source: .file, tripID: "t", trip: trip, localDayKey: "2026-02-02")
+            photo.sourceRaw = source
+            photo.ownerAccountID = owner
+            context.insert(photo)
+            try FileManager.default.createDirectory(at: previews.folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: previews.url(mediaID: id))
+            return photo
+        }
+        let gone = try photo("gone", source: SyncModelCoding.sharedSourceRaw, owner: theirs)
+        _ = try photo("both", source: MediaSource.file.rawValue, owner: theirs)
+        let own = Memory(id: "own", text: "own words", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: gone)
+        context.insert(own)
+        context.insert(Memory(id: "theirs", text: "their words", author: .partner, authorAccountID: theirs, mediaItem: gone))
+        context.insert(MemoryRevision(id: "earlier", text: "earlier", editedBy: MomentsAccount.localID, baseRevision: 0, memory: own))
+        context.insert(Comment(id: "reply", memoryID: "theirs", text: "own reply", authorAccountID: MomentsAccount.localID))
+        context.insert(Favorite(mediaID: "gone", accountID: MomentsAccount.localID, isFavorite: true, mediaItem: gone))
+        context.insert(FaceScanRecord(id: "gone"))
+        try context.save()
+
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        let held: [(SyncRecordType, String)] = [
+            (.trip, "t"), (.mediaItem, "gone"), (.mediaItem, "both"), (.memory, "own"), (.memory, "theirs"), (.voiceMemory, "v"),
+        ]
+        for (type, id) in held { state.setBase(SyncRecord(type: type, id: id), recordName: "\(type)-\(id)", systemFields: nil) }
+        try state.flushBases()
+        try saveHost(id, endedAt: t0)
+
+        let sharing = GuestInvitations(account: { [unowned self] in
+            GuestInvitations.Account(
+                accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: NoLedgers(), register: { _ in }, ledgerChanged: { _ in })
+        })
+        func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
+            try zone.remove(from: container, previews: previews, voiceAudioRoot: voices, removeThumbnails: false)
+        }
+        // Ends after the library is saved and before anything was noted.
+        XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            _ = try remove(zone)
+            try Data([1]).write(to: previews.url(mediaID: "gone"))
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        XCTAssertTrue(sharing.clearEnded(remove: remove))
+
+        let after = ModelContext(container)
+        let photos = try after.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.map(\.id), ["both"], "Imported here too")
+        XCTAssertNil(photos.first?.ownerAccountID)
+        XCTAssertEqual(try after.fetch(FetchDescriptor<Trip>()).map(\.id), ["t"], "It is in this chapter")
+        let memories = try after.fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(memories.map(\.text), ["own words"])
+        XCTAssertEqual(memories.first?.mediaID, "gone", "On it again if it returns")
+        XCTAssertNil(memories.first?.mediaItem)
+        XCTAssertEqual(try after.fetch(FetchDescriptor<MemoryRevision>()).map(\.id), ["earlier"])
+        XCTAssertEqual(try after.fetch(FetchDescriptor<Comment>()).map(\.id), ["reply"])
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<Favorite>()), 0)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<FaceScanRecord>()), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.url(mediaID: "gone").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previews.url(mediaID: "both").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("v").path))
+    }
+
+    private func write(_ photo: String, to files: SharedPreviewFiles) throws {
+        try FileManager.default.createDirectory(at: files.folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: files.url(mediaID: photo))
+    }
+
+    private func isThere(_ photo: String, in files: SharedPreviewFiles) -> Bool {
+        FileManager.default.fileExists(atPath: files.url(mediaID: photo).path)
+    }
+
+    /// The pictures of a zone that ended, or that this person left, go once
+    /// nothing waits for another zone. The neighbour keeps the same photo's.
+    func testThePicturesOfAZoneThatIsOverGoAndTheNeighboursStay() async throws {
+        for isLeft: Bool in [false, true] {
+            try startAnew()
+            let id = GuestZone.newID(), other = GuestZone.newID()
+            let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            let ended = ZonePictures(zoneID: id, in: common), neighbour = ZonePictures(zoneID: other, in: common)
+            let closedID = GuestZone.newID()
+            let ownClosed = ZonePictures(zoneID: closedID, in: common)
+            var closed = GuestLedger(ownerAccountID: "_synthetic-owner")
+            XCTAssertTrue(closed.join(accountID: "_synthetic-host", at: t0))
+            closed.close(at: t0)
+            let ledgers = NoLedgers(rows: [closedID: closed])
+            let waiting = SharedPreviewFiles(folder: common.madeFolder.appending(path: other))
+            for files in [ended.shown, neighbour.shown, ownClosed.shown] { try write("photo", to: files) }
+            try write("aside", to: ended.aside)
+            try write("guest's", to: ownClosed.shown)
+            for files in [common, waiting] { try write("mine", to: files) }
+
+            let context = ModelContext(container)
+            for (photo, owner) in [("photo", "_synthetic-host"), ("mine", MomentsAccount.localID)] {
+                let item = MediaItem(id: photo, captureDate: t0, width: 8, height: 8, source: .file, localDayKey: "2026-02-02")
+                if photo == "photo" { item.sourceRaw = SyncModelCoding.sharedSourceRaw }
+                item.ownerAccountID = owner
+                context.insert(item)
+            }
+            try context.save()
+            let thumbnails = folder.appending(path: "thumbnails")
+            try FileManager.default.createDirectory(at: thumbnails, withIntermediateDirectories: true)
+            func thumbnail(_ id: String) -> URL { thumbnails.appending(path: id + "-8x8.jpg") }
+            let drawn: [URL] = ["photo", "aside", "forgotten"].map { thumbnail(ZonePictures.thumbnailID($0)) }
+            for url in drawn + [thumbnail("mine")] { try Data([1]).write(to: url) }
+            // After the photos are saved: a new row drops what was drawn before it.
+            let cache = ThumbnailCache(directory: thumbnails, photos: nil)
+            func state(_ id: String) throws -> SyncStateStore {
+                try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+            }
+            for zone in [id, other] {
+                let state = try state(zone)
+                for photo in zone == other ? ["photo", "near"] : ["photo", "aside"] {
+                    state.setBase(SyncRecord(type: .mediaItem, id: photo), recordName: "MediaItem-\(photo)", systemFields: nil)
+                }
+                if zone == other {
+                    state.setBase(SyncRecord(type: .previewAsset, id: "preview:photo"), recordName: "PreviewAsset-photo", systemFields: nil)
+                }
+                try state.flushBases()
+            }
+            var index = GuestZoneIndex()
+            index.hosts = [id: host, other: host]
+            if !isLeft { index.hosts[id]?.endedAt = t0 }
+            try index.save(accountFolder: account)
+            cloud.joined = index.hosts
+            let sharing = GuestInvitations(account: { [unowned self] in
+                GuestInvitations.Account(
+                    accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: ledgers, register: { _ in }, ledgerChanged: { _ in })
+            })
+            func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
+                XCTAssertEqual(zone.id, id)
+                return try zone.remove(from: container, previews: common, voiceAudioRoot: nil, thumbnailCache: cache)
+            }
+            if isLeft {
+                cloud.problem = .offline
+                await expect(.offline) { try await sharing.leave(id: id) }
+                sharing.clearEnded(remove: remove)
+                XCTAssertTrue(isThere("photo", in: ended.shown), "Still a guest")
+                cloud.problem = nil
+                try await sharing.leave(id: id)
+            }
+
+            XCTAssertFalse(sharing.clearEnded(remove: remove), "The neighbour holds the photo")
+            XCTAssertTrue(isThere("photo", in: ended.shown))
+            XCTAssertFalse(isThere("aside", in: ended.aside), "Nobody else holds this one, so it does not wait")
+            XCTAssertTrue(isThere("photo", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [true, false, true])
+            let beside = try state(other)
+            beside.removeBase(SyncRecordKey(.mediaItem, "photo"))
+            try beside.flushBases()
+            // Ends after the files went and before that was noted.
+            XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+                _ = try remove(zone)
+                try write("photo", to: ended.shown)
+                throw CocoaError(.fileWriteOutOfSpace)
+            })
+            XCTAssertTrue(sharing.clearEnded(remove: remove))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: ended.shown.folder.path))
+            XCTAssertTrue(isThere("photo", in: neighbour.shown), "That zone still has a picture of it, and would not bring it again")
+            XCTAssertFalse(isThere("photo", in: ownClosed.shown), "The photo is gone, so nothing needs it")
+            XCTAssertTrue(isThere("guest's", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [false, false, false])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: thumbnail("mine").path))
+            XCTAssertTrue(isThere("mine", in: common))
+            XCTAssertTrue(isThere("mine", in: waiting))
+        }
+    }
+
+    /// Pictures made for a zone go once it is closed. Those the guest brought
+    /// stay with the guest's photos.
+    func testThePicturesMadeForAZoneGoOnceItIsClosed() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            let people = controller.peopleSharing
+            let one = try await people.makeLink(tripIDs: ["oslo"]), other = try await people.makeLink(tripIDs: ["oslo"])
+            guard case .guest(let id) = one.person, case .guest(let otherID) = other.person else { return XCTFail("A zone each") }
+            let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            let made = SharedPreviewFiles(folder: common.madeFolder.appending(path: id))
+            let kept = [common, SharedPreviewFiles(folder: common.madeFolder.appending(path: otherID)), ZonePictures(zoneID: id, in: common).shown]
+            for files in kept + [made] { try write("photo", to: files) }
+
+            cloud.problem = .offline
+            await expect(.offline) { try await people.withdraw(one.person) }
+            controller.testClearEnded(previews: common, withHosts: !isPhone)
+            XCTAssertTrue(isThere("photo", in: made), "The link goes on")
+            cloud.problem = nil
+            try await people.withdraw(one.person)
+            controller.testClearEnded(previews: common, withHosts: !isPhone)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: made.folder.path))
+            for files in kept { XCTAssertTrue(isThere("photo", in: files), files.folder.path) }
+            await controller.testWaitForPendingSync()
+            await engine.stop()
+        }
+    }
+
+    private struct NoLedgers: GuestLedgerStore {
+        var rows: [String: GuestLedger?] = [:]
+        func all() throws -> [String: GuestLedger?] { rows }
+        func save(_ ledger: GuestLedger, id: String) throws {}
     }
 
     func testWhatICloudSaysBecomesOneOfThePagesProblems() {

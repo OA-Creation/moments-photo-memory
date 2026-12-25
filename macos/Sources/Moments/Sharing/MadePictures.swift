@@ -62,6 +62,11 @@ final class MadePictures {
         }
     }
 
+    /// The zone is over, and no engine runs that could still use its folder.
+    static func remove(zoneID: String, in common: SharedPreviewFiles) throws {
+        try MadePictures(zoneID: zoneID, in: common).removeAll()
+    }
+
     func removeAll() throws {
         known = nil
         if FileManager.default.fileExists(atPath: files.folder.path) { try FileManager.default.removeItem(at: files.folder) }

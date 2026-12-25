@@ -203,6 +203,40 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The guest left. Only a listing that began afterwards and brought every
+    /// record says that their last words are here.
+    func testAHeldZoneCountsAsReadOnlyAfterANewListing() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try photo(of: "_synthetic-guest")])
+        try shareWithGuest()
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        let zone = guestZone
+        let fails = OSAllocatedUnfairLock(initialState: true)
+        fake.pointReadHook.withLock {
+            $0 = { if fails.withLock({ $0 }) { throw CKError(.networkUnavailable) } }
+        }
+        await engine.holdGuestZone(zoneID: zone, true)
+        await passes(engine)
+        var wasRead: Bool = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertFalse(wasRead, "The photo did not come")
+        fails.withLock { $0 = false }
+        await engine.holdGuestZone(zoneID: zone, true)
+        await passes(engine)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertTrue(wasRead)
+        XCTAssertTrue(try hasPhoto())
+
+        // Back, and gone again: what was read before says nothing.
+        await engine.holdGuestZone(zoneID: zone, false)
+        await engine.holdGuestZone(zoneID: zone, true)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertFalse(wasRead)
+        await passes(engine)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertTrue(wasRead)
+        await engine.stop()
+    }
+
     /// An invitation nobody answered, or a zone that is over, must not make
     /// the app think it does not know yet what others can see.
     func testOnlyAZoneSomebodyIsInHasToBeRead() async throws {
@@ -849,6 +883,48 @@ final class GuestZoneEngineTests: XCTestCase {
         let after = (await engine.currentZoneKeys(space: .shared), await engine.currentZoneKeys(space: .own))
         XCTAssertEqual(before.0, after.0)
         XCTAssertEqual(before.1, after.1)
+        await engine.stop()
+    }
+
+    /// What leaving asks: how much has not gone, also words still being written.
+    func testWhatAZoneStillLacksIsCountedOnceItWasRead() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try shareWithGuest()
+        let engine = try await start(fake)
+        let zone = guestZone, key = SyncRecordKey(.memory, "words"), box = "test-\(UUID().uuidString)"
+        var count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count, "Not registered")
+        try await engine.registerGuestSlot(registration)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count, "Not read: nothing waiting would be a guess")
+        await passes(engine, 6)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+
+        // A comparison that gives up leaves no older count standing.
+        await engine.owesComparison(zoneID: zone)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), ownerScopeIsCurrent: { false })
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count)
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+
+        defer { UnfinishedWords.shared.left(box) }
+        UnfinishedWords.shared.willSave([key], in: box)
+        let context = ModelContext(container)
+        let words = try XCTUnwrap(SyncModelCoding.find(Memory.self, #Predicate { $0.id == "words" }, in: context))
+        words.text = "mine, and more"
+        words.updatedAt = t0.addingTimeInterval(60)
+        try context.save()
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 1)
+        await engine.finishWords(zoneID: zone)
+        XCTAssertFalse(UnfinishedWords.shared.holds(key))
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
         await engine.stop()
     }
 

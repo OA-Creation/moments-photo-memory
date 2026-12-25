@@ -13,37 +13,45 @@ extension GuestInvitations {
     public func readSeats(changed: Set<String> = []) async -> Set<String> {
         guard let account = account(), let zones = try? Self.openZones(in: account) else { return changed }
         var left = Set<String>()
+        var here = Set<String>()
         for (id, row) in zones.sorted(by: { $0.key < $1.key }) {
-            guard let ledger = row, ledger.guestAccountID == nil || changed.contains(id) else { continue }
+            guard let ledger = row, ledger.guestAccountID == nil || leaving[id] != nil || changed.contains(id) else { continue }
             guard busy.insert(id).inserted else {
                 left.insert(id)
                 continue
             }
             defer { busy.remove(id) }
-            do { try await readSeat(id, in: account) } catch {
+            do { if try await readSeat(id, in: account) { here.insert(id) } } catch {
                 // With another account these zones say nothing.
                 if (try? check(account)) == nil { return [] }
                 left.insert(id)
             }
         }
+        await joinDoubles(here: here, in: account)
+        takeLateDecisions(in: account)
         return left.intersection(changed)
     }
 
-    private func readSeat(_ id: String, in account: Account) async throws {
+    /// Whether the guest the ledger names is in the zone now.
+    @discardableResult
+    func readSeat(_ id: String, in account: Account) async throws -> Bool {
         // Gone is told by the engine, and settled in ``zoneEnded(id:)``.
-        guard let share = try await wait(account, for: { try await account.cloud.share(id: id) }) else { return }
+        guard let share = try await wait(account, for: { try await account.cloud.share(id: id) }) else { return false }
         var ledger = try open(id, in: account)
         let joined: Set<String> = share.joinedAccountIDs
         let places: Int = share.participants.filter { !$0.isOwner && $0.hasAccepted }.count
         switch GuestSeat(participants: share.participants, joinedAccountIDs: joined, ledger: ledger) {
         case .taken:
+            if leaving.removeValue(forKey: id) != nil { await account.holdSends(id, false) }
             // Without a name iCloud is asked again next time.
-            guard ledger.guestAccountID == nil, let guest = joined.first else { return }
-            if try await alreadyHas(guest, id, in: account) {
+            guard let guest = joined.first else { return false }
+            guard ledger.guestAccountID == nil else { return true }
+            // One person has one zone, and `moments-shared` comes first.
+            if try await wait(account, for: { try await account.isFirst(guest) }) {
                 ledger = try open(id, in: account)
                 ledger.join(accountID: guest, at: now())
-                try await end(id, ledger, in: account)
-                return
+                try await move(id, ledger, into: GuestLedger.first, in: account)
+                return false
             }
             // It may have been changed while iCloud was asked about the others.
             ledger = try open(id, in: account)
@@ -51,44 +59,26 @@ extension GuestInvitations {
             try kept { try account.ledgers.save(ledger, id: id) }
             account.ledgerChanged(id)
             await account.register(id)
+            return true
         case .closed:
+            if ledger.guestAccountID != nil, places == 0, joined.isEmpty {
+                try await guestLeft(id, in: account)
+                return false
+            }
             let strangers: Set<String> = joined.subtracting([ledger.guestAccountID].compactMap { $0 })
-            guard places > 1 || joined.count > 1 || (ledger.guestAccountID != nil && !strangers.isEmpty) else { return }
+            guard places > 1 || joined.count > 1 || (ledger.guestAccountID != nil && !strangers.isEmpty) else { return false }
             // Somebody else got in: the zone is over for everyone, at once.
             for account in joined.sorted() { ledger.join(accountID: account, at: now()) }
             try await end(id, ledger, in: account)
         case .new, .waiting:
-            return
-        }
-    }
-
-    /// One person has one zone: whoever is shared with already gets the new
-    /// chapters there, on disk before the new zone ends. Only where iCloud
-    /// still has them in: someone who left starts anew. The chapters are read
-    /// after each answer, as they may be changed meanwhile.
-    private func alreadyHas(_ guest: String, _ id: String, in account: Account) async throws -> Bool {
-        if try await wait(account, for: { try await account.isFirst(guest) }) {
-            try account.addToFirst(try open(id, in: account).sharedTripIDs)
-            return true
-        }
-        let others: [String] = try Self.openZones(in: account).filter { $0.key != id && $0.value?.guestAccountID == guest }.keys.sorted()
-        for other in others where !busy.contains(other) {
-            guard let share = try await wait(account, for: { try await account.cloud.share(id: other) }),
-                  share.joinedAccountIDs == [guest], var ledger = try? open(other, in: account) else { continue }
-            let added: Set<String> = try open(id, in: account).sharedTripIDs.subtracting(ledger.sharedTripIDs)
-            if !added.isEmpty {
-                ledger.scope.record(tripIDs: added, shared: true, at: now())
-                try kept { try account.ledgers.save(ledger, id: other) }
-                account.ledgerChanged(other)
-            }
-            return true
+            break
         }
         return false
     }
 
     /// Closes the ledger as it is now and deletes the zone, also after a
     /// restart (``finishBegun()``).
-    private func end(_ id: String, _ ledger: GuestLedger, in account: Account) async throws {
+    func end(_ id: String, _ ledger: GuestLedger, in account: Account) async throws {
         var ledger = ledger
         ledger.close(at: now())
         try kept {
@@ -127,10 +117,55 @@ extension GuestInvitations {
         // An ID is used once. The same one from somebody else is made up.
         if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName { throw PeopleSharingProblem.refused }
         do { try await wait(account, for: accept) } catch { throw Self.problem(error) }
+        try kept { try startAnew(id, in: account) }
         var joined = host
         joined.endedAt = nil
         joined.tripIDs = (try? GuestZoneIndex.load(accountFolder: account.folder))?.hosts[id]?.tripIDs
         try kept { try note(host: joined, id, in: account) }
+    }
+
+    /// Leaves somebody's zone: iCloud first, then this device. What the zone
+    /// brought goes once the engines are made anew (``clearEnded(remove:)``).
+    ///
+    /// `sendFirst` sends what waits and says how much is left; nil when that
+    /// can't be told. With anything left the person stays.
+    ///
+    /// If iCloud's answer is lost, or the app ends before it is on disk, the
+    /// engine finds the zone gone, and ``hostEnded(id:)`` does the rest.
+    public func leave(id: String, sendFirst: (@MainActor () async -> Int?)? = nil) async throws {
+        let account = try current()
+        try await turn("from-" + id, in: account)
+        defer { busy.remove("from-" + id) }
+        guard let host = try kept({ try GuestZoneIndex.load(accountFolder: account.folder) }).hosts[id], host.endedAt == nil else {
+            throw PeopleSharingProblem.changed
+        }
+        if let sendFirst {
+            let unsent: Int? = try await wait(account) { await sendFirst() }
+            if unsent != 0 {
+                // Why: no connection, the zone is over, or iCloud is full or busy.
+                let isGone: Bool
+                do { isGone = try await wait(account) { try await account.cloud.isGone(id: id, host: host) } } catch { throw Self.problem(error) }
+                if isGone { throw PeopleSharingProblem.changed }
+                throw unsent.map { PeopleSharingProblem.unsent($0) } ?? .notReady
+            }
+        }
+        await account.stopSyncingHost(id, host)
+        // With another account now, nothing was asked: this one is still a guest.
+        try check(account)
+        do { try await wait(account) { try await account.cloud.leaveZone(id: id, host: host) } } catch {
+            try check(account)
+            await account.syncHost(id)
+            throw Self.problem(error)
+        }
+        do {
+            // Read anew: its chapters may have been kept meanwhile.
+            var left = try GuestZoneIndex.load(accountFolder: account.folder).hosts[id] ?? host
+            left.endedAt = now()
+            try note(host: left, id, in: account)
+        } catch {
+            // They are out all the same, and the engine will say so.
+            await account.syncHost(id)
+        }
     }
 
     /// The engine heard that somebody's zone is gone. As ``zoneEnded(id:)``.
@@ -160,13 +195,18 @@ extension GuestInvitations {
     /// that reached iCloud is here, so a zone without one has none.
     public func findZones(ownZoneWasRead: Bool) async throws {
         let account = try current()
+        let asked: GuestZoneIndex = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }
         let joined = try await wait(account) { try await account.cloud.joinedZones() }
         var index = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }
         let before = index
         for (id, host) in joined where !busy.contains("from-" + id) {
+            // Left or ended since iCloud was asked: its answer is the older one.
+            guard index.hosts[id]?.endedAt == asked.hosts[id]?.endedAt else { continue }
             guard GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
             if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName || known.endedAt == nil { continue }
-            let tripIDs: Set<String>? = index.hosts[id]?.tripIDs
+            // Until its folder is gone it stays ended.
+            guard (try? startAnew(id, in: account)) != nil else { continue }
+            let tripIDs: Set<String>? = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }.hosts[id]?.tripIDs
             index.hosts[id] = host
             index.hosts[id]?.tripIDs = tripIDs
         }

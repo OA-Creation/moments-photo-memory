@@ -50,6 +50,7 @@ final class GuestInvitationsTests: XCTestCase {
         func tripIDs(id: String) async throws -> Set<String> { try await request { chapters[id] ?? [] } }
         func joinedZones() async throws -> [String: GuestZoneIndex.Host] { try await request { joined } }
         func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool { try await request { joined[id] == nil } }
+        func leaveZone(id: String, host: GuestZoneIndex.Host) async throws { try await request { joined[id] = nil } }
 
         func open(_ id: String, as account: String) {
             zones[id]?.share?.participants[1] = Self.person("place-\(id)", accepted: true)

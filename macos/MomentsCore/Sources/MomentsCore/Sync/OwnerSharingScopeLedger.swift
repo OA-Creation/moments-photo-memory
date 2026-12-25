@@ -70,6 +70,12 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
         return OwnerSharingScopeLedger(shareEpoch: lhs.shareEpoch, entries: merged)
     }
 
+    /// What was decided for another link of the same person counts here too:
+    /// the later decision about each chapter, with its own date.
+    public mutating func join(_ other: OwnerSharingScopeLedger) {
+        entries = Self.merge(OwnerSharingScopeLedger(entries: entries), OwnerSharingScopeLedger(entries: other.entries)).entries
+    }
+
     public func merged(with other: OwnerSharingScopeLedger) -> OwnerSharingScopeLedger { Self.merge(self, other) }
 
     public func applied(to scope: SharingScope) -> SharingScope {
