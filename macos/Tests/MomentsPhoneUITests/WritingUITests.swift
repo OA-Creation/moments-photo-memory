@@ -568,6 +568,28 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// A pull at 80 points a second closes the photo like any other: it used to
+    /// be refused because it had moved under a point when the pan asked.
+    func testAVerySlowPullDownClosesThePhoto() {
+        launch(open: "chapter/journeyC")
+        let photos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let photo: XCUIElement = photos.element(boundBy: 1)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "the chapter's second photo should show")
+        settle(0.6)
+        photo.tap()
+        let back: XCUIElement = expect("writing.back", "the photo page should open")
+        settle(0.8)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: XCUIGestureVelocity(80), thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.exists && photo.isHittable },
+            "a very slow pull down should close the photo"
+        )
+    }
+
     /// Apple Photos parity (items #7 & #8) end-to-end on iPhone 17 simulator:
     /// 1. Entry-aware paging scope: chapter entry pages within the chapter,
     ///    while Moments grid entry pages across the entire library in grid order
@@ -1308,6 +1330,8 @@ final class WritingUITests: PhoneUITestCase {
     /// Mean RGB luminance (0...255) sampled in the top-left corner band
     /// (clear of the Dynamic Island and photo content) to distinguish warm
     /// paper canvas from pure black immersive backdrop.
+    /// It samples from 2% to 3% of the screen's height: a square photo at 2x is
+    /// two screen widths tall and starts at 3.8% on a 390 × 844 screen.
     private func topMarginLuminance(of screenshot: XCUIScreenshot) -> Double {
         guard let cgImage = screenshot.image.cgImage else { return -1 }
         let width = cgImage.width
@@ -1316,7 +1340,7 @@ final class WritingUITests: PhoneUITestCase {
             x: Int(Double(width) * 0.03),
             y: Int(Double(height) * 0.02),
             width: max(8, Int(Double(width) * 0.10)),
-            height: max(8, Int(Double(height) * 0.02))
+            height: max(8, Int(Double(height) * 0.01))
         )
         guard let sub = cgImage.cropping(to: crop),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return -1 }

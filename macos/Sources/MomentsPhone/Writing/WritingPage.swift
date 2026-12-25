@@ -2926,7 +2926,7 @@ struct WritingPage: View {
     /// sideways drags to the pager and leading-edge swipes to back navigation.
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
-            canBegin: { (start: CGPoint, translation: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
+            canBegin: { (start: CGPoint, translation: CGSize, velocity: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
                 PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                     touchCount: touchCount,
                     hasMultipleTouches: hasMultipleActiveTouches,
@@ -2939,6 +2939,8 @@ struct WritingPage: View {
                     viewportWidth: Double(containerSize.width),
                     translationX: Double(translation.width),
                     translationY: Double(translation.height),
+                    velocityX: Double(velocity.width),
+                    velocityY: Double(velocity.height),
                     isRightToLeft: layoutDirection == .rightToLeft,
                     leadingEdgeBand: Double(PhoneInteractivePopPolicy.leadingEdgeBand)
                 )

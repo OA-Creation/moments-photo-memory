@@ -1083,7 +1083,8 @@ private struct MergedPhotoMemories: View {
                 MacPartnerVoiceSection(
                     mediaIDs: [primary.id] + counterparts.map(\.id), showsPartnerHeader: !showsNames,
                     partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName),
-                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName, personNames: personNames)
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName, personNames: personNames),
+                    isSealed: isAnsweringBlindBox
                 )
             }
             if !includesEditableOwn {

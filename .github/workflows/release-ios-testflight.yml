@@ -338,6 +338,11 @@ jobs:
                   print(f"MOMENTS_{target}_PROFILE={identifier}", file=output)
           PY
 
+      # Before the build: without this the partner could not join by a link.
+      - name: Check that the profile allows one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py profile macos/Config/MomentsPhone.entitlements "$RUNNER_TEMP/ios-signing/PHONE.mobileprovision"
+
       - name: Archive and export iPhone app
         if: env.SIGN_IOS == 'true'
         env:
@@ -621,6 +626,10 @@ jobs:
             echo "SIGNED_CONTAINER_ENV=${signed_container_env:-Production}"
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
+
+      - name: Check that the signed app may make one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py signed macos/Config/MomentsPhone.entitlements "$RELEASE_OUT/entitlements.plist"
 
       # Crash reports of this build can only be read with its own symbols.
       - name: Check that the debug symbols are there
