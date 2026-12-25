@@ -700,7 +700,7 @@ struct MacChapterSlideshowView: View {
     }
 
     private var currentMusicTitle: String {
-        model.audioPlayer.isMuted || model.audioPlayer.selectedTrack.isSilent ? String(localized: "Muted", table: "Review") : trackTitle(model.audioPlayer.selectedTrack)
+        model.audioPlayer.isMuted || model.audioPlayer.selected.isSilent ? String(localized: "Muted", table: "Review") : trackTitle(model.audioPlayer.selectedTrack ?? SlideshowTrack.none)
     }
 
     private func trackTitle(_ track: SlideshowTrack) -> String {
