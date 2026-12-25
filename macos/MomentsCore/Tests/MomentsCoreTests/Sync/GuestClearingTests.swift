@@ -357,7 +357,10 @@ final class GuestClearingTests: XCTestCase {
         XCTAssertFalse(launch().clearEnded(remove: remove))
         XCTAssertEqual(asked, [])
         ledgers.rows[ids[2]] = closed
-        XCTAssertTrue(launch().clearEnded(remove: remove))
+        XCTAssertTrue(launch().clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            XCTAssertEqual(zone.closedOwnZones, [ids[0], ids[2]], "Not one that is open, or that no ledger names")
+            return try remove(zone)
+        })
         try expectCleared()
     }
 

@@ -4516,8 +4516,10 @@ final class SharingController {
         }
 
         // Another step may have made engines while these were stopping; then
-        // the next time. The iPhone has no writer for these zones yet.
-        if !phonePushOnly, privateEngine == nil, sharedEngine == nil { guestSharing.clearEnded(in: modelContainer) }
+        // the next time. The iPhone has no writer for others' zones yet.
+        if privateEngine == nil, sharedEngine == nil {
+            guestSharing.clearEnded(in: modelContainer, previews: previews, withHosts: !phonePushOnly)
+        }
 
         // Before the engines: `moments-shared` must know who else there is.
         prepareGuestBoard(folder: folder)
@@ -5865,6 +5867,10 @@ extension SharingController {
     }
     func testGuestVoiceZones(own: any VoiceAudioCloudBackend, shared: any VoiceAudioCloudBackend) -> [VoiceAudioStore.GuestVoiceZone] {
         guestVoiceZones(own: own, shared: shared)
+    }
+    func testClearEnded(previews: SharedPreviewFiles, withHosts: Bool) {
+        guard let modelContainer else { return }
+        guestSharing.clearEnded(in: modelContainer, previews: previews, withHosts: withHosts)
     }
     func testEndPass() { sync.lastSync = Date() }
     func testWirePartnerSharedHandlers() async {

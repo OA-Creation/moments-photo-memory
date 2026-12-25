@@ -93,6 +93,36 @@ final class GuestEndingsTests: XCTestCase {
         await expect(.changed) { try await sharing.stop(id: id) }
     }
 
+    /// What was made for a zone may go once it is over for good, not before.
+    func testOnlyAZoneThatIsOverForGoodCountsAsClosed() async throws {
+        let sharing = launch()
+        let id = try await invite(sharing, ["kyoto"], opened: "_guest"), unused = try await invite(sharing, ["kyoto"])
+        _ = try await invite(sharing, ["kyoto"], opened: "_other")
+        XCTAssertEqual(sharing.closedOwnZones(), [])
+
+        (cloud.requests, cloud.failsFrom) = (0, 1)
+        await expect(.offline) { try await sharing.stop(id: id) }
+        await expect(.offline) { try await sharing.withdraw(id: unused) }
+        XCTAssertEqual(sharing.closedOwnZones(), [], "Both go on")
+        cloud.failsFrom = nil
+        cloud.during = { [unowned self] _ in XCTAssertEqual(sharing.closedOwnZones(), [], "iCloud first") }
+        try await sharing.stop(id: id)
+        cloud.during = nil
+        XCTAssertEqual(sharing.closedOwnZones(), [id])
+        try await sharing.withdraw(id: unused)
+        XCTAssertEqual(launch().closedOwnZones(), [id, unused], "Also after a restart")
+
+        // Still noted as ending; a ledger that can't be read; another account.
+        var index = try GuestZoneIndex.load(accountFolder: account())
+        index.endings[unused] = .init(isWithdrawal: true)
+        try index.save(accountFolder: account())
+        XCTAssertEqual(sharing.closedOwnZones(), [id])
+        ledgers.rows[id] = .some(nil)
+        XCTAssertEqual(sharing.closedOwnZones(), [])
+        accountID = "_somebody"
+        XCTAssertEqual(sharing.closedOwnZones(), [])
+    }
+
     func testOfflineOrRefusedNothingChanges() async throws {
         for problem in [PeopleSharingProblem.offline, .refused] {
             for request in 1...2 {

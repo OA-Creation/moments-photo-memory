@@ -50,6 +50,21 @@ struct ZonePictures {
         }
     }
 
+    /// The zone is over, and no engine runs that could still use its folder.
+    static func remove(zoneID: String, in common: SharedPreviewFiles) throws {
+        try ZonePictures(zoneID: zoneID, in: common).removeAll()
+    }
+
+    /// Pictures of photos that left the library, from zones that are over but
+    /// whose folder stays for the photos that stay. Not from one that runs: it
+    /// may still have a picture whose photo did not come yet.
+    static func remove(_ photos: Set<String>, zoneIDs: Set<String>, in common: SharedPreviewFiles) {
+        for zone in zoneIDs {
+            let pictures = ZonePictures(zoneID: zone, in: common)
+            for photo in photos { pictures.remove(mediaID: photo) }
+        }
+    }
+
     func removeAll() throws {
         if FileManager.default.fileExists(atPath: shown.folder.path) { try FileManager.default.removeItem(at: shown.folder) }
         SharedPreviewFiles.presence.clearCache()
@@ -77,7 +92,8 @@ extension ZonePictures {
 
     /// The thumbnail cache keeps these pictures under an ID of their own, so
     /// that a thumbnail made for a screen is never found by anything else.
-    static func thumbnailID(_ mediaID: String) -> String { "zone-picture:" + mediaID }
+    static func thumbnailID(_ mediaID: String) -> String { thumbnailPrefix + mediaID }
+    static let thumbnailPrefix = "zone-picture:"
 
     /// Whether any was asked for since launch: without guests, nothing looks twice.
     static let isInUse = OSAllocatedUnfairLock(initialState: false)

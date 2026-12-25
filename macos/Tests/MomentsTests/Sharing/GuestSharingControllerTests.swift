@@ -962,8 +962,142 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file("v").path))
     }
 
+    private func write(_ photo: String, to files: SharedPreviewFiles) throws {
+        try FileManager.default.createDirectory(at: files.folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: files.url(mediaID: photo))
+    }
+
+    private func isThere(_ photo: String, in files: SharedPreviewFiles) -> Bool {
+        FileManager.default.fileExists(atPath: files.url(mediaID: photo).path)
+    }
+
+    /// The pictures of a zone that ended, or that this person left, go once
+    /// nothing waits for another zone. The neighbour keeps the same photo's.
+    func testThePicturesOfAZoneThatIsOverGoAndTheNeighboursStay() async throws {
+        for isLeft: Bool in [false, true] {
+            try startAnew()
+            let id = GuestZone.newID(), other = GuestZone.newID()
+            let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            let ended = ZonePictures(zoneID: id, in: common), neighbour = ZonePictures(zoneID: other, in: common)
+            let closedID = GuestZone.newID()
+            let ownClosed = ZonePictures(zoneID: closedID, in: common)
+            var closed = GuestLedger(ownerAccountID: "_synthetic-owner")
+            XCTAssertTrue(closed.join(accountID: "_synthetic-host", at: t0))
+            closed.close(at: t0)
+            let ledgers = NoLedgers(rows: [closedID: closed])
+            let waiting = SharedPreviewFiles(folder: common.madeFolder.appending(path: other))
+            for files in [ended.shown, neighbour.shown, ownClosed.shown] { try write("photo", to: files) }
+            try write("aside", to: ended.aside)
+            try write("guest's", to: ownClosed.shown)
+            for files in [common, waiting] { try write("mine", to: files) }
+
+            let context = ModelContext(container)
+            for (photo, owner) in [("photo", "_synthetic-host"), ("mine", MomentsAccount.localID)] {
+                let item = MediaItem(id: photo, captureDate: t0, width: 8, height: 8, source: .file, localDayKey: "2026-02-02")
+                if photo == "photo" { item.sourceRaw = SyncModelCoding.sharedSourceRaw }
+                item.ownerAccountID = owner
+                context.insert(item)
+            }
+            try context.save()
+            let thumbnails = folder.appending(path: "thumbnails")
+            try FileManager.default.createDirectory(at: thumbnails, withIntermediateDirectories: true)
+            func thumbnail(_ id: String) -> URL { thumbnails.appending(path: id + "-8x8.jpg") }
+            let drawn: [URL] = ["photo", "aside", "forgotten"].map { thumbnail(ZonePictures.thumbnailID($0)) }
+            for url in drawn + [thumbnail("mine")] { try Data([1]).write(to: url) }
+            // After the photos are saved: a new row drops what was drawn before it.
+            let cache = ThumbnailCache(directory: thumbnails, photos: nil)
+            func state(_ id: String) throws -> SyncStateStore {
+                try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+            }
+            for zone in [id, other] {
+                let state = try state(zone)
+                for photo in zone == other ? ["photo", "near"] : ["photo", "aside"] {
+                    state.setBase(SyncRecord(type: .mediaItem, id: photo), recordName: "MediaItem-\(photo)", systemFields: nil)
+                }
+                if zone == other {
+                    state.setBase(SyncRecord(type: .previewAsset, id: "preview:photo"), recordName: "PreviewAsset-photo", systemFields: nil)
+                }
+                try state.flushBases()
+            }
+            var index = GuestZoneIndex()
+            index.hosts = [id: host, other: host]
+            if !isLeft { index.hosts[id]?.endedAt = t0 }
+            try index.save(accountFolder: account)
+            cloud.joined = index.hosts
+            let sharing = GuestInvitations(account: { [unowned self] in
+                GuestInvitations.Account(
+                    accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: ledgers, register: { _ in }, ledgerChanged: { _ in })
+            })
+            func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
+                XCTAssertEqual(zone.id, id)
+                return try zone.remove(from: container, previews: common, voiceAudioRoot: nil, thumbnailCache: cache)
+            }
+            if isLeft {
+                cloud.problem = .offline
+                await expect(.offline) { try await sharing.leave(id: id) }
+                sharing.clearEnded(remove: remove)
+                XCTAssertTrue(isThere("photo", in: ended.shown), "Still a guest")
+                cloud.problem = nil
+                try await sharing.leave(id: id)
+            }
+
+            XCTAssertFalse(sharing.clearEnded(remove: remove), "The neighbour holds the photo")
+            XCTAssertTrue(isThere("photo", in: ended.shown))
+            XCTAssertFalse(isThere("aside", in: ended.aside), "Nobody else holds this one, so it does not wait")
+            XCTAssertTrue(isThere("photo", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [true, false, true])
+            let beside = try state(other)
+            beside.removeBase(SyncRecordKey(.mediaItem, "photo"))
+            try beside.flushBases()
+            // Ends after the files went and before that was noted.
+            XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+                _ = try remove(zone)
+                try write("photo", to: ended.shown)
+                throw CocoaError(.fileWriteOutOfSpace)
+            })
+            XCTAssertTrue(sharing.clearEnded(remove: remove))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: ended.shown.folder.path))
+            XCTAssertTrue(isThere("photo", in: neighbour.shown), "That zone still has a picture of it, and would not bring it again")
+            XCTAssertFalse(isThere("photo", in: ownClosed.shown), "The photo is gone, so nothing needs it")
+            XCTAssertTrue(isThere("guest's", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [false, false, false])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: thumbnail("mine").path))
+            XCTAssertTrue(isThere("mine", in: common))
+            XCTAssertTrue(isThere("mine", in: waiting))
+        }
+    }
+
+    /// Pictures made for a zone go once it is closed. Those the guest brought
+    /// stay with the guest's photos.
+    func testThePicturesMadeForAZoneGoOnceItIsClosed() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            let people = controller.peopleSharing
+            let one = try await people.makeLink(tripIDs: ["oslo"]), other = try await people.makeLink(tripIDs: ["oslo"])
+            guard case .guest(let id) = one.person, case .guest(let otherID) = other.person else { return XCTFail("A zone each") }
+            let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            let made = SharedPreviewFiles(folder: common.madeFolder.appending(path: id))
+            let kept = [common, SharedPreviewFiles(folder: common.madeFolder.appending(path: otherID)), ZonePictures(zoneID: id, in: common).shown]
+            for files in kept + [made] { try write("photo", to: files) }
+
+            cloud.problem = .offline
+            await expect(.offline) { try await people.withdraw(one.person) }
+            controller.testClearEnded(previews: common, withHosts: !isPhone)
+            XCTAssertTrue(isThere("photo", in: made), "The link goes on")
+            cloud.problem = nil
+            try await people.withdraw(one.person)
+            controller.testClearEnded(previews: common, withHosts: !isPhone)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: made.folder.path))
+            for files in kept { XCTAssertTrue(isThere("photo", in: files), files.folder.path) }
+            await controller.testWaitForPendingSync()
+            await engine.stop()
+        }
+    }
+
     private struct NoLedgers: GuestLedgerStore {
-        func all() throws -> [String: GuestLedger?] { [:] }
+        var rows: [String: GuestLedger?] = [:]
+        func all() throws -> [String: GuestLedger?] { rows }
         func save(_ ledger: GuestLedger, id: String) throws {}
     }
 

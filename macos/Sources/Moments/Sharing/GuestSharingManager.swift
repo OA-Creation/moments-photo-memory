@@ -282,9 +282,17 @@ final class GuestSharingManager: PeopleSharing {
     }
 
     /// Between two pairs of engines: see ``GuestInvitations/clearEnded(remove:)``.
-    func clearEnded(in container: ModelContainer) {
+    /// Then also the pictures made for zones of this person's that are closed.
+    /// What a guest's zone brought stays with their photos.
+    func clearEnded(in container: ModelContainer, previews: SharedPreviewFiles, withHosts: Bool) {
+        for id in invitations.closedOwnZones() {
+            do { try MadePictures.remove(zoneID: id, in: previews) } catch {
+                MomentsLog.error(.sharing, "made-pictures-not-removed", error: error)
+            }
+        }
+        guard withHosts else { return }
         invitations.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
-            do { return try zone.remove(from: container) } catch {
+            do { return try zone.remove(from: container, previews: previews) } catch {
                 MomentsLog.error(.sharing, "ended-zone-not-cleared", error: error)
                 throw error
             }
