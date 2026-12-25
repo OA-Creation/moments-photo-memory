@@ -270,15 +270,14 @@ final class PhoneSession {
         }
         status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
             guard let self, let sharing, !self.isRunningSharingExit else { return }
-            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            _ = await sharing.invitationLink(tripIDs: tripIDs, address: "")
             self.syncSharedChapterIDs()
         }
-        status.onPrepareShareInvitationItem = { [weak self, weak sharing] tripIDs in
+        status.onPrepareShareInvitationItem = { [weak self, weak sharing] tripIDs, address in
             guard let self, let sharing, !self.isRunningSharingExit,
-                  let share = await sharing.shareForInvitation(tripIDs: tripIDs),
-                  let provider = sharing.invitationItem(for: share) else { return nil }
+                  let link = await sharing.invitationLink(tripIDs: tripIDs, address: address) else { return nil }
             self.syncSharedChapterIDs()
-            return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+            return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
         }
     }
 
@@ -942,7 +941,8 @@ final class PhoneSession {
         switch invitation {
         case .cloudKit(let metadata):
             guard sharing.phase != .unavailable else { return .unavailable }
-            await sharing.accept(metadata)
+            // The person's own link: there is nothing to join or to wait for.
+            if await sharing.accept(metadata) == .ownInvitation { return .unavailable }
             if case .failed(let reason) = sharing.joining {
                 return .failed(reason)
             }
@@ -1357,8 +1357,13 @@ final class PhoneSession {
         }
         status.onStopSharing = { await exitHandler(String(localized: "You need to be online to stop sharing")) }
         status.onLeave = { _ in await exitHandler(String(localized: "You need to be online to leave the share")) }
-        status.onPrepareShareInvitationItem = { [weak session, weak status] tripIDs in
+        status.onPrepareShareInvitationItem = { [weak session, weak status] tripIDs, address in
             guard let session, let status else { return nil }
+            guard status.facts.sharing != .none || InvitationAddress(address) != nil else {
+                status.demoInvitationProblem = .needsAddress
+                return nil
+            }
+            status.demoInvitationProblem = nil
             // Reports the IDs it was handed, so tests see what the page asked for.
             if status.facts.sharing == .none {
                 status.updateFixedSharing(
@@ -1369,7 +1374,7 @@ final class PhoneSession {
                 session.shelf.sharedChapterIDs = tripIDs
                 await session.shelf.refresh()
             }
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
     }
 

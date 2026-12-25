@@ -111,6 +111,28 @@
         }
       }
     },
+    "Apple found no account with this email address or phone number. Ask your partner which one they use to sign in to iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple hat keinen Account mit dieser E-Mail-Adresse oder Telefonnummer gefunden. Frag deinen Partner, womit er sich bei iCloud anmeldet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple found no account with this email address or phone number. Ask your partner which one they use to sign in to iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 没有找到用这个邮箱或手机号的账号。问问对方登录 iCloud 用的是哪一个。"
+          }
+        }
+      }
+    },
     "Auto-send when you tap send" : {
       "localizations" : {
         "de" : {
@@ -485,6 +507,28 @@
         }
       }
     },
+    "Couldn't make the invitation because there's no internet connection. Check your connection and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne Internetverbindung kann keine Einladung erstellt werden. Prüfe deine Verbindung und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't make the invitation because there's no internet connection. Check your connection and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前没有网络连接，暂时无法发出邀请。请检查网络后重试。"
+          }
+        }
+      }
+    },
     "Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”." : {
       "localizations" : {
         "de" : {
@@ -525,6 +569,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修改人物绑定"
+          }
+        }
+      }
+    },
+    "Email or phone number" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-Mail oder Telefonnummer"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Email or phone number"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邮箱或手机号"
+          }
+        }
+      }
+    },
+    "Enter your partner's email address, or their phone number with the country code, like +1." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib die E-Mail-Adresse deines Partners ein oder die Telefonnummer mit Ländervorwahl, z. B. +49."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter your partner's email address, or their phone number with the country code, like +1."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请填对方的邮箱，或者带国家区号的手机号，比如 +86 开头。"
           }
         }
       }
@@ -995,6 +1083,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本机隐私与安全说明"
+          }
+        }
+      }
+    },
+    "Only this account can join with the invitation. Phone numbers need the country code, like +1." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur dieser Account kann mit der Einladung beitreten. Telefonnummern brauchen die Ländervorwahl, z. B. +49."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only this account can join with the invitation. Phone numbers need the country code, like +1."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有这个账号能用邀请加入。手机号前面要加国家区号，比如 +86。"
           }
         }
       }
@@ -1895,6 +2005,28 @@
         }
       }
     },
+    "This is your own Apple Account. Enter your partner's." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das ist dein eigener Apple Account. Gib den deines Partners ein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is your own Apple Account. Enter your partner's."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是你自己的 Apple 账号，请填对方的。"
+          }
+        }
+      }
+    },
     "To show the weather, Moments sends a rough location (about 10 km) to Apple." : {
       "localizations" : {
         "de" : {
@@ -2225,6 +2357,28 @@
         }
       }
     },
+    "Your partner has already joined, so there is no need for a new invitation." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner ist schon dabei, eine neue Einladung ist nicht nötig."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner has already joined, so there is no need for a new invitation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方已经加入了，不用再邀请。"
+          }
+        }
+      }
+    },
     "Your partner will no longer see these chapters’ photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share them again later." : {
       "localizations" : {
         "de" : {
@@ -2265,6 +2419,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对方那边会看不到这个篇章的照片和回忆。对方写在这里的回忆会留在这台 iPhone 上，你的东西都不会被删。以后可以再共享。"
+          }
+        }
+      }
+    },
+    "Your partner's Apple Account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Account deines Partners"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner's Apple Account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方的 Apple 账号"
           }
         }
       }

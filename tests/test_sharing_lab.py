@@ -45,6 +45,7 @@ class FakeCloud:
         self.trip_tags = {}   # id -> int change tag
         self.memories = {}    # id -> {"photo", "text", "by"}
         self.invited = None
+        self.links = 0
         self.accepted = False
         self.zone = False
         self.now = 0.0        # moved on by the sleeps of a test that asks
@@ -332,6 +333,24 @@ class FakeApp(threading.Thread):
             result = self.status()
             result['url'] = 'https://www.icloud.com/share/fake'
             return result
+        if op == 'inviteByAddress':
+            address = args.get('account', '')
+            with c.lock:
+                if c.accepted and 'invites-a-third' not in self.faults:
+                    raise RuntimeError('refused: alreadyJoined')
+                if not address and not c.invited:
+                    raise RuntimeError('refused: needsAddress')
+                if address.endswith('nobody@example.invalid') and 'invites-nobody' not in self.faults:
+                    if 'shares-first' in self.faults:
+                        self.phase = 'invited'
+                    raise RuntimeError('refused: noSuchAccount <CKError 0x1: "Unknown Item" (11/2003)>')
+                c.zone, c.invited = True, address or c.invited
+                c.links += 1
+            self.shared |= set(args['trips'].split(','))
+            self.phase = 'invited'
+            result = self.status()
+            result['url'] = 'https://www.icloud.com/share/named' + (str(c.links) if 'new-link-each-time' in self.faults else '')
+            return result
         if op == 'accept':
             if 'refuse-accept-quoting-the-account' in self.faults:
                 # Apple's errors may quote the address, in any case.
@@ -529,6 +548,9 @@ class FakeApp(threading.Thread):
         if self.sharing_off or self.stalled:
             return
         if self.offline and 'offline-leaks' not in self.faults:
+            return
+        if self.phase == 'sharedPartner' and not c.zone:
+            self.phase = 'notShared'
             return
         held = set(self.held)
         if self.held:
@@ -770,6 +792,31 @@ class ScenarioTests(unittest.TestCase):
         # Every change came by "push": nothing else was reopened.
         self.assertEqual(report.notes, [])
         self.assertEqual(len(self.apps), 4)
+
+    def invite_address_scenario(self, owner, partner):
+        return lab.InviteAddressScenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01,
+                                         wait_timeout=2, sleep=lambda _: time.sleep(0.01))
+
+    def test_the_invite_field_flow_passes(self):
+        report = self.invite_address_scenario(*self.start()).run()
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+        self.assertEqual(len(report.steps), 11)
+
+    def test_the_invite_field_flow_catches_faults(self):
+        for fault, step_name, expected in (
+            ('invites-nobody', 'no-address', 'got a link where noSuchAccount was expected'),
+            ('shares-first', 'no-address', 'phase invited after an invitation that was not made'),
+            ('new-link-each-time', 'invite', 'sending again with the same address gave another link'),
+            ('invites-a-third', 'already-joined', 'got a link where alreadyJoined was expected'),
+        ):
+            with self.subTest(fault=fault):
+                for app in self.apps:  # the last case's, on the same mailboxes
+                    app.stopped.set()
+                    app.join(timeout=2)
+                report = self.invite_address_scenario(*self.start((fault,), ())).run()
+                step = next(s for s in report.steps if s.status == 'failed')
+                self.assertEqual(step.name, step_name)
+                self.assertIn(expected, step.detail)
 
     # CloudKit's words, as the app answers them (20261206-203604 and -211615).
     LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '
