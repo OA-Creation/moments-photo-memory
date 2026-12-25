@@ -64,6 +64,7 @@ Moments is a private app for two people to organize photos, places and shared me
   Nothing it does not list may be sent; `.claude/rules/outgoing.md` has the list in short.
 - Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
 - **Face data stays with its person:** it syncs only between one person's own devices, through their own zone in their own iCloud private database, encrypted; never into the shared zone, to the partner or into this repository.
+  The one exception is the small picture and the name a person chooses for themselves, for the people they share with directly ("Chosen picture and name" in `docs/architecture.md`).
 - **One's own zone holds one's own library, never the other person's:** a photo the other person takes out of the share leaves every device.
 
 ## Data safety (hard rules)
