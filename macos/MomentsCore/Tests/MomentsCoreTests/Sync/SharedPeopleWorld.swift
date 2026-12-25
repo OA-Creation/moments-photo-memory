@@ -327,6 +327,7 @@ final class SharedPeopleWorld {
         zone.checked = token
         guard let person = zone.person else { return }
         let allowed: Set<String> = [Self.me, person]
+        var newPlaces = Set<String>()
         for case .saved(let wire, _, _) in changes {
             sent += 1
             var row = wire
@@ -345,6 +346,7 @@ final class SharedPeopleWorld {
             let strangers = people(row.key).subtracting(allowed)
             switch row.type {
             case .place:
+                newPlaces.insert(row.id)
                 if placesAreSecret { if !strangers.isEmpty { leak("a place of \(strangers.sorted())") } }
             case .placeOverride, .trip: break
             case .mediaItem:
@@ -361,6 +363,22 @@ final class SharedPeopleWorld {
             if zone.owner == Self.me, let photo, row.type != .mediaItem || row.string("ownerAccountID") ?? Self.alias == Self.alias,
                let here = device.library.record(for: SyncRecordKey(.mediaItem, photo)), here.string("ownerAccountID") ?? Self.alias == Self.alias,
                !(scope[person] ?? []).contains(here.string("tripID") ?? "") { leak("my copy is in \(here.string("tripID") ?? "no chapter")") }
+        }
+        // A place is sent only while a photo there is at it. (One may stay
+        // for a while after another device took the photo out, as it always did.)
+        guard !placesAreSecret, device.account == Self.me, zone.owner == Self.me else { return }
+        var used = Set(zone.server.records(of: .mediaItem).compactMap { $0.string("placeID") })
+        // Or while one of the two people's photos in a chapter this person
+        // has is at it on the device, which the zone may get later.
+        let given = scope[person] ?? [], inZone = Set(zone.server.records(of: .mediaItem).map { $0.string(SyncSchema.idField) ?? $0.id })
+        for photo in device.rows where photo.type == .mediaItem {
+            let owner = photo.string("ownerAccountID").map { $0 == Self.alias ? Self.me : $0 } ?? Self.me
+            guard allowed.contains(owner), given.contains(photo.string("tripID") ?? "") || inZone.contains(photo.id) else { continue }
+            if let place = photo.string("placeID") { used.insert(place) }
+        }
+        for place in zone.server.records(of: .place) { if let parent = place.string("parentID") { used.insert(parent) } }
+        for place in zone.server.records(of: .place) where newPlaces.contains(place.string(SyncSchema.idField) ?? place.id) && !used.contains(place.id) {
+            if !people(place.key).isSubset(of: allowed) { leaks.append("\(person) has \(place.key), where no photo of theirs is") }
         }
     }
 

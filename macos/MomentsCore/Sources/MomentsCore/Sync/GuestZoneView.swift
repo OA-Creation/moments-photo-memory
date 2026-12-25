@@ -34,18 +34,23 @@ public final class GuestZoneView: SharedZoneView {
     /// of the zone, so words written before that could still follow it.
     public func visible(_ look: LibraryLook, sharedTrips: Set<String>? = nil) -> [SyncRecord] {
         self.sharedTrips = sharedTrips
-        return show(look) { mayBeNamed($0.key) == false }
+        return show(look)
     }
 
     /// What the coordinator may compare with the zone and send. Each side
-    /// sends only what its person made. For everything else, and where the
+    /// sends only what its person made, and the places their photos are at,
+    /// whoever named them. For everything else, and where the
     /// zone holds the other's record under the same ID (the same file in two
     /// libraries, a place both named), it shows what the zone holds, so there
     /// is no difference to send and the two sides never overwrite each other
     /// in turns.
     override func shownHere(_ record: SyncRecord) -> SyncRecord? {
         let zone = zone(record.key)
-        if maker(of: record) != .me || zone.map({ maker(of: $0) != .me }) == true { return zone }
+        if maker(of: record) != .me || zone.map({ maker(of: $0) != .me }) == true {
+            // A place goes with a photo whoever named it, but only once: else
+            // two apps that each took over the other's name would swap forever.
+            guard record.type == .place, zone == nil else { return zone }
+        }
         if !mayLieHere(record) || isOnPrivateCopy(record) { return nil }
         guard isOnlyOurs(record) else { return zone }
         if guests.holdsBack(from: otherAccountID) {
@@ -54,10 +59,8 @@ public final class GuestZoneView: SharedZoneView {
             held.fields["tripID"] = record.fields["tripID"]
             return held
         }
-        // An answer to words nobody knows any more goes nowhere new, nor does
-        // a note about a place somebody else named.
-        if zone == nil, Self.restsOn(record).contains(where: { $0.type == record.type && here($0) == nil })
-            || record.type == .placeNote && Self.namesHiddenPlace(record, placeNames, { brought.has(placeNamed: $0) { !belongs($0) } }) { return nil }
+        // An answer to words nobody knows any more goes nowhere new.
+        if zone == nil, Self.restsOn(record).contains(where: { $0.type == record.type && here($0) == nil }) { return nil }
         return cleaned(record)
     }
 
@@ -93,30 +96,20 @@ public final class GuestZoneView: SharedZoneView {
         }
     }
 
-    /// Whether what this zone gets may point at a photo or a place. Nil when
-    /// it is not here.
-    private func mayBeNamed(_ key: SyncRecordKey) -> Bool? {
-        if key.type == .mediaItem, zone(key) != nil { return true }
-        return here(key).map { $0.type == .place && $0.maker == nil ? false : isOnlyOurs($0) }
-    }
-
     private func cleaned(_ record: SyncRecord) -> SyncRecord {
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
-        // A place somebody else named stays out; the photo keeps its position.
-        if record.type == .mediaItem || record.type == .place {
-            for field in ["placeID", "parentID"] {
-                if let id = record.string(field), mayBeNamed(SyncRecordKey(.place, id)) == false { copy.fields[field] = nil }
-            }
-        }
         // A choice the zone has already stays. This person's devices may not
         // agree whose copy of a file it names, and would take turns.
         if record.type == .trip, zone(record.key)?.fields["splitOverrideDayKeys"] != record.fields["splitOverrideDayKeys"] {
-            copy.set("splitOverrideDayKeys", Self.cover(record.string("splitOverrideDayKeys")) { mayBeNamed(SyncRecordKey(.mediaItem, $0)) ?? false })
+            copy.set("splitOverrideDayKeys", Self.cover(record.string("splitOverrideDayKeys")) { photo in
+                let key = SyncRecordKey(.mediaItem, photo)
+                return zone(key) != nil || here(key).map(isOnlyOurs) == true
+            })
         }
-        // The owner's own chapter or photo that somebody else edited
-        // goes out as the owner's.
+        // The owner's own chapter or photo that somebody else edited, and a
+        // place somebody else named, go out as the owner's.
         for field in record.type.spec.accountFields {
             if let account = copy.string(field.name), !belongs(account) {
                 copy.fields[field.name] = .string(SyncAccountMap.localAlias)
@@ -154,26 +147,6 @@ public final class GuestZoneView: SharedZoneView {
         }
         if record.type == .collectionMemory { rests += record.tripIDs.map { SyncRecordKey(.trip, $0) } }
         return rests
-    }
-
-    /// The names of places in a snapshot, by whether the zone may know them.
-    struct PlaceNames { var open = Set<String>(), hidden = Set<String>() }
-
-    static func placeNames(in records: [SyncRecord], isHidden: (SyncRecord) -> Bool) -> PlaceNames {
-        var names = PlaceNames()
-        for place in records where place.type == .place {
-            guard let name = place.string("name").map(SharingScopeResolver.placeNoteKey) else { continue }
-            if isHidden(place) { names.hidden.insert(name) } else { names.open.insert(name) }
-        }
-        return names
-    }
-
-    /// Whether a place note names a place that stays out, or that did, or
-    /// may do so because no snapshot was seen yet.
-    static func namesHiddenPlace(_ note: SyncRecord, _ names: PlaceNames?, _ wasHidden: (String) -> Bool) -> Bool {
-        guard let names else { return true }
-        return ["placeKey", "placeName"].compactMap { note.string($0).map(SharingScopeResolver.placeNoteKey) }
-            .contains { !names.open.contains($0) && (names.hidden.contains($0) || wasHidden($0)) }
     }
 
     /// A chapter's cover choice names photos (`CrossDeviceCoverSync` in the

@@ -146,7 +146,9 @@ final class PartnerZoneModelTests: XCTestCase {
             token = new.token
             outcome.sent += new.changes
             for case .saved(let record, _, _) in new.changes {
-                let text = record.id + record.fields.values.map(\.canonicalText).joined(separator: " ")
+                // What a place is called is no secret, who named it is.
+                let isName: (String) -> Bool = { record.type == .place && $0 == "name" || record.type == .placeNote && ["placeKey", "placeName"].contains($0) }
+                let text = record.id + record.fields.filter { !isName($0.key) }.values.map(\.canonicalText).joined(separator: " ")
                 if byPhone, record.string("text")?.hasPrefix("the owner") == true, !phoneKnew(record) { continue }
                 if text.contains("acct-") { outcome.leaks.append("seed \(seed), step \(step): \(record.key): \(text)") }
             }

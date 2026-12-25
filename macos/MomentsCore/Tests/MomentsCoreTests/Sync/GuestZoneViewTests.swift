@@ -254,15 +254,22 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(library.record(for: answer.key), answer)
     }
 
-    func testAPlaceSomebodyElseNamedStaysOut() throws {
-        var place = SyncFixtures.place("cafe", name: "Y's place")
+    /// Whoever named the place a photo of mine is at, it is no secret among
+    /// the people I share with; who named it is.
+    func testAPlaceSomebodyElseNamedGoesWithMyPhotoAsMine() throws {
+        library.write(SyncFixtures.trip("t"))
+        var place = SyncFixtures.place("cafe", name: "Y's place"), theirs = SyncFixtures.media("y", trip: "t", place: "secret"), secret = SyncFixtures.place("secret", name: "Only Y's")
         place["updatedBy"] = .string("y")
-        library.write(place)
-        library.write(SyncFixtures.place("unnamed", name: "Whose?"))
-        library.write(SyncFixtures.media("p", trip: "t", place: "cafe"))
-        library.write(SyncFixtures.media("q", trip: "t", place: "unnamed"))
-        XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "q"])
-        XCTAssertNil(view().record(for: SyncRecordKey(.mediaItem, "p"))?.string("placeID"))
+        secret["updatedBy"] = .string("y")
+        theirs["ownerAccountID"] = .string("y")
+        for row in [place, secret, theirs, SyncFixtures.place("unnamed", name: "Whose?"), SyncFixtures.media("p", trip: "t", place: "cafe"), SyncFixtures.media("q", trip: "t", place: "unnamed")] {
+            library.write(row)
+        }
+        let seen = view().visible(Array(library.records.values)), keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: seen)
+        XCTAssertEqual(Set(keys.map(\.id)), ["t", "p", "q", "cafe", "unnamed"])
+        XCTAssertEqual(seen.first { $0.id == "p" }?.string("placeID"), "cafe")
+        XCTAssertEqual(seen.first { $0.id == "cafe" }?.string("name"), "Y's place")
+        XCTAssertFalse(seen.contains { $0.fields.values.contains { $0.canonicalText.contains("s:y") } && keys.contains($0.key) })
     }
 
     func testRitualsDailyAndOthersChaptersStayOut() {
@@ -273,29 +280,6 @@ final class GuestZoneViewTests: XCTestCase {
         library.write(SyncRecord(type: .person, id: "person"))
         XCTAssertEqual(view().visible(Array(library.records.values)).map(\.id), ["t"])
         XCTAssertEqual(view(foreign: ["t"]).visible(Array(library.records.values)), [])
-    }
-
-    /// The owner's note about a place carries the name another guest gave it.
-    func testAPlaceNoteDoesNotCarryAnothersNameForThePlace() {
-        var pin = SyncFixtures.place("pin", name: "Cafe of Y")
-        pin["updatedBy"] = .string("y")
-        library.write(pin)
-        library.write(SyncFixtures.trip("t"))
-        library.write(SyncFixtures.media("p", trip: "t", place: "pin"))
-        library.write(SyncRecord(type: .photoNote, id: "source", fields: ["mediaID": .reference("p"), "text": .string("mine"), "authorAccountID": .string(SyncAccountMap.localAlias)]))
-        let note = SyncRecord(type: .placeNote, id: "n", fields: [
-            "placeKey": .string("cafe of y"), "placeName": .string("Cafe of Y"), "text": .string("mine"),
-            "sourceNoteID": .reference("source"), "authorAccountID": .string(SyncAccountMap.localAlias)
-        ])
-        library.write(note)
-        let zone = view()
-        XCTAssertNil(zone.record(for: note.key), "before any snapshot it waits")
-        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["t", "p", "source"])
-        // The owner's own place of that name: the name is theirs too.
-        var own = SyncFixtures.place("own", name: "cafe of Y")
-        own["updatedBy"] = .string(SyncAccountMap.localAlias)
-        library.write(own)
-        XCTAssertTrue(zone.visible(Array(library.records.values)).contains { $0.key == note.key })
     }
 
     /// While the zone's version changes, the view goes by the one before.

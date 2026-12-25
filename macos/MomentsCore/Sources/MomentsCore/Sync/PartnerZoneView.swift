@@ -92,12 +92,26 @@ public final class PartnerZoneView: SharedZoneView {
     /// (``SyncCoordinator/hasDropped(_:)``). It then goes from their photo in
     /// another's chapter too.
     public var ownZoneDropped: (SyncRecordKey) -> Bool = { _ in false }
+    private var othersPlaces = Set<String>()
     private var hidesNothing: Bool { guests.accountIDs.isEmpty }
 
     // MARK: Reading
 
     /// A whole snapshot as this zone sees it, for the scope and reconcile.
-    public func visible(_ look: LibraryLook) -> [SyncRecord] { hidesNothing ? look.records : show(look, isHidden: isHidden) }
+    public func visible(_ look: LibraryLook) -> [SyncRecord] {
+        if hidesNothing { return look.records }
+        // Places, with those they lie in, where only guests' photos are.
+        let photos = Dictionary(grouping: look.records.filter { $0.type == .mediaItem }) { look.people[$0.key]?.contains(where: isGuest) == true }
+        func places(_ photos: [SyncRecord]?) -> Set<String> {
+            var found = Set<String>(), next = photos?.compactMap { $0.string("placeID") } ?? []
+            while let id = next.popLast() {
+                if found.insert(id).inserted, let parent = look.byKey[SyncRecordKey(.place, id)]?.string("parentID") { next.append(parent) }
+            }
+            return found
+        }
+        othersPlaces = places(photos[true]).subtracting(places(photos[false]))
+        return show(look)
+    }
 
     override func shownHere(_ record: SyncRecord) -> SyncRecord? {
         if hidesNothing { return record }
@@ -120,10 +134,10 @@ public final class PartnerZoneView: SharedZoneView {
 
     /// Whether a guest is behind the record. An account that is no guest's (a
     /// former partner, a friend from a small group) goes on as before, and so
-    /// does a tag or place nobody knows the maker of.
+    /// does a tag nobody knows the maker of.
     private func isHidden(_ record: SyncRecord) -> Bool {
         if people(behind: record).contains(where: isGuest) { return true }
-        return zone(record.key) == nil && record.type == .placeNote && GuestZoneView.namesHiddenPlace(record, placeNames) { brought.has(placeNamed: $0, by: isGuest) }
+        return record.type == .place && othersPlaces.contains(record.id)
     }
 
     /// The record without what points at a guest. A pointer the zone has
@@ -149,11 +163,6 @@ public final class PartnerZoneView: SharedZoneView {
         /// One that is gone may have been anybody's, unless it is noted as the partner's.
         func mayBeNamed(_ photo: SyncRecordKey) -> Bool {
             zone(photo) != nil || here(photo).map { !isHidden($0) } ?? brought.wasOnly(photo, of: otherAccountID)
-        }
-        if record.type == .mediaItem || record.type == .place {
-            for field in ["placeID", "parentID"] {
-                if let id = record.string(field), isHiddenHere(SyncRecordKey(.place, id)) { left.updateValue(nil, forKey: field) }
-            }
         }
         // A date, a wish or a letter goes without the other person's chapter it names.
         if [.milestoneDate, .wishlistPlace, .timeCapsule].contains(record.type) {
@@ -230,12 +239,6 @@ public final class PartnerZoneView: SharedZoneView {
     private func restored(_ incoming: SyncRecord) -> SyncRecord {
         guard !hidesNothing, let raw = library.record(for: incoming.key) else { return incoming }
         var copy = incoming
-        // A place the zone never had was held back, also when the library now
-        // has another one (after a restore). It was not taken off the photo.
-        // Not on the partner's photo: they may have done that since the backup.
-        if incoming.type == .mediaItem, isMe(raw.maker), incoming.string("placeID") == nil, let zone = zone(incoming.key), zone.string("placeID") == nil {
-            copy.fields["placeID"] = raw.fields["placeID"]
-        }
         let left = pointers(in: raw)
         guard !left.isEmpty else { return copy }
         let shown = cleaned(raw)
