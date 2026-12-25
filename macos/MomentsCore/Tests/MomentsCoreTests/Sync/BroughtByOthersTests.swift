@@ -66,7 +66,7 @@ final class BroughtByOthersTests: XCTestCase {
         let list = BroughtByOthers(file: file)
         XCTAssertTrue(list.isReadable)
         note(list, "two")
-        for id in ["one"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
+        for id in ["one", "two"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
         let whole = try Data(contentsOf: file)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
