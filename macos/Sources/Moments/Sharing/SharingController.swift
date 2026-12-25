@@ -3518,7 +3518,7 @@ final class SharingController {
 
     private func registerHostZone(_ id: String) async {
         // Engines being built anew find the zone in the index.
-        guard let engine = sharedEngine, let folder = settingsStore?.folder else { return }
+        guard ownZoneKey != nil, let engine = sharedEngine, let folder = settingsStore?.folder else { return }
         for registration in hostRegistrations(folder: folder) where GuestZone.id(fromZoneName: registration.zoneID.zoneName) == id {
             do { try await engine.registerGuestSlot(registration) } catch {
                 MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
@@ -3530,23 +3530,27 @@ final class SharingController {
     // MARK: Leaving, with or without sending first
 
     /// The iPhone has no writer for these zones yet: what is written there
-    /// goes to the own zone, and a Mac passes it on.
-    func unsentChanges(toHost id: String) async -> Int {
-        guard !phonePushOnly, let zoneID = hostZoneID(of: id) else { return 0 }
+    /// goes to the own zone, and whether a Mac passed it on is not known.
+    func unsentChanges(toHost id: String) async -> Int? {
+        guard !phonePushOnly, let zoneID = hostZoneID(of: id) else { return nil }
+        // Sends held during the comparison are due again.
+        defer { scheduleSync(after: 2) }
+        return await countedUnsent(in: zoneID)
+    }
+
+    private func countedUnsent(in zoneID: CKRecordZone.ID) async -> Int? {
         if let count = await unsentCount(in: zoneID) { return count }
         // Not read since the start, or in the middle of a read.
         await syncAndWait(readZone: true)
-        if let count = await unsentCount(in: zoneID) { return count }
-        return await sharedEngine?.queuedCount(zoneID: zoneID) ?? 0
+        return await unsentCount(in: zoneID)
     }
 
     /// Sends what waits for this zone; as ``leave(sendingFirst:)`` does for
     /// today's. Returns what is left, nil when that can't be told.
     func sendToHost(_ id: String) async -> Int? {
-        guard !phonePushOnly else { return 0 }
-        guard let zoneID = hostZoneID(of: id) else { return nil }
+        guard !phonePushOnly, let zoneID = hostZoneID(of: id) else { return nil }
         // Queues the edits of the last moments: only what is queued is let go.
-        if await unsentCount(in: zoneID) == nil { await syncAndWait(readZone: true) }
+        guard await countedUnsent(in: zoneID) != nil else { return nil }
         await sharedEngine?.tryNow()
         await sharedEngine?.finishWords(zoneID: zoneID)
         await syncAndWait()
@@ -3564,6 +3568,7 @@ final class SharingController {
     private func unsentCount(in zoneID: CKRecordZone.ID) async -> Int? {
         guard let engine = sharedEngine else { return nil }
         reconcilesInFlight += 1
+        await engine.owesComparison(zoneID: zoneID)
         await engine.reconcile(sharingScope: nil, localChanges: unsyncedChanges)
         reconcilesInFlight -= 1
         await reconcilesFinished()

@@ -642,7 +642,15 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertEqual(Set(zones), [zone(id), zone(other)])
         XCTAssertEqual(rebuilt, 0)
 
+        // Their zone was never read here, so what waits is not known, and
+        // sending first can't be promised.
         cloud.problem = nil
+        let unsent = await people.unsentChanges(for: .host(id))
+        XCTAssertNil(unsent)
+        await expect(.notReady) { try await people.leave(.host(id), sendingFirst: true) }
+        XCTAssertNotNil(cloud.joined[id])
+        XCTAssertEqual(rebuilt, 0)
+
         try await people.leave(.host(id), sendingFirst: false)
         zones = await shared.registeredZoneIDs
         XCTAssertEqual(Set(zones), [zone(other)])

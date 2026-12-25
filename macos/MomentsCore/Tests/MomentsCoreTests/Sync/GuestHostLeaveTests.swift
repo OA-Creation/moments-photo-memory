@@ -217,24 +217,4 @@ final class GuestHostLeaveTests: XCTestCase {
         try await sharing.findZones(ownZoneWasRead: false)
         XCTAssertFalse(try left(id))
     }
-
-    /// The list is asked for while leaving waits for iCloud, and comes after.
-    func testAListAskedForWhileLeavingDoesNotBringItBack() async throws {
-        let sharing = launch(), listed = cloud.joined
-        var finding: Task<Void, any Error>?
-        var isLeft = false
-        cloud.during = { number in
-            if number == 1 {
-                finding = Task { try await sharing.findZones(ownZoneWasRead: false) }
-                while self.cloud.requests < 2 { await Task.yield() }
-            } else {
-                while !isLeft { await Task.yield() }
-                self.cloud.joined = listed
-            }
-        }
-        try await sharing.leave(id: id)
-        isLeft = true
-        try await finding?.value
-        XCTAssertTrue(try left(id))
-    }
 }

@@ -154,8 +154,9 @@ public protocol PeopleSharing: AnyObject {
     /// Ends sharing with one person. Nobody else notices.
     func stop(with person: SharedPerson.ID) async throws
     /// How many of this person's changes iCloud has not taken: ask before
-    /// leaving. May take a sync. While their zone can't be read, only those known of.
-    func unsentChanges(for person: SharedPerson.ID) async -> Int
+    /// leaving. May take a sync. Nil when it can't be told, so say so instead
+    /// of "nothing": their zone was not read, or needs a newer version of the app.
+    func unsentChanges(for person: SharedPerson.ID) async -> Int?
     /// `sendingFirst`: what waits goes out before; when some of it cannot,
     /// the person stays and this throws ``PeopleSharingProblem/unsent(_:)``.
     func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws
@@ -263,7 +264,7 @@ public final class FakePeopleSharing: PeopleSharing {
         guard people[index].isMine else { throw PeopleSharingProblem.changed }
         people.remove(at: index)
     }
-    public func unsentChanges(for person: SharedPerson.ID) async -> Int { unsent }
+    public func unsentChanges(for person: SharedPerson.ID) async -> Int? { unsent }
     public func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws {
         let index = try index(of: person, in: .joined)
         guard !people[index].isMine else { throw PeopleSharingProblem.changed }

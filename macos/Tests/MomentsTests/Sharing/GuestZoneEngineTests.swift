@@ -902,6 +902,15 @@ final class GuestZoneEngineTests: XCTestCase {
         count = await engine.unsentCount(zoneID: zone)
         XCTAssertEqual(count, 0)
 
+        // A comparison that gives up leaves no older count standing.
+        await engine.owesComparison(zoneID: zone)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), ownerScopeIsCurrent: { false })
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count)
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+
         defer { UnfinishedWords.shared.left(box) }
         UnfinishedWords.shared.willSave([key], in: box)
         let context = ModelContext(container)

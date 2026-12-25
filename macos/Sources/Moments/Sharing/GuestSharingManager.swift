@@ -519,8 +519,8 @@ final class GuestSharingManager: PeopleSharing {
         }
     }
 
-    func unsentChanges(for person: SharedPerson.ID) async -> Int {
-        guard let controller else { return 0 }
+    func unsentChanges(for person: SharedPerson.ID) async -> Int? {
+        guard let controller else { return nil }
         switch person {
         case .first: return controller.firstPerson?.isMine == false ? await controller.unsentChanges() : 0
         case .guest: return 0
@@ -537,7 +537,13 @@ final class GuestSharingManager: PeopleSharing {
             throw PeopleSharingProblem.changed
         case .host(let id):
             defer { reload() }
-            try await invitations.leave(id: id, sendFirst: sendingFirst ? { await controller.sendToHost(id) } : nil)
+            do {
+                try await invitations.leave(id: id, sendFirst: sendingFirst ? { await controller.sendToHost(id) } : nil)
+            } catch PeopleSharingProblem.changed {
+                // Its owner may have ended it meanwhile: the list says so at once.
+                await settle()
+                throw PeopleSharingProblem.changed
+            }
             reload()
             // The engines are made anew, and what the zone brought goes.
             await controller.matchGuestZones()

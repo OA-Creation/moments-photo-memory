@@ -184,14 +184,16 @@ extension CloudSyncEngine {
     }
 
     /// How many changes a guest zone still lacks, words being written too, as
-    /// of the last time the library was compared with it. Nil when it could not be.
+    /// of the last time the library was compared with it. Nil when it could not
+    /// be, also since ``owesComparison(zoneID:)``.
     func unsentCount(zoneID: CKRecordZone.ID) -> Int? {
         guard let slot = slotsByZoneID[zoneID], let guest = slot.guest, !slot.isShut, !slot.owesRead, !guest.owesScope else { return nil }
         return slot.coordinator.pending.count
     }
 
-    /// What is known to wait for it, also while it is not read.
-    func queuedCount(zoneID: CKRecordZone.ID) -> Int { slotsByZoneID[zoneID]?.coordinator.pending.count ?? 0 }
+    /// What was found before does not count any more: a comparison that fails
+    /// must not leave an older count standing. Nothing is sent there until then.
+    func owesComparison(zoneID: CKRecordZone.ID) { slotsByZoneID[zoneID]?.guest?.owesScope = true }
 
     /// The words this zone waits for count as finished, whatever box is open.
     func finishWords(zoneID: CKRecordZone.ID) {
