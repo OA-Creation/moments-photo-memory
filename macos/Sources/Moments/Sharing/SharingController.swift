@@ -148,6 +148,8 @@ final class SharingController {
     private(set) var lastErrorCode: String?
     /// Why the last invitation could not be made, told beside its field.
     private(set) var invitationProblem: InvitationProblem?
+    /// An invitation is being made; sharing must not be ended meanwhile.
+    private(set) var isInviting = false
     /// The partner opened an invitation link: joining, or why it failed.
     /// Shown on the first screen, where a new library has nothing else.
     private(set) var joining: Joining? {
@@ -1513,6 +1515,9 @@ final class SharingController {
     /// `address`, the email address or phone number typed beside the Invite
     /// button, can join with it. Sending again may leave the address empty.
     func invitationLink(tripIDs: Set<String>, address typed: String) async -> URL? {
+        guard !isInviting, !isExiting, joining != .inProgress else { return nil }
+        isInviting = true
+        defer { isInviting = false }
         lastError = nil
         lastErrorCode = nil
         invitationProblem = nil
@@ -1522,11 +1527,22 @@ final class SharingController {
             let isEmpty = typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             guard address != nil || (isEmpty && settings.role == .owner) else { throw InvitationProblem.needsAddress }
             var invitee: CKShare.Participant?
-            if let address { invitee = try await self.invitee(at: address, in: cloud) }
+            if let address {
+                invitee = try await whileSharingStaysAsItIs { try await self.invitee(at: address, in: cloud) }
+            } else {
+                // "Again" is for a share that is still there, not for one
+                // that was ended on another device.
+                let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+                let isThere = try await whileSharingStaysAsItIs { try await self.existingShare(in: cloud.privateCloudDatabase, zoneID: zoneID) != nil }
+                guard isThere else { throw InvitationProblem.needsAddress }
+            }
             let share = try await makeShare(tripIDs: tripIDs)
             return try await link(for: share, naming: invitee, at: address, in: cloud)
         } catch let problem as InvitationProblem {
             invitationProblem = problem
+            return nil
+        } catch is CancellationError {
+            // The page shows what changed meanwhile.
             return nil
         } catch {
             if SyncTrouble.of(error) == .offline {
@@ -1542,34 +1558,27 @@ final class SharingController {
         invitationProblem = nil
     }
 
+    /// Waits for iCloud, then stops if this device meanwhile left or ended the
+    /// share, began to join another or changed its account: going on would
+    /// start sharing again behind the person's back.
+    func whileSharingStaysAsItIs<Answer>(_ work: @MainActor () async throws -> Answer) async throws -> Answer {
+        let role = settings.role
+        let account = accounts?.currentAccountID
+        let folder = settingsStore?.folder
+        let answer = try await work()
+        guard settings.role == role, accounts?.currentAccountID == account, settingsStore?.folder == folder,
+              !isExiting, joining != .inProgress
+        else { throw CancellationError() }
+        return answer
+    }
+
     /// Creates the shared zone and the share. The first time, `tripIDs`
     /// becomes the shared set; sending the invitation again reuses the share
     /// and leaves the shared trips as they are.
     func makeShare(tripIDs: Set<String>) async throws -> CKShare {
         guard settings.role != .participant else { throw SharingError.notReady }
         guard let cloud, let accounts, let store = settingsStore else { throw SharingError.notReady }
-        let database = cloud.privateCloudDatabase
-        let zone = CKRecordZone(zoneName: Self.zoneName)
-        let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
-        if case .failure(let error)? = zones.saveResults[zone.zoneID] { throw error }
-        let share: CKShare
-        if let existing = try await existingShare(in: database, zoneID: zone.zoneID) {
-            share = existing
-        } else {
-            let created = CKShare(recordZoneID: zone.zoneID)
-            created[CKShare.SystemFieldKey.title] = String(localized: "Our memories") as NSString
-            created.publicPermission = .none
-            let saved = try await database.modifyRecords(saving: [created], deleting: [])
-            switch saved.saveResults[created.recordID] {
-            case .success(let record)?:
-                guard let savedShare = record as? CKShare else { throw SharingError.notReady }
-                share = savedShare
-            case .failure(let error)?:
-                throw error
-            case nil:
-                throw SharingError.notReady
-            }
-        }
+        let share = try await whileSharingStaysAsItIs { try await self.savedShare(in: cloud.privateCloudDatabase) }
         if settings.role != .owner {
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
@@ -1589,6 +1598,18 @@ final class SharingController {
         try await rebuildEngines(folder: store.folder)
         scheduleSync(after: 0)
         return share
+    }
+
+    /// The zone-wide share in iCloud, made if there is none yet.
+    private func savedShare(in database: CKDatabase) async throws -> CKShare {
+        let zone = CKRecordZone(zoneName: Self.zoneName)
+        let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
+        if case .failure(let error)? = zones.saveResults[zone.zoneID] { throw error }
+        if let existing = try await existingShare(in: database, zoneID: zone.zoneID) { return existing }
+        let created = CKShare(recordZoneID: zone.zoneID)
+        created[CKShare.SystemFieldKey.title] = String(localized: "Our memories") as NSString
+        created.publicPermission = .none
+        return try await saveShare(created, in: database)
     }
 
     /// The zone-wide share, or nil when there is none yet. Other errors
@@ -1648,7 +1669,7 @@ final class SharingController {
             for participant in share.participants where plan.ended.contains(participant.participantID) {
                 share.removeParticipant(participant)
             }
-            current = try await saveShare(share, in: cloud)
+            current = try await saveShare(share, in: cloud.privateCloudDatabase)
         }
         switch plan.step {
         case .alreadyJoined: throw InvitationProblem.alreadyJoined
@@ -1658,14 +1679,14 @@ final class SharingController {
             guard let invitee else { throw InvitationProblem.needsAddress }
             invitee.permission = .readWrite
             current.addParticipant(invitee)
-            current = try await saveShare(current, in: cloud)
+            current = try await saveShare(current, in: cloud.privateCloudDatabase)
         }
         guard let url = current.url else { throw SharingError.notReady }
         return url
     }
 
-    private func saveShare(_ share: CKShare, in cloud: CKContainer) async throws -> CKShare {
-        let saved = try await cloud.privateCloudDatabase.modifyRecords(saving: [share], deleting: [])
+    private func saveShare(_ share: CKShare, in database: CKDatabase) async throws -> CKShare {
+        let saved = try await database.modifyRecords(saving: [share], deleting: [])
         switch saved.saveResults[share.recordID] {
         case .success(let record)?:
             return record as? CKShare ?? share
@@ -4482,7 +4503,7 @@ extension SharingController {
             }
             participant.permission = .readWrite
             share.addParticipant(participant)
-            share = try await saveShare(share, in: cloud)
+            share = try await saveShare(share, in: cloud.privateCloudDatabase)
         }
         guard let url = share.url else { throw SharingError.notReady }
         return url
