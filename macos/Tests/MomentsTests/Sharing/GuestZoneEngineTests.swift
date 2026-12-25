@@ -123,10 +123,9 @@ final class GuestZoneEngineTests: XCTestCase {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
         let engine = try await start(fake)
         let theirs = CKRecordZone.ID(zoneName: guestZone.zoneName, ownerName: "_synthetic-host")
-        for refused: CloudSyncEngine.ZoneRegistration in [
-            .init(space: .shared, zoneID: theirs, stateFolder: folder.appending(path: "x")),
-            .init(space: .shared, zoneID: guestZone, stateFolder: folder.appending(path: "x"), phonePushOnly: true)
-        ] {
+        for onPhone in [false, true] {
+            let refused = CloudSyncEngine.ZoneRegistration(
+                space: .shared, zoneID: theirs, stateFolder: folder.appending(path: "x"), phonePushOnly: onPhone)
             do {
                 _ = try await engine.registerGuestSlot(refused)
                 XCTFail("Must be refused")

@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import MomentsCore
+import os
 import SwiftData
 import XCTest
 @testable import Moments
@@ -60,6 +61,10 @@ final class GuestSharingControllerTests: XCTestCase {
             try ask()
             return joined[id] == nil
         }
+    }
+
+    private final class VoiceSource: VoiceAudioCloudBackend {
+        func fetchVoiceAudioRecord(with id: CKRecord.ID, desiredKeys: [CKRecord.FieldKey]) async throws -> CKRecord? { nil }
     }
 
     private let t0 = Date(timeIntervalSince1970: 1_770_000_000)
@@ -213,17 +218,158 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertEqual(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.sharedTripIDs, [])
     }
 
-    /// It has no writer for these zones yet: the ledger goes to the own zone,
-    /// and a Mac does the rest.
-    func testTheIPhoneSendsOnlyTheLedger() async throws {
+    // MARK: The iPhone
+
+    /// Previews in iCloud: how often each was asked for.
+    private final class Previews: OwnPreviewCloudBackend, @unchecked Sendable {
+        private let asked = OSAllocatedUnfairLock(initialState: [String: Int]())
+        var counts: [String: Int] { asked.withLock { $0 } }
+        func ensureZone(_ zoneID: CKRecordZone.ID) async throws {}
+        func listPresentRecordNames(in zoneID: CKRecordZone.ID) async throws -> Set<String> { [] }
+        func modifyRecords(
+            saving: [CKRecord], deleting: [CKRecord.ID]
+        ) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>) { ([], []) }
+        func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
+            asked.withLock { $0[id.recordName, default: 0] += 1 }
+            throw CKError(.networkFailure)
+        }
+    }
+
+    private func startAnew() throws {
+        try? FileManager.default.removeItem(at: folder)
+        container = try MomentsPersistence.makeContainer(inMemory: true)
+        cloud.zones = [:]
+        cloud.requests = 0
+    }
+
+    private func eventually(_ what: String, line: UInt = #line, _ isTrue: () async -> Bool) async throws {
+        for _ in 0..<100 {
+            if await isTrue() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail(what, line: line)
+    }
+
+    /// The iPhone syncs the zone itself, never as a Mac, which would take what
+    /// is missing on it for deleted. The ledger still goes to the own zone.
+    func testTheIPhoneSyncsTheZoneOfOneMorePerson() async throws {
         let (controller, engine) = try makeController(ownerSettings, isPhone: true)
         let link = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
         guard case .guest(let id) = link.person else { return XCTFail("A zone of their own") }
         let zones = await engine.registeredZoneIDs
-        XCTAssertFalse(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(controller.testGuestRegistrations(folder: account).own, [LiveGuestZoneCloud.zoneID(id)])
+        XCTAssertEqual(controller.testGuestRegistrationsForThePhone(folder: account), [true])
+
         let record: String = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: id))
-        XCTAssertTrue(controller.testPendingPhoneSavedKeys.contains(SyncRecordKey(.peopleGroup, record)))
+        let own = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        try await eventually("The other devices learn of it") {
+            await engine.testPendingKeys(for: own).saves.contains(SyncRecordKey(.peopleGroup, record))
+        }
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        await controller.testWaitForPendingSync()
         await engine.stop()
+    }
+
+    /// The voice store hears of a zone that running engines take up, made here
+    /// or, when its ledger arrives, on another device.
+    func testAZoneTakenUpWhileRunningIsNoted() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        _ = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
+        XCTAssertEqual(controller.testNewGuestZonesNoted, 1)
+
+        _ = controller.testPrepareGuestBoard(folder: account)
+        controller.testOnRebuildEngines = { _ in XCTFail("The engines stay") }
+        let id = GuestZone.newID()
+        cloud.zones[id] = GuestShare(participants: [])
+        try StoredGuestLedgers(container: container).save(GuestLedger(ownerAccountID: "_synthetic-owner"), id: id)
+        await controller.testSettleGuests()
+        let zones = await engine.registeredZoneIDs
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(controller.testNewGuestZonesNoted, 2)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// With the flag off and nobody else there, both apps run as before.
+    func testWithNobodyElseNothingIsRegistered() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            controller.testGuestSharingEnabled = false
+            controller.testOnRebuildEngines = { _ in XCTFail("The engines stay") }
+            let before = await engine.registeredZoneIDs
+            await controller.testSettleGuests()
+            XCTAssertNil(controller.testPrepareGuestBoard(folder: account))
+            XCTAssertEqual(controller.testGuestRegistrationsForThePhone(folder: account), [])
+            XCTAssertFalse(controller.ownZoneWasRead)
+            let after = await engine.registeredZoneIDs
+            XCTAssertEqual(after, before)
+            XCTAssertEqual(cloud.requests, 0)
+            XCTAssertTrue(controller.testPendingPhoneSavedKeys.isEmpty)
+            await engine.stop()
+        }
+    }
+
+    /// Both kinds come back after a restart, also with the flag off.
+    func testARestartFindsBothKindsOfZones() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let hostID = GuestZone.newID(), guestID = GuestZone.newID()
+            try saveHost(hostID)
+            var ledger = GuestLedger(ownerAccountID: "_synthetic-owner")
+            ledger.join(accountID: "_synthetic-guest", at: t0)
+            try StoredGuestLedgers(container: container).save(ledger, id: guestID)
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            controller.testGuestSharingEnabled = false
+            let found = controller.testGuestRegistrations(folder: account)
+            XCTAssertEqual(found.own, [LiveGuestZoneCloud.zoneID(guestID)])
+            XCTAssertEqual(found.hosts, [CKRecordZone.ID(zoneName: GuestZone.zoneName(for: hostID), ownerName: "_synthetic-host")])
+            XCTAssertEqual(controller.testGuestRegistrationsForThePhone(folder: account), [isPhone, isPhone])
+            // A voice is asked for again where each zone lies.
+            let own = VoiceSource(), shared = VoiceSource()
+            let voices = controller.testGuestVoiceZones(own: own, shared: shared)
+            XCTAssertEqual(voices.map(\.zoneID), found.own + found.hosts)
+            XCTAssertEqual(voices.map { (zone: VoiceAudioStore.GuestVoiceZone) -> Bool in (zone.backend as? VoiceSource) === own }, [true, false])
+            XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.hosts, ["_synthetic-host"])
+            await controller.testSettleGuests()
+            XCTAssertEqual(Set(controller.peopleSharing.people.map(\.id)), [.first, .guest(guestID), .host(hostID)])
+            await engine.stop()
+        }
+    }
+
+    /// The own zone's answer: read, none there, or not known. Only a read one
+    /// says that a chapter missing here was deleted.
+    func testWhatIsKnownOfTheOwnZoneOnTheIPhone() async throws {
+        let (controller, engine) = try makeController(ownerSettings, isPhone: true)
+        let board = try XCTUnwrap(controller.testPrepareGuestBoard(folder: account))
+        XCTAssertFalse(controller.knowsOwnZone)
+        board.noteOwnZone(.doesNotExist)
+        XCTAssertTrue(controller.knowsOwnZone)
+        XCTAssertFalse(controller.ownZoneWasRead)
+        board.noteOwnZone(.readToItsEnd)
+        XCTAssertTrue(controller.knowsOwnZone)
+        XCTAssertTrue(controller.ownZoneWasRead)
+        await engine.stop()
+    }
+
+    /// Each engine asks the own zone for a picture whose original is not here.
+    func testTheEnginesFetchPicturesFromTheOwnZone() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
+            let previews = Previews()
+            controller.testSetOwnPreviewTransport(OwnPreviewTransport(
+                backend: previews, zoneID: CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName),
+                nameKey: ownKey, previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))))
+            await controller.registerZones(of: [engine], on: nil)
+            let work = await engine.guestPictures
+            let fetch = try XCTUnwrap(work.fetchFromOwnZone)
+            let picture = await fetch("photo-oslo")
+            XCTAssertNil(picture, "iCloud does not answer")
+            XCTAssertEqual(previews.counts, [OwnPreviewTransport.recordName(mediaID: "photo-oslo", key: ownKey): 1])
+            await engine.stop()
+        }
     }
 
     // MARK: Joining
@@ -251,7 +397,14 @@ final class GuestSharingControllerTests: XCTestCase {
 
     /// Someone who shares their own chapters may join somebody else.
     func testAnOpenedLinkJoinsOnlyWhenThePersonSaysSo() async throws {
-        let (controller, engine) = try makeController(ownerSettings)
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            try await joinWhenThePersonSaysSo(isPhone: isPhone)
+        }
+    }
+
+    private func joinWhenThePersonSaysSo(isPhone: Bool) async throws {
+        let (controller, engine) = try makeController(ownerSettings, isPhone: isPhone)
         let id = GuestZone.newID()
         var accepted = 0
         var rebuilt = 0
@@ -284,6 +437,7 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertEqual(people.people.last?.isMine, false)
         XCTAssertEqual(controller.testGuestRegistrations(folder: account).hosts,
                        [CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: "_synthetic-host")])
+        XCTAssertEqual(controller.testGuestRegistrationsForThePhone(folder: account), [isPhone])
         XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings, "Today's share never notices")
         XCTAssertEqual(controller.phase, .shared(isOwner: true))
         await engine.stop()
@@ -427,9 +581,16 @@ final class GuestSharingControllerTests: XCTestCase {
     /// Leaving `moments-shared` takes everything received out of the library.
     /// A guest zone that still knew it would delete it for the others.
     func testLeavingTodaysShareNeverDeletesInOtherZones() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            try await leaveTodaysShare(isPhone: isPhone)
+        }
+    }
+
+    private func leaveTodaysShare(isPhone: Bool) async throws {
         var settings = ownerSettings
         settings.role = .participant
-        let (controller, engine) = try makeController(settings)
+        let (controller, engine) = try makeController(settings, isPhone: isPhone)
         controller.testOnRebuildEngines = { _ in }
         var folders: [URL] = []
         for owned in [true, false] {
@@ -445,14 +606,22 @@ final class GuestSharingControllerTests: XCTestCase {
         }
         await controller.testForgetSyncing(removingReceived: true)
         XCTAssertEqual(knownWhenRemoved, [0, 0])
+        XCTAssertTrue(controller.testPendingPhoneDeletedKeys.isEmpty)
         await engine.stop()
     }
 
     /// One that can't be cleared would still take it for deletions.
     func testNothingIsRemovedWhileAZoneStillKnowsIt() async throws {
+        for isPhone: Bool in [false, true] {
+            try startAnew()
+            try await leaveWithAZoneThatStaysKnown(isPhone: isPhone)
+        }
+    }
+
+    private func leaveWithAZoneThatStaysKnown(isPhone: Bool) async throws {
         var settings = ownerSettings
         settings.role = .participant
-        let (controller, engine) = try makeController(settings)
+        let (controller, engine) = try makeController(settings, isPhone: isPhone)
         controller.testOnRebuildEngines = { _ in }
         // A file where the zone's folder should be.
         let state = GuestZone.engineFolder(accountFolder: account, id: GuestZone.newID(), owned: true)

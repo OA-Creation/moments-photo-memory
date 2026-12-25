@@ -282,6 +282,12 @@ struct SharedPreviewFiles {
         folder.appending(path: SyncDigest.hex(mediaID) + "-" + SyncDigest.hex(String(mediaID.reversed())) + ".jpg")
     }
 
+    /// Where each further person's zone has its own folder (``ZonePictures``).
+    var zonesFolder: URL { folder.appending(path: "from", directoryHint: .isDirectory) }
+
+    /// Where the pictures made for further people's zones wait to be sent (``MadePictures``).
+    var madeFolder: URL { folder.appending(path: "made", directoryHint: .isDirectory) }
+
     var isStandardFolder: Bool {
         guard let standardFolder = Self.defaultFolder else { return false }
         return folder.standardizedFileURL == standardFolder.standardizedFileURL

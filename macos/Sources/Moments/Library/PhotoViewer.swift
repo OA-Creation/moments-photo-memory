@@ -1784,7 +1784,7 @@ struct PhotoViewer: View {
                 PageProbe.thumbnailReady(token: probeToken)
                 #endif
             } else {
-                let thumbnail = await ThumbnailCache.shared.image(for: found, width: 560, height: 420)
+                let thumbnail = await ThumbnailCache.shared.image(for: .forScreensOnly(ThumbnailSource(item: found)), width: 560, height: 420)
                 guard !Task.isCancelled else { return }
                 if image == nil { image = thumbnail }
                 #if DEBUG
@@ -1889,7 +1889,7 @@ struct PhotoViewer: View {
         }
         guard let neighbour = model(id) else { return set(nil) }
         if (isNext ? nextImage : previousImage) == nil,
-           let thumbnail = await ThumbnailCache.shared.image(for: neighbour, width: 560, height: 420) {
+           let thumbnail = await ThumbnailCache.shared.image(for: .forScreensOnly(ThumbnailSource(item: neighbour)), width: 560, height: 420) {
             set(thumbnail)
         }
         // Neighbours are not downloaded: only a photo someone opens is.
@@ -2398,7 +2398,7 @@ final class PhotoViewerImageCache {
     private static func defaultDecode(_ item: MediaItem, allowDownload: Bool) async -> DecodedImage? {
         if Task.isCancelled { return nil }
         let mediaID = item.id
-        if let preview = SharedPreviewFiles.previewURL(for: item) {
+        if let preview = SharedPreviewFiles.previewURL(for: item) ?? ZonePictures.urlForScreensOnly(item) {
             // A photo from the other person's Mac: its preview is all there
             // is. Read and decoded off the main thread, so drawing it later
             // has nothing left to decode.

@@ -29,6 +29,14 @@ final class GuestSlot {
     /// What the zone may hold has to be worked out before anything is sent:
     /// from launch, and again when the ledger changed.
     var owesScope = true
+    /// The pictures the zone brought; nil where the app keeps no previews.
+    let pictures: ZonePictures?
+    /// The pictures made here for this zone, until it has them.
+    let made: MadePictures?
+    /// Photos whose picture from this zone changed: the screens look again.
+    var changedPictures: Set<String> { get { changes.photos } set { changes.photos = newValue } }
+    private let changes: Changes
+    private final class Changes { var photos = Set<String>() }
 
     /// Nil for any other kind of zone.
     init?(
@@ -48,6 +56,17 @@ final class GuestSlot {
         view.zoneVersion = { [state] key in state.base(for: key) }
         self.id = id
         self.registration = registration
+        let pictures = store.previews.map { ZonePictures(zoneID: id, in: $0) }
+        let changes = Changes()
+        self.changes = changes
+        let made = store.previews.map { MadePictures(zoneID: id, in: $0) }
+        view.removePicture = { [changes] photo in
+            pictures?.remove(mediaID: photo)
+            changes.photos.insert(photo)
+        }
+        view.madePicture = { made?.record(of: $0) }
+        self.pictures = pictures
+        self.made = made
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
         self.link = link
@@ -133,8 +152,7 @@ extension CloudSyncEngine {
         guard !forgotten else { return false }
         let kind = try registration.resolveKind()
         let isOwned: Bool = registration.zoneID.ownerName == CKCurrentUserDefaultName
-        // The iPhone has no writer for these zones yet.
-        guard case .guest = kind, !registration.phonePushOnly, isOwned == (scope == .privateDatabase) else {
+        guard case .guest = kind, isOwned == (scope == .privateDatabase) else {
             throw CloudSyncEngineError.notAGuestZone
         }
         if slotsByZoneID[registration.zoneID] != nil { return false }
@@ -168,6 +186,7 @@ extension CloudSyncEngine {
     func refreshGuestSlots() {
         refreshKnownGuests()
         guard scope == .privateDatabase else { return }
+        sendGuestLedgersFromPhone()
         for slot in slots {
             guard let guest = slot.guest,
                   let ledger = CrossDeviceSyncKeys.loadGuestLedger(id: guest.id, from: store.context.container),
@@ -208,13 +227,17 @@ extension CloudSyncEngine {
         let own = slots.first { $0.kind == .own }
         for slot in slots {
             guard let guest = slot.guest, !guest.isOpen, let other = guest.otherAccountID,
-                  let reads = slot.coordinator.ownZone?.completedReads(), reads > 0 else { continue }
+                  let ownZone = slot.coordinator.ownZone, ownZone.completedReads() > 0 || ownZone.isMissing() else { continue }
             if scope == .privateDatabase {
                 let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: guest.id)))
                 let sent = SyncMerger.decodeGuestLedger(own?.state.base(for: key)?.string("memberPersonIDs"))
                 guard sent?.guestAccountID == other else { continue }
             }
             guest.isOpen = true
+            // Words written before the app was closed, on a photo that is on
+            // its way out: the first fetch may bring a move of it.
+            if let writer = slot.phoneWriter, !slot.coordinator.authorizedZoneRemovals.isEmpty,
+               let records = try? store.allRecordsWithoutPreviews() { writer.noteWordsWrittenBefore(localRecords: records) }
         }
     }
 
@@ -245,7 +268,9 @@ extension CloudSyncEngine {
             all = false
             return false
         }
-        let kept = modifications.filter { (record: CKRecord) -> Bool in passes(record.recordID.zoneID, record.recordType) }
+        let kept = modifications.filter { (record: CKRecord) -> Bool in
+            passes(record.recordID.zoneID, record.recordType) && !isFilmOrMotion(record)
+        }
         let gone = deletions.filter { (deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool in
             passes(deletion.id.zoneID, deletion.type)
         }
@@ -267,9 +292,9 @@ extension CloudSyncEngine {
     }
 
     #if DEBUG
-    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?, needsDeviceList: Bool)? {
+    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, owesScope: Bool, guest: String?, needsDeviceList: Bool)? {
         guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return nil }
-        return (slot.isShut, slot.owesRead, guest.otherAccountID, slot.formats?.needsDeviceList == true)
+        return (slot.isShut, slot.owesRead, guest.owesScope, guest.otherAccountID, slot.formats?.needsDeviceList == true)
     }
     #endif
 }

@@ -88,6 +88,17 @@ enum SharedPreviewProducer {
         return made
     }
 
+    /// The preview of one photo from its original on this device, not written
+    /// anywhere; nil when the original cannot be read here.
+    static func render(_ source: Source) async -> Data? {
+        guard await sharedStreamingGate.acquire() else { return nil }
+        defer { sharedStreamingGate.release() }
+        guard !Task.isCancelled, let image = await loadImage(source),
+              isUsablePreview(pixelWidth: image.width, pixelHeight: image.height,
+                              originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) else { return nil }
+        return SharedPreview.render(image)?.data
+    }
+
     /// Process-wide concurrency gate shared across `CloudSyncEngine` and
     /// `OwnPreviewTransport` so overlapping preview streams never exceed 4
     /// concurrent decode/render workers machine-wide.

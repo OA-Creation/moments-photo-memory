@@ -115,13 +115,63 @@ final class GuestZoneViewTests: XCTestCase {
         view().apply(words)
         XCTAssertEqual(library.record(for: words.key)?.string("text"), "from my phone")
         XCTAssertEqual(view().applyDeletion(words.key), [words.key])
-        // The picture goes with the photo, whichever deletion comes first.
-        var preview = SyncRecord(type: .previewAsset, id: "p")
+    }
+
+    /// The pictures of this zone lie apart: it neither writes nor removes one
+    /// of the library's, whoever has a photo of the same file.
+    func testTheZonesPicturesAreNotTheLibrarys() {
+        var preview = SyncRecord(type: .previewAsset, id: "preview:p")
         preview.setReference("mediaID", "p")
-        view().apply(preview)
+        let zone = view()
+        var removed: [String] = []
+        zone.removePicture = { removed.append($0) }
+        XCTAssertTrue(zone.applyCheckingPresence(preview), "What the zone holds is known")
+        zone.apply(preview)
+        XCTAssertNil(library.record(for: preview.key))
+        library.write(preview)
+        XCTAssertEqual(zone.applyDeletion(preview.key), [])
         XCTAssertNotNil(library.record(for: preview.key))
-        view().applyDeletion(photo.key)
-        XCTAssertEqual(view().applyDeletion(preview.key), [preview.key])
+        XCTAssertEqual(removed, ["p"])
+
+        var photo = SyncFixtures.media("p", trip: "t")
+        XCTAssertFalse(zone.isOthersPhotoHere("p"))
+        library.write(photo)
+        XCTAssertFalse(zone.isOthersPhotoHere("p"))
+        photo["ownerAccountID"] = .string("x")
+        library.write(photo)
+        XCTAssertTrue(zone.isOthersPhotoHere("p"))
+    }
+
+    /// Only a picture made for this zone goes there, only for one's own photo,
+    /// and only while the zone has none.
+    func testThePictureInTheZoneIsTheOneMadeForIt() {
+        func preview(_ photo: String, _ hash: String) -> SyncRecord {
+            var record = SyncRecord(type: .previewAsset, id: "preview:" + photo)
+            record.setReference("mediaID", photo)
+            record["preview"] = .asset(SyncAssetRef(sha256: hash, byteCount: 1, pixelWidth: 0, pixelHeight: 0))
+            return record
+        }
+        for (id, owner) in [("mine", "me"), ("without", "me"), ("theirs", "x"), ("strangers", "y")] {
+            var photo = SyncFixtures.media(id, trip: "t")
+            photo["ownerAccountID"] = .string(owner)
+            library.write(photo)
+            library.write(preview(id, "library"))
+        }
+        let zone = view()
+        func seen(_ id: String) -> SyncRecord? { zone.record(for: SyncRecordKey(.previewAsset, "preview:" + id)) }
+        func pictures() -> Set<String> { Set(zone.visible(Array(library.records.values)).filter { $0.type == .previewAsset }.map(\.id)) }
+        XCTAssertEqual(pictures(), [], "The library's own previews stay here")
+        XCTAssertNil(seen("mine"))
+
+        zone.madePicture = { $0 == "without" ? nil : preview($0, "made") }
+        XCTAssertEqual(pictures(), ["preview:mine"])
+        XCTAssertEqual(seen("mine")?["preview"], preview("mine", "made")["preview"])
+        for id in ["without", "theirs", "strangers", "gone"] { XCTAssertNil(seen(id), id) }
+
+        zone.zoneVersion = { $0.type == .previewAsset ? preview(String($0.id.dropFirst(8)), "zone") : nil }
+        XCTAssertEqual(seen("mine")?["preview"], preview("mine", "zone")["preview"], "The first one there stays")
+        library.applyDeletion(SyncRecordKey(.mediaItem, "mine"))
+        XCTAssertNil(seen("mine"), "The picture goes with its photo")
     }
 
     func testThePreviewOfMyCopyOfTheSameFileIsMine() {
@@ -180,13 +230,94 @@ final class GuestZoneViewTests: XCTestCase {
         var place = SyncFixtures.place("cafe", name: "Y's place")
         place["updatedBy"] = .string("y")
         library.write(place)
-        library.write(SyncFixtures.place("unnamed", name: "Whose?"))
+        library.write(SyncFixtures.place("manual-unnamed", name: "Whose?"))
         library.write(SyncFixtures.media("p", trip: "t", place: "cafe"))
-        library.write(SyncFixtures.media("q", trip: "t", place: "unnamed"))
+        library.write(SyncFixtures.media("q", trip: "t", place: "manual-unnamed"))
         XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "q"])
         XCTAssertNil(view().record(for: SyncRecordKey(.mediaItem, "p"))?.string("placeID"))
-        let own = GuestZoneView(library: library, side: .owner, currentAccountID: "me", otherAccountID: "x", isSurelyOwn: { $0.id == "unnamed" })
-        XCTAssertEqual(Set(own.visible(Array(library.records.values)).map(\.id)), ["p", "q", "unnamed"])
+    }
+
+    /// Old imports did not note who made a place. The app looked its name up,
+    /// so the name may go; where it was made for, which may be another
+    /// person's photos, may not. A tag is something somebody wrote.
+    func testAnOldImportsPlaceGoesWithItsNameOnly() throws {
+        var city = SyncFixtures.place("city", name: "Synthetic Town", parent: "manual-theirs")
+        city["mapLink"] = .string("https://example.invalid")
+        library.write(city)
+        library.write(SyncFixtures.place("spot", name: "Spot 1", parent: "city"))
+        var pin = SyncFixtures.place("manual-theirs", name: "Y's pin")
+        pin["updatedBy"] = .string("y")
+        library.write(pin)
+        library.write(SyncFixtures.media("p", trip: "t", place: "spot"))
+        library.write(SyncRecord(type: .tag, id: "tag", fields: ["displayName": .string("Whose?")]))
+        XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "spot", "city"])
+        XCTAssertEqual(view().record(for: SyncRecordKey(.mediaItem, "p"))?.string("placeID"), "spot")
+        XCTAssertEqual(view().record(for: SyncRecordKey(.place, "spot"))?.string("parentID"), "city")
+        let sent = try XCTUnwrap(view().record(for: city.key))
+        XCTAssertEqual(sent.string("name"), "Synthetic Town")
+        XCTAssertEqual(sent.editor, SyncAccountMap.localAlias)
+        for field in ["latitude", "longitude", "mapLink", "parentID"] { XCTAssertNil(sent.fields[field], field) }
+
+        // The owner named a pin somebody else dropped: the name goes, not where it is.
+        var named = SyncFixtures.place("manual-mine", name: "Our bench")
+        named["updatedBy"] = .string(SyncAccountMap.localAlias)
+        library.write(named)
+        XCTAssertEqual(view().record(for: named.key)?.string("name"), "Our bench")
+        XCTAssertNil(view().record(for: named.key)?.fields["latitude"])
+
+        // The other person's record under the same ID changes nothing here.
+        var other = SyncFixtures.place("city", name: "Changed")
+        other["updatedBy"] = .string("x")
+        view().apply(other)
+        view().applyDeletion(city.key)
+        XCTAssertEqual(library.record(for: city.key), city)
+    }
+
+    /// Such a place goes for a photo of the owner's, not for one of the guest's
+    /// that was put there on this device.
+    func testAnOldPlaceGoesOnlyWithAPhotoOfOnesOwn() {
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncFixtures.place("for-mine", name: "Synthetic Town"))
+        library.write(SyncFixtures.place("for-theirs", name: "Synthetic Bay"))
+        library.write(SyncFixtures.media("mine", trip: "t", place: "for-mine"))
+        var theirs = SyncFixtures.media("theirs", trip: "t")
+        theirs["ownerAccountID"] = .string("x")
+        let guests = view()
+        guests.zoneVersion = { [theirs] in $0 == theirs.key ? theirs : nil }
+        theirs["placeID"] = .reference("for-theirs")
+        library.write(theirs)
+        let seen = guests.visible(Array(library.records.values))
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: seen)
+        XCTAssertTrue(keys.isSuperset(of: [SyncRecordKey(.place, "for-mine"), theirs.key]))
+        XCTAssertFalse(keys.contains(SyncRecordKey(.place, "for-theirs")))
+    }
+
+    func testAVoiceIsTakenOnlyWhereItsRecordIs() throws {
+        let view = GuestZoneView(library: library, side: .owner, currentAccountID: "acct-me", otherAccountID: "acct-x")
+        func voice(_ id: String, of author: String?, on photo: String) -> SyncRecord {
+            var record = SyncRecord(type: .voiceMemory, id: id)
+            record.setReference("mediaID", photo)
+            record.set("authorAccountID", author)
+            return record
+        }
+        func photo(_ id: String, of owner: String?) -> SyncRecord {
+            var photo = SyncFixtures.media(id, trip: "t")
+            photo.set("ownerAccountID", owner)
+            return photo
+        }
+        library.write(photo("mine", of: nil))
+        library.write(photo("theirs", of: "acct-x"))
+        library.write(voice("known", of: SyncAccountMap.localAlias, on: "mine"))
+        library.write(voice("partners", of: "acct-partner", on: "mine"))
+        XCTAssertTrue(view.takes(voice("new", of: "acct-x", on: "mine")))
+        XCTAssertTrue(view.takes(voice("from-my-phone", of: SyncAccountMap.localAlias, on: "theirs")))
+        XCTAssertFalse(view.takes(voice("strangers", of: "acct-y", on: "mine")))
+        XCTAssertFalse(view.takes(voice("known", of: "acct-x", on: "mine")), "An ID of this person's")
+        XCTAssertFalse(view.takes(voice("partners", of: "acct-x", on: "mine")), "An ID of somebody else's")
+        XCTAssertFalse(view.takes(voice("mine-on-mine", of: SyncAccountMap.localAlias, on: "mine")), "The own zone brings it")
+        // The app trims an ID before it names the file, and before it finds the photo.
+        for id in [" known", "known\n"] { XCTAssertFalse(view.takes(voice(id, of: "acct-x", on: "theirs")), id) }
+        XCTAssertFalse(view.takes(voice("on-mine", of: SyncAccountMap.localAlias, on: " mine")))
     }
 
     func testRitualsDailyAndOthersChaptersStayOut() {

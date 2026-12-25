@@ -10,8 +10,10 @@ public enum GuestSharingFlag {
 
     /// Parts without which a guest's things could reach somebody else. Each
     /// PR takes its own out; while one is left, the flag cannot go on.
-    public enum Part: Sendable { case makersOfTagsAndPlaces, phoneWriter }
-    public static let unfinished: [Part] = [.makersOfTagsAndPlaces, .phoneWriter]
+    /// `aiAndExports`: books, films and requests to an AI read the library
+    /// itself, where a guest's voice memories and place names now are.
+    public enum Part: Sendable { case phoneWriter, aiAndExports }
+    public static let unfinished: [Part] = [.phoneWriter, .aiAndExports]
 
     /// A development build may turn it on early (`-MomentsGuestSharing YES`);
     /// a released app never can.

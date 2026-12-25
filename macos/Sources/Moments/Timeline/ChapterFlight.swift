@@ -1500,7 +1500,7 @@ struct ChapterCover<DateLine: View>: View {
             await TransitionFreezeGate.shared.waitUntilSettled()
             guard !Task.isCancelled else { return }
         }
-        let loaded = await ThumbnailCache.shared.image(for: item, width: width, height: height)
+        let loaded = await ThumbnailCache.shared.image(for: .forScreensOnly(ThumbnailSource(item: item)), width: width, height: height)
         guard !Task.isCancelled, let loaded else { return }
         if isInitialLoad {
             let wait = Self.sharpNotBefore - Date.now.timeIntervalSince(start)

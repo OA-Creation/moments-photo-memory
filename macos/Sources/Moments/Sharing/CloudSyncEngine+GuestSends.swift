@@ -65,7 +65,7 @@ extension CloudSyncEngine.ZoneSlot {
     var waitsForGuests: Bool { guest == nil && (closes || owesReconcile || owesRead || owesCompare) }
 
     /// The library as `moments-shared` may see it on a Mac; a guest zone has
-    /// its own, and the iPhone's writer does not know guests yet.
+    /// its own, and the iPhone's `moments-shared` does not know guests yet.
     static func partnerView(
         _ kind: ZoneSlotKind, _ accounts: SyncAccountMap, _ store: SwiftDataSyncStore, _ state: SyncStateStore,
         _ link: GuestBoardLink, isPhone: Bool
@@ -157,7 +157,7 @@ extension CloudSyncEngine {
         // next to it, so nothing of someone unknown can be in the library.
         var answer = guestBoard?.ownZoneAnswer ?? .readToItsEnd
         if let own {
-            answer = own.completedReads > 0 && !mayMissLedger ? .readToItsEnd : .notRead
+            answer = own.completedReads > 0 && !mayMissLedger ? .readToItsEnd : ownZoneRead.isMissing ? .doesNotExist : .notRead
             guestBoard?.noteOwnZone(answer)
         }
         let known = Self.knownGuests(ledgers, board: guestBoard, ownZone: answer)
@@ -185,9 +185,11 @@ extension CloudSyncEngine {
     /// Works out what each guest zone holds and queues the difference. One
     /// that may not send yet is left for the next pass.
     func reconcileGuestSlots(_ records: inout [SyncRecord]) throws {
+        defer { makeGuestPictures() }
         for slot in slots {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
+            settleGuestPictures(in: slot, records: records)
             guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
                 continue
@@ -213,6 +215,7 @@ extension CloudSyncEngine {
             // The zone was read by its ID since launch, so it is still there.
             if slot.state.isConfirmingShareAfterRestore { try slot.state.finishConfirmingShareAfterRestore() }
             let (seen, keys) = try guestScope(slot, seen: guest.local.visible(records))
+            chooseGuestPictures(for: slot, guest, photos: Set(keys.lazy.filter { $0.type == .mediaItem }.map(\.id)))
             sync.releaseHolds(outside: keys)
             // Always the whole library: what one record may show can change
             // with another one.
