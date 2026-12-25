@@ -296,6 +296,114 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertNil(controller.testSettingsSnapshot.role)
     }
 
+    /// Withdrawn on another device, "send again" here must not share anew.
+    func testSendingAgainDoesNotReviveAShareEndedElsewhere() async throws {
+        let (controller, store) = try inviting(role: .owner, name: "ended-elsewhere")
+        controller.testFetchOwnerShareOverride = { _ in nil }
+        controller.testSavedShareOverride = { XCTFail("made a new share"); throw CKError(.internalError) }
+        controller.testOnRebuildEngines = { _ in }
+
+        let link = await controller.invitationLink(tripIDs: ["trip-paris"])
+
+        XCTAssertNil(link)
+        XCTAssertNil(controller.testSettingsSnapshot.role)
+        XCTAssertNil(store.loadSettings().role)
+        XCTAssertFalse(controller.isInviting)
+    }
+
+    /// The same through the real call, first invitation and "again".
+    func testNoShareIsSetUpWhenSharingChangedWhileTheLinkWasMade() async throws {
+        for role in [SyncStateStore.Role.owner, nil] as [SyncStateStore.Role?] {
+            let (controller, store) = try inviting(role: role, name: "changed-\(role == nil ? "first" : "again")")
+            let container = try XCTUnwrap(containers.last)
+            let joined = SyncStateStore.Settings(role: .participant, zoneOwnerName: "acct-partner")
+            let change: @MainActor () -> CKShare = {
+                controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: joined)
+                return CKShare(recordZoneID: CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName))
+            }
+            controller.testFetchOwnerShareOverride = { _ in change() }
+            controller.testSavedShareOverride = { change() }
+            controller.testOnRebuildEngines = { _ in XCTFail("sharing started again") }
+
+            let link = await controller.invitationLink(tripIDs: ["trip-paris"])
+
+            XCTAssertNil(link)
+            XCTAssertEqual(controller.testSettingsSnapshot, joined)
+        }
+    }
+
+    /// The partner's link opened while the own one is made: the invitation
+    /// goes on, and the other share is not joined.
+    func testOpeningALinkWhileInvitingLeavesTheInvitationAlone() async throws {
+        let (controller, _) = try inviting(role: nil, name: "both-at-once")
+        var questions = 0
+        controller.testRoleDiscoverySnapshot = { accountID in
+            questions += 1
+            return ShareRoleDiscovery.Snapshot(currentAccountID: accountID)
+        }
+        controller.testOnRebuildEngines = { _ in }
+        controller.testSavedShareOverride = {
+            await self.assertRefusedWhileOwner(controller)
+            return CKShare(recordZoneID: CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName))
+        }
+
+        _ = await controller.invitationLink(tripIDs: ["trip-paris"])
+
+        XCTAssertEqual(questions, 0)
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+    }
+
+    /// A refused link leaves nothing behind that blocks inviting or hides who
+    /// sees a photo.
+    func testARefusalEndsWithTheOwnShare() async throws {
+        let (controller, _) = try inviting(role: .owner, name: "refusal-ends")
+        await assertRefusedWhileOwner(controller)
+        XCTAssertFalse(controller.mayJoinAnotherShare)
+        await controller.shareEnded()
+        XCTAssertNil(controller.joining)
+        XCTAssertNil(controller.testSettingsSnapshot.role)
+    }
+
+    /// The own share ended on another device: this one may join at once.
+    func testAnOwnerWhoseShareEndedElsewhereJoins() async throws {
+        let (controller, _) = try inviting(role: .owner, name: "ended-then-join")
+        controller.testFetchOwnerShareOverride = { _ in nil }
+        controller.testOnRebuildEngines = { _ in }
+        let outcome = await controller.routeAndAccept(
+            partnerInvitation, acceptCloudShare: {}, refreshAccountAfterAccept: {}, rebuildAndSync: { _ in }
+        )
+        XCTAssertEqual(outcome, .acceptedPartnerShare)
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .participant)
+        XCTAssertNil(controller.joining)
+    }
+
+    /// Left and shared anew on another device, or both at once since an older
+    /// version: this one still says participant, but the account owns a share.
+    func testAParticipantWhoseAccountOwnsAShareDoesNotJoin() async throws {
+        let (controller, store) = try inviting(role: .participant, name: "participant-and-owner")
+        let settings = controller.testSettingsSnapshot
+        controller.testFetchOwnerShareOverride = { zoneID in CKShare(recordZoneID: zoneID) }
+
+        await assertRefusedWhileOwner(controller)
+
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+        XCTAssertEqual(store.loadSettings(), settings)
+        controller.dismissJoinFailure()
+        XCTAssertNil(controller.joining)
+    }
+
+    private func inviting(role: SyncStateStore.Role?, name: String) throws -> (SharingController, SyncStateStore) {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let store = try SyncStateStore(folder: folder.appending(path: name, directoryHint: .isDirectory))
+        let settings = role == nil ? SyncStateStore.Settings()
+            : SyncStateStore.Settings(scope: .selectedTrips(["trip-paris"]), role: role, zoneOwnerName: "acct-me", sharingSince: t0)
+        try store.saveSettings(settings)
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+        return (controller, store)
+    }
+
     private var partnerInvitation: SharingController.IncomingInvitation {
         SharingController.IncomingInvitation(
             zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: "zone-partner", ownerAccountID: "acct-partner", sharingSince: t0

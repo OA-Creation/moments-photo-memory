@@ -475,6 +475,7 @@ final class PhoneStatus {
         if case .failed = invitationState {
             invitationState = .idle
         }
+        sharing?.dismissJoinFailure()
         isJoinFailureDismissed = true
     }
 

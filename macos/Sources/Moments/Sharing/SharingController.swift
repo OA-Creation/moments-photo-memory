@@ -201,6 +201,8 @@ final class SharingController {
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
     /// Unit-test hook to drive `refreshOwnerShare()` headlessly without live CloudKit.
     @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
+    /// Unit-test hook to stand in for the share a first invitation makes in iCloud.
+    @ObservationIgnored var testSavedShareOverride: (@MainActor () async throws -> CKShare)?
     /// Thread-safe override for ``DailyCirclesFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugDailyCirclesOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testDailyCirclesEnabled: Bool? {
@@ -1518,7 +1520,11 @@ final class SharingController {
     func invitationLink(tripIDs: Set<String>) async -> URL? {
         guard !isInviting, !isExiting, joining != .inProgress else { return nil }
         isInviting = true
-        defer { isInviting = false }
+        defer {
+            isInviting = false
+            // A link refused meanwhile must not block the next try.
+            if settings.role == nil { dismissJoinFailure() }
+        }
         lastError = nil
         lastErrorCode = nil
         let account = accounts?.currentAccountID
@@ -1557,8 +1563,19 @@ final class SharingController {
     /// and leaves the shared trips as they are.
     func makeShare(tripIDs: Set<String>) async throws -> CKShare {
         guard settings.role != .participant else { throw SharingError.notReady }
-        guard let cloud, let accounts, let store = settingsStore else { throw SharingError.notReady }
-        let share = try await whileSharingStaysAsItIs { try await self.savedShare(in: cloud) }
+        guard let accounts, let store = settingsStore else { throw SharingError.notReady }
+        let share: CKShare
+        if settings.role == .owner {
+            // "Again" is for a share that is still there. One that was ended
+            // on another device ends here too and is not made anew.
+            guard let current = try await whileSharingStaysAsItIs({ try await self.ownerShare() }) else {
+                await shareEnded()
+                throw CancellationError()
+            }
+            share = current
+        } else {
+            share = try await whileSharingStaysAsItIs { try await self.savedShare() }
+        }
         if settings.role != .owner {
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
@@ -1580,8 +1597,24 @@ final class SharingController {
         return share
     }
 
+    /// The share this account owns, or nil when its zone or share is gone.
+    private func ownerShare() async throws -> CKShare? {
+        let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        #if DEBUG
+        if let testFetchOwnerShareOverride {
+            return try await resolveZoneWideShare(in: zoneID) { try await testFetchOwnerShareOverride(zoneID) }
+        }
+        #endif
+        guard let cloud else { throw SharingError.notReady }
+        return try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
+    }
+
     /// The zone-wide share in iCloud, made if there is none yet.
-    private func savedShare(in cloud: CKContainer) async throws -> CKShare {
+    private func savedShare() async throws -> CKShare {
+        #if DEBUG
+        if let testSavedShareOverride { return try await testSavedShareOverride() }
+        #endif
+        guard let cloud else { throw SharingError.notReady }
         let database = cloud.privateCloudDatabase
         let zone = CKRecordZone(zoneName: Self.zoneName)
         let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
@@ -2068,6 +2101,8 @@ final class SharingController {
         defer { resumeAccountChecks() }
         if exitProblem != nil { clearExitProblem() }
         let previousRole = settings.role
+        // The refusal of another share's link ends with the own share.
+        if previousRole == .owner { dismissJoinFailure() }
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
         let oldShared = sharedEngine
@@ -2550,6 +2585,8 @@ final class SharingController {
         refreshAccountAfterAccept: @MainActor () async -> Void,
         rebuildAndSync: @MainActor (URL) async throws -> Void
     ) async -> AcceptRouteOutcome {
+        // Ending the old share clears the sharing settings when it is done.
+        while isExiting, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
         await runningAccountCheck?.value
@@ -2563,27 +2600,30 @@ final class SharingController {
         if let metadata {
             lastInvitation = metadata
         }
+        // An invitation being made goes on; `joining` would stop it halfway.
+        guard !isInviting else { return refuseWhileOwner() }
         joining = .inProgress
         do {
-            // Another device of this account may have shared, so without a role
-            // here iCloud is asked first. As participant this account would
-            // lose hold of its own share while others still read it.
+            // As participant this account would lose hold of a share of its
+            // own while others still read it. Another device may have made or
+            // ended one, so iCloud is asked first.
             if settingsStore == nil { await refreshAccountAfterAccept() }
             guard let account = accounts?.currentAccountID, let store = settingsStore else {
-                joining = .failed(lastError)
-                return .failedPartnerShare
+                let why: any Error = phase == .signedOut ? CKError(.notAuthenticated) : SharingError.notReady
+                throw why
             }
-            if settings.role == nil {
+            switch settings.role {
+            case .owner?:
+                try await refreshOwnerShare()
+            case .participant?:
+                break
+            case nil:
                 try await discoverRole(accountID: account, store: store, allowWhilePaused: true, rebuildWhenNone: false)
             }
-            guard settings.role != .owner, !isInviting else {
-                refuseInvitation(
-                    message: String(localized: "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again.", table: "Settings"),
-                    logEvent: "accept-refused-while-owner",
-                    diagnosticCode: "Sharing/alreadyOwner"
-                )
-                return .refusedWhileOwner
-            }
+            guard settings.role != .owner else { return refuseWhileOwner() }
+            // This device may not have heard yet that the account left that
+            // share and made its own, or it has both since an older version.
+            if settings.role == .participant, try await ownerShare() != nil { return refuseWhileOwner() }
             try await acceptCloudShare()
             await refreshAccountAfterAccept()
             guard let store = settingsStore, let accounts else {
@@ -2612,6 +2652,21 @@ final class SharingController {
             joining = .failed(Self.joinFailureMessage(for: error))
             return .failedPartnerShare
         }
+    }
+
+    private func refuseWhileOwner() -> AcceptRouteOutcome {
+        refuseInvitation(
+            message: String(localized: "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again.", table: "Settings"),
+            logEvent: "accept-refused-while-owner",
+            diagnosticCode: "Sharing/alreadyOwner"
+        )
+        return .refusedWhileOwner
+    }
+
+    /// True while a link that was opened may still change who shares with
+    /// whom. An owner's own share is never changed by one.
+    var mayJoinAnotherShare: Bool {
+        joining == .inProgress || (joining != nil && settings.role != .owner)
     }
 
     /// Entry point for accepting a daily-circle invitation (`moments-circle-*`)
@@ -3011,6 +3066,11 @@ final class SharingController {
         }
         joining = .failed(message)
         MomentsLog.notice(.sharing, logEvent)
+    }
+
+    /// The person closed the notice that joining failed.
+    func dismissJoinFailure() {
+        if case .failed? = joining { joining = nil }
     }
 
     /// Opens the same invitation again after joining failed.
