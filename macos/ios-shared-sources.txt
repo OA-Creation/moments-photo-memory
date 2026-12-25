@@ -224,6 +224,7 @@ Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/SlideshowAudioPlayer.swift
 Timeline/SlideshowPileView.swift
+Timeline/SlideshowSongStore.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift
