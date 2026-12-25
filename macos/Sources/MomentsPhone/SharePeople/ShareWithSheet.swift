@@ -124,7 +124,7 @@ struct ShareWithSheet: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(person.state == .closing)
+        .disabled(person.state == .closing || steps.isBusy)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityIdentifier("sharePeople.person.\(person.id.key)")

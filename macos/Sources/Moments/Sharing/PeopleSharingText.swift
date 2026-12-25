@@ -165,6 +165,8 @@ final class LinksMade {
 
     static let shared = LinksMade()
     var made: [Key: SharedPerson.ID] = [:]
+    /// Links iCloud has not answered yet: a page closed and opened again waits for the same one.
+    var making: [Key: Task<SharingLink, any Error>] = [:]
 }
 
 /// The steps on these pages that wait for iCloud: one at a time, and what
@@ -209,6 +211,12 @@ final class PeopleSharingSteps {
     /// Whether it was done.
     @discardableResult
     func run(_ step: Step, with sharing: any PeopleSharing) async -> Bool {
+        // Needs no iCloud, so a link that is being made must not swallow it.
+        if case .chapters(let tripIDs, let shared, let ids) = step {
+            forgetProblem()
+            do { try setChapters(tripIDs, shared: shared, with: ids, sharing) } catch { return note(error, in: step) }
+            return true
+        }
         guard running == nil else { return false }
         running = step
         forgetProblem()
@@ -217,19 +225,21 @@ final class PeopleSharingSteps {
             switch step {
             case .link(let tripIDs, let localPersonID): link = try await makeLink(tripIDs, localPersonID, sharing)
             case .newLink(let id): link = try await sharing.newLink(for: id)
-            case .chapters(let tripIDs, let shared, let ids): try setChapters(tripIDs, shared: shared, with: ids, sharing)
+            case .chapters: break
             case .withdraw(let id): try await sharing.withdraw(id)
             case .stop(let id): try await sharing.stop(with: id)
             case .leave(let id, let sendingFirst): try await sharing.leave(id, sendingFirst: sendingFirst)
             case .join(let invitation): try await sharing.join(invitation)
             }
             return true
-        } catch {
-            let reason: PeopleSharingProblem = (error as? PeopleSharingProblem) ?? .refused
-            problem = PeopleSharingText.problem(reason, in: step)
-            failed = problem == nil ? nil : step
-            return false
-        }
+        } catch { return note(error, in: step) }
+    }
+
+    private func note(_ error: any Error, in step: Step) -> Bool {
+        let reason: PeopleSharingProblem = (error as? PeopleSharingProblem) ?? .refused
+        problem = PeopleSharingText.problem(reason, in: step)
+        failed = problem == nil ? nil : step
+        return false
     }
 
     /// Everybody is tried; what went wrong for one does not stop the others.
@@ -253,7 +263,11 @@ final class PeopleSharingSteps {
            sharing.people.contains(where: { (person: SharedPerson) -> Bool in person.id == earlier && person.state == .waiting }) {
             return try await sharing.linkAgain(for: earlier)
         }
-        let link: SharingLink = try await sharing.makeLink(tripIDs: tripIDs)
+        if let key, let making = links.making[key] { return try await making.value }
+        let making: Task<SharingLink, any Error> = Task { try await sharing.makeLink(tripIDs: tripIDs) }
+        if let key { links.making[key] = making }
+        defer { if let key { links.making[key] = nil } }
+        let link: SharingLink = try await making.value
         // `.first` is used again after a withdrawn link: it is for this face now.
         links.made = links.made.filter { (_: LinksMade.Key, person: SharedPerson.ID) -> Bool in person != link.person }
         if let key { links.made[key] = link.person }
