@@ -107,6 +107,47 @@ final class SharePeopleTests: XCTestCase {
             .environment(\.peopleSharing, people)
             .modelContainer(container)
             .preferredColorScheme(.light)
+        return try drawn(page)
+    }
+
+    /// Syncing goes on in the background: no chapter is drawn again for it.
+    func testSyncingChangesNothingForTheChapterPages() {
+        let sharing = FakePeopleSharing(people: [partner(), guest("j", .joined)])
+        func shown() -> SharedWithPeople {
+            SharedWithPeople(asks: SharePeople.asks(sharing, phase: .invited), tripIDs: SharePeople.sharedTripIDs(by: sharing))
+        }
+        let before: SharedWithPeople = shown()
+        sharing.people[0].sync = SharedPerson.Sync(isSyncing: true, pendingCount: 7)
+        XCTAssertEqual(shown(), before)
+        sharing.people[1].tripIDs.insert("b")
+        XCTAssertNotEqual(shown(), before)
+    }
+
+    /// Someone who left is still listed while no more people can be invited:
+    /// today's page to invite the partner has to stay.
+    func testThePartnerCanStillBeInvitedBesideSomeoneWhoLeft() throws {
+        let container = try ModelContainer(for: Schema(versionedSchema: SchemaV14.self), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SharePeopleTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sharing = SharingController()
+        let store: SyncStateStore = try SyncStateStore(folder: folder)
+        sharing.testConfigureAccountSwitchState(container: container, accountID: "_me", settingsStore: store, settings: SyncStateStore.Settings())
+        let off = FakePeopleSharing(people: [guest("l", .left)])
+        off.canInvite = false
+        func height(_ people: (any PeopleSharing)?) -> CGFloat {
+            let page = Form { SharingSettingsSections() }
+                .formStyle(.columns)
+                .environment(sharing)
+                .environment(\.peopleSharing, people)
+                .modelContainer(container)
+                .frame(width: 620)
+            return NSHostingView(rootView: page).fittingSize.height
+        }
+        let today: CGFloat = height(nil)
+        XCTAssertGreaterThan(height(off), today, "the person who left took the place of today's page")
+    }
+
+    private func drawn(_ page: some View) throws -> Data {
         let host = NSHostingView(rootView: page)
         host.appearance = NSAppearance(named: .aqua)
         host.frame = NSRect(x: 0, y: 0, width: 620, height: 1200)

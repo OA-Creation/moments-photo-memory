@@ -49,7 +49,7 @@ struct TripsScreen: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
-    @Environment(\.peopleSharing) private var peopleSharing
+    @Environment(\.sharedWithPeople) private var sharedWithPeople
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     /// The card to scroll back to when leaving a trip.
@@ -1047,7 +1047,7 @@ struct TripsScreen: View {
         hasher.combine(receivedTripIDs)
         hasher.combine(sharing?.canOfferSharing ?? false)
         hasher.combine(sharing?.effectiveSharedTripIDs ?? [])
-        hasher.combine(SharePeople.sharedTripIDs(by: peopleSharing))
+        hasher.combine(sharedWithPeople.tripIDs)
         return hasher.finalize()
     }
 
@@ -1056,7 +1056,7 @@ struct TripsScreen: View {
         let candidates = SmartShareSuggestionLoader.candidates(
             from: document.trips,
             knownTripIDs: Set(tripByID.keys),
-            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs).union(SharePeople.sharedTripIDs(by: peopleSharing)),
+            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs).union(sharedWithPeople.tripIDs),
             isShared: { sharing?.isShared(tripID: $0) == true }
         )
         let available = SmartShareSuggestionStore.isSharingAvailable(canOfferSharing: sharing?.canOfferSharing ?? false)
@@ -1069,7 +1069,7 @@ struct TripsScreen: View {
     }
 
     private func shareSuggestedTrip(_ chapterID: String) {
-        if SharePeople.asks(peopleSharing, phase: sharing?.phase) {
+        if sharedWithPeople.asks {
             // Nothing is shared before the person says with whom: the open
             // chapter's Share button asks.
             openChapter(chapterID)
@@ -3583,7 +3583,7 @@ private struct TripCoverCard: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
-    @Environment(\.peopleSharing) private var peopleSharing
+    @Environment(\.sharedWithPeople) private var sharedWithPeople
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isHovering = false
     @State private var isPickingCover = false
@@ -3629,7 +3629,7 @@ private struct TripCoverCard: View {
         .modifier(ChapterCardPlacementReport(tripID: trip.isUnsorted ? nil : trip.id))
         .overlay(alignment: .topTrailing) {
             if sharing?.isShared(tripID: trip.id) == true || sharing?.effectiveSharedTripIDs.contains(trip.id) == true
-                || SharePeople.isShared(trip.id, by: peopleSharing) {
+                || sharedWithPeople.tripIDs.contains(trip.id) {
                 SharedTripBadge().padding(8)
             }
         }
@@ -4069,6 +4069,7 @@ private struct TripDetailView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.peopleSharing) private var peopleSharing
+    @Environment(\.sharedWithPeople) private var sharedWithPeople
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     @Environment(\.modelContext) private var modelContext
@@ -4729,7 +4730,7 @@ private struct TripDetailView: View {
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
-            if let model, let peopleSharing, SharePeople.asks(peopleSharing, phase: sharing?.phase) {
+            if let model, let peopleSharing, sharedWithPeople.asks {
                 if !SharingChapterSelectionPresentation.shareableTrips([model]).isEmpty {
                     ToolbarItem {
                         SharePeopleButton(sharing: peopleSharing, tripID: model.id, tripName: realTitleForExternalSharing, photoIDs: trip.itemIDSet)

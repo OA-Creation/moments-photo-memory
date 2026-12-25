@@ -70,7 +70,38 @@ private struct PeopleSharingKey: EnvironmentKey {
     static let defaultValue: (any PeopleSharing)? = nil
 }
 
+/// What the chapter pages need of it: whether Share asks with whom, and which
+/// chapters somebody sees. A value of its own, so that a change in how syncing
+/// goes, which `PeopleSharing.people` holds too, draws no chapter again.
+struct SharedWithPeople: Equatable {
+    var asks = false
+    var tripIDs: Set<String> = []
+}
+
+private struct SharedWithPeopleKey: EnvironmentKey {
+    static let defaultValue = SharedWithPeople()
+}
+
+/// Hands a window the people shared with. Only this reads them for the
+/// chapter pages; `content` is drawn again only where a value changed.
+struct SharePeopleEnvironment: ViewModifier {
+    let sharing: SharingController
+
+    func body(content: Content) -> some View {
+        let people: any PeopleSharing = SharePeople.source(sharing)
+        let shown = SharedWithPeople(asks: SharePeople.asks(people, phase: sharing.phase), tripIDs: SharePeople.sharedTripIDs(by: people))
+        content
+            .environment(\.peopleSharing, people)
+            .environment(\.sharedWithPeople, shown)
+    }
+}
+
 extension EnvironmentValues {
+    var sharedWithPeople: SharedWithPeople {
+        get { self[SharedWithPeopleKey.self] }
+        set { self[SharedWithPeopleKey.self] = newValue }
+    }
+
     var peopleSharing: (any PeopleSharing)? {
         get { self[PeopleSharingKey.self] }
         set { self[PeopleSharingKey.self] = newValue }

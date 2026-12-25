@@ -191,7 +191,15 @@ private struct SharingLibrarySections: View {
 
     var body: some View {
         if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
-            peoplePage(peopleSharing)
+            if !peopleSharing.canInvite && sharing.phase == .notShared && !SharePeople.isExample {
+                // No links for more people: the partner is invited as today.
+                Section(String(localized: "Recording together with")) {
+                    SharePeopleRows(sharing: peopleSharing, ownTrips: ownTrips, trips: trips)
+                }
+                partnerOnlyPage
+            } else {
+                peoplePage(peopleSharing)
+            }
         } else {
             partnerOnlyPage
         }
