@@ -41,7 +41,7 @@ final class BroughtByOthersTests: XCTestCase {
         var arrived = 0
         let library = Watching { [self] key in
             arrived += 1
-            XCTAssertTrue(isListed(key), "\(key)")
+            if key.type != .place { XCTAssertTrue(isListed(key), "\(key)") }
         }
         let view = guestView(library, BroughtByOthers(file: file), side: .guest)
         let rows = [F.trip("t"), theirs(F.media("p", trip: "t")), theirs(F.place("pin", name: " Their Cafe")), theirs(F.tag("g", name: "g")),
@@ -49,7 +49,6 @@ final class BroughtByOthersTests: XCTestCase {
         for row in rows { XCTAssertTrue(view.applyCheckingPresence(row)) }
         view.apply(theirs(F.memory("m", media: "p", text: "theirs")))
         XCTAssertEqual(arrived, 6)
-        XCTAssertTrue(BroughtByOthers(file: file).has(placeNamed: "their cafe") { $0 == guest })
         // What this person made of their own, and the zone refused, is not listed.
         library.inner.write(F.media("own", trip: "t"))
         _ = view.applyCheckingPresence(theirs(F.media("own", trip: "t")))
@@ -120,7 +119,7 @@ final class BroughtByOthersTests: XCTestCase {
             F.trip("t"), theirs(F.media("p", trip: "t")), F.memory("mine", media: "p", text: "x"), F.comment("answer", memory: "mine", parent: nil, text: "about theirs")
         ])
         let fresh = BroughtByOthers(file: file)
-        fresh.note(Array(library.records.values), me: F.ownerAccount, lookup: library.record(for:))
+        _ = fresh.look(Array(library.records.values), me: F.ownerAccount)
         for key in [SyncRecordKey(.mediaItem, "p"), SyncRecordKey(.memory, "mine")] { library.remove(key) }
         let answer = SyncRecordKey(.comment, "answer")
         XCTAssertNil(partnerView(library, BroughtByOthers(file: file)).record(for: answer))
@@ -144,9 +143,7 @@ final class BroughtByOthersTests: XCTestCase {
             }
             var link = F.mediaTag(media: "p", tag: "g")
             link["updatedBy"] = .string(SyncAccountMap.localAlias)
-            let me = SyncValue.string(SyncAccountMap.localAlias)
-            let mine = [F.comment("c", memory: "w", text: "to them"), link,
-                        SyncRecord(type: .placeNote, id: "n", fields: ["placeKey": .string("their cafe"), "placeName": .string("Their Cafe"), "text": .string("x"), "authorAccountID": me])]
+            let mine = [F.comment("c", memory: "w", text: "to them"), link]
             for row in mine { library.write(row) }
             let zones: [(String, SyncLocalStore, ([SyncRecord]) -> [SyncRecord])] = [
                 { let view = partnerView(library, list); return ("partner", view, view.visible) }(),
@@ -174,9 +171,10 @@ final class BroughtByOthersTests: XCTestCase {
         XCTAssertEqual(Set(partnerView(library, list).visible(Array(library.records.values)).map(\.id)), ["p", "old"])
     }
 
-    /// Words that are in the partner's zone stay the person's to edit, and the
-    /// zone's to take out, also when what they were on is gone.
-    func testWhatIsInTheZoneAlreadyGoesOnWhenTheGuestsThingIsGone() {
+    /// Words about a guest's photo that lie in the partner's zone all the
+    /// same: that photo gone or not, nothing more about it goes there, and the
+    /// zone takes nothing from the library.
+    func testWhatIsInTheZoneAlreadyStaysAsItIsThere() {
         let words = F.memory("m", media: "p", text: "first"), list = BroughtByOthers()
         list.note([SyncRecordKey(.mediaItem, "p")], by: guest)
         var edited = words
@@ -184,8 +182,8 @@ final class BroughtByOthersTests: XCTestCase {
         let library = InMemorySyncLocalStore([edited]), view = partnerView(library, list)
         XCTAssertNil(view.record(for: words.key))
         view.zoneVersion = { $0 == words.key ? words : nil }
-        XCTAssertEqual(view.record(for: words.key), edited)
-        XCTAssertEqual(view.applyDeletion(words.key), [words.key])
+        XCTAssertEqual(view.record(for: words.key), words)
+        XCTAssertEqual(view.applyDeletion(words.key), [])
     }
 
     /// A host's chapter that is gone here, and that the app no longer names.

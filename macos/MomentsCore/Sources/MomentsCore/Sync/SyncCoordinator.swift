@@ -34,6 +34,14 @@ public protocol SyncLocalStore: AnyObject {
     /// Whether what the zone has of this person's own has to leave it, though
     /// it is on a photo of the other person's that stays there.
     func isWithdrawn(_ key: SyncRecordKey) -> Bool
+
+    /// Whether the library has it, also where a zone may not see it.
+    func isHere(_ key: SyncRecordKey) -> Bool
+
+    /// Whether this is another person's photo, of which several people may
+    /// have a copy. The library then settles itself what stays, whatever
+    /// other zones hold.
+    func settlesCopies(of key: SyncRecordKey) -> Bool
 }
 
 public extension SyncLocalStore {
@@ -42,6 +50,8 @@ public extension SyncLocalStore {
     func zoneDidChange() {}
     func shown(_ row: SyncRecord) -> SyncRecord? { row }
     func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
+    func settlesCopies(of key: SyncRecordKey) -> Bool { false }
 
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
@@ -2341,7 +2351,7 @@ public final class SyncCoordinator {
                 } else if accounts.canEdit(base) {
                     // On the other person's photo (or memory), which their
                     // Mac took out of the share: it stays with it there.
-                    if lostWhatItHangsOff(base, isHere: { local.record(for: $0) != nil }) {
+                    if lostWhatItHangsOff(base, isHere: { local.isHere($0) }) {
                         lettingGo.append(key)
                     } else {
                         deleting.append(key)
@@ -3557,7 +3567,7 @@ public final class SyncCoordinator {
         }
         discardPending(change.key)
         state.removeBase(change.key)
-        if space != .own, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
+        if space != .own, otherZonesHold?(change.key) == true, local.isHere(change.key), !local.settlesCopies(of: change.key) {
             // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
             // taken out of this zone, it is not deleted from the library.
             // Gone from the own zone, it was: that zone holds the library.
@@ -3935,7 +3945,7 @@ public final class SyncCoordinator {
         state.removeBase(key)
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
-        if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+        if let otherZonesHold, otherZonesHold(key), local.isHere(key), !local.settlesCopies(of: key) {
             droppedDuringFetch.insert(key)
             // A page is saved and never read again before the fetch ends:
             // closed in between, the app must still know that it was taken

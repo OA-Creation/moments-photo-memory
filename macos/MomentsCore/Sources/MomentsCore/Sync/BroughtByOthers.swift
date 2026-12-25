@@ -1,20 +1,29 @@
 // high-risk: sharing: remembers what other people's zones brought, so that it reaches nobody else
 import Foundation
 
-/// What other people made in this library, by ID, and the names they gave
-/// places. A note stays when the thing is deleted: what this person wrote
-/// about it must not go to somebody else then either.
+/// Which other people are behind each thing in this library: who made it, or
+/// what it is about, and for words on a photo whose copy of it they were
+/// written on. That is noted once and stays: when the thing is deleted, and
+/// when the photo here becomes another person's copy of the same file.
 ///
 /// One list per account, for both engines (``list(accountFolder:)``). It
 /// only grows, and a restore leaves it alone. A line is on disk before the
-/// library gets the thing; every look at the whole library
-/// (``note(_:me:lookup:)``) adds what a backup brought.
+/// library gets the thing; every look at the whole library (``look(_:me:isOthersTrip:)``)
+/// adds what a backup brought.
 public final class BroughtByOthers: @unchecked Sendable {
     static let fileName = "brought-by-others.jsonl"
-    private struct Line: Codable { var key: String, accounts: [String] }
+    private struct Line: Codable {
+        var key: String, accounts: [String]
+        /// Of a photo that is here as somebody else's: this account's copy.
+        /// A line without it takes an earlier one back.
+        var copy: SyncRecord?
+        var isCopy: Bool?
+    }
 
     private let lock = NSLock(), file: URL?
     private var makers: [String: Set<String>] = [:]
+    /// By photo and account.
+    private var copies: [String: [String: SyncRecord]] = [:]
     /// Lines not on disk yet, and where the last whole one there ends.
     private var unsaved = Data(), end: UInt64?
 
@@ -46,7 +55,7 @@ public final class BroughtByOthers: @unchecked Sendable {
             // The app ended while it wrote the last line: the library did not get that thing.
             let whole = data[..<(data.lastIndex(of: 10).map { $0 + 1 } ?? 0)]
             for line in try whole.split(separator: 10).map({ try JSONDecoder().decode(Line.self, from: $0) }) {
-                makers[line.key, default: []].formUnion(line.accounts)
+                if line.isCopy == true { copies[line.key, default: [:]][line.accounts[0]] = line.copy } else { makers[line.key, default: []].formUnion(line.accounts) }
             }
             end = UInt64(whole.count)
             return true
@@ -54,12 +63,19 @@ public final class BroughtByOthers: @unchecked Sendable {
     }
 
     /// Call it before the library is saved, and don't save that if it throws.
-    /// It has nothing to do unless an earlier write failed.
+    /// It has nothing to do unless an earlier write failed or the file is gone.
     public func save() throws { try lock.withLock(write) }
 
     private func write() throws {
-        guard let file, !unsaved.isEmpty else { return }
-        guard read(), let end else { throw CocoaError(.fileReadCorruptFile) }
+        guard let file else { return }
+        guard read(), var end else { throw CocoaError(.fileReadCorruptFile) }
+        // Somebody took the file away, or put an older one there.
+        if end > 0, ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0) < end {
+            unsaved = Data(makers.sorted { $0.key < $1.key }.flatMap { line(Line(key: $0.key, accounts: $0.value.sorted())) })
+            for (photo, copies) in copies { for (account, copy) in copies { unsaved += line(Line(key: photo, accounts: [account], copy: copy, isCopy: true)) } }
+            end = 0
+        }
+        guard !unsaved.isEmpty else { return }
         if !FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: file)
@@ -72,13 +88,17 @@ public final class BroughtByOthers: @unchecked Sendable {
         unsaved = Data()
     }
 
+    private func line(_ line: Line) -> Data {
+        guard file != nil, let data = try? JSONEncoder().encode(line) else { return Data() }
+        return data + [10]
+    }
+
     private func add(_ found: [(key: String, accounts: Set<String>)]) {
         lock.withLock {
             _ = read()
             for (key, accounts) in found where !accounts.isSubset(of: makers[key] ?? []) {
                 makers[key, default: []].formUnion(accounts)
-                guard file != nil, let line = try? JSONEncoder().encode(Line(key: key, accounts: accounts.sorted())) else { continue }
-                unsaved += line + [10]
+                unsaved += line(Line(key: key, accounts: accounts.sorted()))
             }
             try? write()
         }
@@ -86,57 +106,116 @@ public final class BroughtByOthers: @unchecked Sendable {
 
     // MARK: Asking
 
-    /// Whether one of these people made it, or what it rests on. While the
-    /// list can't be read, anybody may have.
-    func has(_ key: SyncRecordKey, by isTheirs: (String) -> Bool) -> Bool { has(key.description, by: isTheirs) }
-    func has(placeNamed name: String, by isTheirs: (String) -> Bool) -> Bool { has(Self.key(ofPlaceNamed: name), by: isTheirs) }
+    /// Stand for somebody the library can't name: who made a tag, and whose
+    /// guest this person is, or anybody at all while the list can't be read.
+    static let unknown = "?", aHost = "?host"
+    /// Stands for whose copy of a photo words were on that `moments-shared`
+    /// brought without it. It counts unless this person's own copy turns up.
+    static let gone = "?gone"
 
-    private func has(_ key: String, by isTheirs: (String) -> Bool) -> Bool {
-        lock.withLock { !read() || makers[key]?.contains(where: isTheirs) == true }
+    /// Whether one of these people was behind something that is gone.
+    func has(_ key: SyncRecordKey, by isTheirs: (String) -> Bool) -> Bool {
+        lock.withLock { !read() || makers[key.description]?.contains(where: isTheirs) == true }
     }
 
-    private static func key(ofPlaceNamed name: String) -> String { "place name/" + name }
+    /// Whether something that is gone was this one person's.
+    func wasOnly(_ key: SyncRecordKey, of account: String?) -> Bool {
+        lock.withLock { read() && account != nil && makers[key.description] == Set([account].compactMap { $0 }) }
+    }
+
+    /// Everybody but this person who is behind a record: who made it, and who
+    /// is behind what it rests on, however far down.
+    func people(behind record: SyncRecord, me: String, isOthersTrip: (String) -> Bool = { _ in false }, lookup: (SyncRecordKey) -> SyncRecord?) -> Set<String> {
+        lock.withLock { find(record, me, isOthersTrip, read(), lookup) }
+    }
+
+    private func find(_ record: SyncRecord, _ me: String, _ isOthersTrip: (String) -> Bool, _ isRead: Bool, _ lookup: (SyncRecordKey) -> SyncRecord?) -> Set<String> {
+        var found = Set<String>(), next = [record], seen = Set([record.key])
+        while let record = next.popLast() {
+            // Whoever named a place, it is no secret among the people one shares with.
+            if record.type == .place { continue }
+            var noted = makers[record.key.description]
+            let maker = record.maker, rests = GuestZoneView.restsOn(record)
+            if noted == [Self.gone], let photo = rests.lazy.filter({ $0.type == .mediaItem }).compactMap(lookup).first, photo.maker.map({ $0 == me || $0 == SyncAccountMap.localAlias }) ?? true { noted = nil }
+            if let maker, maker != me, maker != SyncAccountMap.localAlias { found.insert(maker) }
+            switch record.type {
+            // A photo is whose copy it is now.
+            case .mediaItem: continue
+            case .trip: found.formUnion(noted ?? (isOthersTrip(record.id) ? [Self.aHost] : []))
+            // Whoever names one last has it.
+            case .tag: if maker == nil { found.formUnion(noted ?? [Self.unknown]) }
+            case .mediaTag, .userGroupItem: found.formUnion(noted ?? (maker == nil ? [Self.unknown] : []))
+            default: found.formUnion(noted ?? [])
+            }
+            for key in rests where seen.insert(key).inserted {
+                // Noted with the copy it was made on.
+                if key.type == .mediaItem, noted != nil { continue }
+                if let there = lookup(key) { next.append(there) } else { found.formUnion(makers[key.description] ?? (isRead ? [] : [Self.aHost])) }
+            }
+        }
+        return found
+    }
 
     // MARK: Noting
 
-    /// Notes what others made of these records, and what rests on it, this
-    /// person's words too. For the whole library: at launch after a restore,
-    /// before anything can be deleted, and by the views at every snapshot.
-    public func note(_ records: [SyncRecord], me: String, lookup: (SyncRecordKey) -> SyncRecord?) {
-        func makers(of record: SyncRecord, _ depth: Int = 0) -> Set<String> {
-            var found = Set([record.maker].compactMap { $0 }).subtracting([me, SyncAccountMap.localAlias])
-            var rests = GuestZoneView.restsOn(record)
-            if record.type != .mediaItem { rests += record.tripIDs.map { SyncRecordKey(.trip, $0) } }
-            for key in rests where key != record.key && depth < 64 {
-                let there = lookup(key)
-                if let there { found.formUnion(makers(of: there, depth + 1)) }
-                // Gone, or here without a name.
-                if there.map({ Self.nameless.contains($0.type) && $0.maker == nil }) ?? true {
-                    found.formUnion(lock.withLock { self.makers[key.description] ?? [] })
-                }
+    /// One look at the whole library, for every view in a pass. It notes who
+    /// is behind what. Also at launch, before the first fetch and before
+    /// anything can be deleted.
+    public func look(_ records: [SyncRecord], me: String, isOthersTrip: (String) -> Bool = { _ in false }) -> LibraryLook {
+        let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let people = lock.withLock {
+            let isRead = read()
+            return records.reduce(into: [SyncRecordKey: Set<String>]()) { people, record in
+                let found = find(record, me, isOthersTrip, isRead) { byKey[$0] }
+                if !found.isEmpty { people[record.key] = found }
             }
-            return found
         }
-        add(records.filter { Self.carriers.contains($0.type) }.flatMap { record -> [(String, Set<String>)] in
-            let found = makers(of: record)
-            guard !found.isEmpty else { return [] }
-            let name = record.type == .place ? record.string("name").map(SharingScopeResolver.placeNoteKey) : nil
-            return [(record.key.description, found)] + (name.map { [(Self.key(ofPlaceNamed: $0), found)] } ?? [])
+        add(people.flatMap { key, people -> [(String, Set<String>)] in
+            let people = people.subtracting([Self.unknown, Self.aHost])
+            guard !people.isEmpty, !Self.unlisted.contains(key.type) else { return [] }
+            return [(key.description, people)]
         })
+        return LibraryLook(records: records, byKey: byKey, people: people)
     }
 
     /// Notes records of one other person, and what went along with them.
     func note(_ keys: Set<SyncRecordKey>, by account: String?) {
         guard let account else { return }
-        add(keys.filter { Self.carriers.contains($0.type) }.sorted().map { ($0.description, [account]) })
+        add(keys.filter { !Self.unlisted.contains($0.type) }.sorted().map { ($0.description, [account]) })
     }
 
-    /// What something else can rest on.
-    private static let carriers: Set<SyncRecordType> = [
-        .trip, .mediaItem, .memory, .comment, .photoNote, .placeNote, .collectionMemory, .place, .tag, .userGroup
-    ]
-    /// The library does not always say who made one of these.
-    private static let nameless: Set<SyncRecordType> = [.trip, .place, .tag]
+    /// Nothing rests on these, or they are no secret.
+    private static let unlisted: Set<SyncRecordType> = [.place, .previewAsset, .dailyMoment, .dailyReply, .dailyReaction, .circleMeta]
+
+    // MARK: Two people's copies of one file
+
+    /// The library has one row for a file. What another person's copy says is
+    /// kept here until that row goes or their copy does.
+    func keep(_ copy: SyncRecord?, of photo: String, from account: String?) {
+        guard let account else { return }
+        lock.withLock {
+            _ = read()
+            guard copies[photo]?[account] != copy else { return }
+            copies[photo, default: [:]][account] = copy
+            unsaved += line(Line(key: photo, accounts: [account], copy: copy, isCopy: true))
+            try? write()
+        }
+    }
+
+    func nextCopy(of photo: String) -> SyncRecord? {
+        lock.withLock { _ = read(); return copies[photo]?.min { $0.key < $1.key }?.value }
+    }
+
+    /// What somebody shared is over: their copies don't step in any more.
+    public func forgetCopies(from account: String) {
+        for photo in lock.withLock({ _ = read(); return copies.filter { $0.value[account] != nil }.keys.sorted() }) { keep(nil, of: photo, from: account) }
+    }
+}
+
+/// The whole library as it was at one moment, with who is behind what.
+public struct LibraryLook {
+    public let records: [SyncRecord]
+    let byKey: [SyncRecordKey: SyncRecord], people: [SyncRecordKey: Set<String>]
 }
 
 extension SyncRecord {
@@ -151,6 +230,8 @@ extension SyncRecord {
         case .shared:
             switch type {
             case .mediaItem, .userGroup: return "ownerAccountID"
+            case .milestoneDate: return "createdByAccountID"
+            case .wishlistPlace: return "proposedByAccountID"
             case .place, .tag, .mediaTag, .userGroupItem: return type.spec.editorField
             default: return nil
             }

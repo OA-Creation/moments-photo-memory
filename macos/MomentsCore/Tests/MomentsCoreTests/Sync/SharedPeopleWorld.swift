@@ -1,0 +1,595 @@
+import Foundation
+@testable import MomentsCore
+
+/// Me on two devices, the partner in `moments-shared`, two guests in zones of
+/// their own, and a host whose guest I am. Everybody's app runs the package's
+/// real coordinators against stand-in zones.
+///
+/// What may be where is worked out from ``Fact``s, noted when somebody does
+/// something, and never from the code under test.
+final class SharedPeopleWorld {
+    typealias F = SyncFixtures
+    static let me = SyncFixtures.ownerAccount, partner = SyncFixtures.partnerAccount
+    static let guests = ["acct-xena", "acct-yuri"], host = "acct-host"
+    static let others = [partner] + guests + [host]
+    static let alias = SyncAccountMap.localAlias
+
+    /// What is known of a record for good, also once it is deleted.
+    struct Fact {
+        var maker: String
+        /// Whose copy of a photo it was made on.
+        var copyOf: String?
+        var about: [SyncRecordKey] = []
+        /// This person's other device had their own copy of the file then,
+        /// not synced yet: they had both, and which one it was put on is
+        /// known on one device only.
+        var isOnBothCopies = false
+    }
+
+    private(set) var facts: [SyncRecordKey: Fact] = [:]
+    /// Who has, or had, a copy of a file.
+    private(set) var copies: [String: Set<String>] = [:]
+    private(set) var deleted = Set<SyncRecordKey>()
+    private(set) var deletedByMe = Set<SyncRecordKey>()
+    /// People who got a chapter back that they had before.
+    var sharedAgain = Set<String>()
+    private var photoOf: [SyncRecordKey: SyncRecordKey] = [:]
+    private var everEnded = Set<String>()
+    /// Deleted before a device of this person began from nothing: the device
+    /// that sent it may not know any more that it was there.
+    private var forgotten = Set<SyncRecordKey>()
+    private(set) var chosenCovers = Set<String>()
+    /// The chapters given to each person now.
+    var scope: [String: Set<String>] = [partner: ["t0", "t1"], guests[0]: ["t0"], guests[1]: ["t0", "t1"]]
+    /// The same days without guests and hosts.
+    private(set) var isAlone = false
+    /// Until maple says so, a place somebody named is theirs alone.
+    var placesAreSecret = false
+    private(set) var leaks: [String] = [], losses: [String] = [], sent = 0
+    var clock = 0.0, log: [String] = []
+
+    // MARK: The zones
+
+    final class Zone {
+        let owner: String, other: String?, server = InMemorySyncServer()
+        var checked = 0, isEnded = false
+        init(owner: String, other: String?) { (self.owner, self.other) = (owner, other) }
+        /// The one other person than me; nil for the own zone.
+        var person: String? { owner == SharedPeopleWorld.me ? other : owner }
+    }
+
+    let own = Zone(owner: me, other: nil)
+    /// By the other person.
+    private(set) var zones: [String: Zone] = [:]
+
+    /// One device's end of one zone.
+    final class End {
+        let zone: Zone, account: String, coordinator: SyncCoordinator, driver: InMemorySyncDriver
+        let guestView: GuestZoneView?, partnerView: PartnerZoneView?
+        init(_ zone: Zone, _ account: String, _ coordinator: SyncCoordinator, token: Int, guestView: GuestZoneView? = nil, partnerView: PartnerZoneView? = nil) {
+            (self.zone, self.account, self.coordinator, self.guestView, self.partnerView) = (zone, account, coordinator, guestView, partnerView)
+            driver = InMemorySyncDriver(coordinator: coordinator, server: zone.server, token: token)
+        }
+    }
+
+    final class Device {
+        let account: String, folder = SyncFixtures.temporaryFolder()
+        var library = InMemorySyncLocalStore()
+        var ends: [ObjectIdentifier: End] = [:], tokens: [ObjectIdentifier: Int] = [:]
+        var list: BroughtByOthers
+        var ownWasRead = false, ownReadInPass = false, isOnline = true
+        /// Zones read to their end once on this device.
+        var readOnce = Set<ObjectIdentifier>()
+        /// All it ever had, and photos that were gone at some time.
+        var had = Set<SyncRecordKey>(), gone = Set<String>()
+        /// Whose copy of which file, as "file/person".
+        var hadCopies = Set<String>()
+
+        init(_ account: String) {
+            self.account = account
+            library.deletesAlongAsTheAppDoes = true
+            list = BroughtByOthers(file: folder.appendingPathComponent(BroughtByOthers.fileName))
+        }
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
+        var rows: [SyncRecord] { library.records.values.sorted { $0.key < $1.key } }
+        func all(_ type: SyncRecordType) -> [SyncRecord] { rows.filter { $0.type == type } }
+        func person(of account: String?) -> String { account == nil || account == SharedPeopleWorld.alias ? self.account : account! }
+        func look() {
+            had.formUnion(library.records.keys)
+            for photo in all(.mediaItem) { hadCopies.insert(photo.id + "/" + person(of: photo.string("ownerAccountID"))) }
+            for key in had where key.type == .mediaItem && library.records[key] == nil { gone.insert(key.id) }
+        }
+    }
+
+    let mine: [Device], theirs: [String: Device]
+    var devices: [Device] { mine + Self.others.map { theirs[$0]! } }
+
+    init(isAlone: Bool = false) {
+        self.isAlone = isAlone
+        mine = [Device(Self.me), Device(Self.me)]
+        theirs = Dictionary(uniqueKeysWithValues: Self.others.map { ($0, Device($0)) })
+        for person in Self.others { zones[person] = person == Self.host ? Zone(owner: person, other: Self.me) : Zone(owner: Self.me, other: person) }
+        if isAlone { for person in Self.guests + [Self.host] { zones[person]!.isEnded = true } }
+        for trip in ["t0", "t1", "private"] { write(F.trip(trip, name: "chapter of \(Self.me)"), on: mine[0]) }
+        write(F.trip("h", name: "chapter of \(Self.host)"), on: theirs[Self.host]!)
+        addPhoto("h0", trip: "h", on: theirs[Self.host]!)
+        for index in 0..<4 { addPhoto("p\(index)", trip: "t\(index / 2)", place: "home", on: mine[0]) }
+        write(place("home", by: Self.me), on: mine[0])
+    }
+
+    func device(of person: String) -> Device { theirs[person]! }
+
+    // MARK: One device
+
+    private func start(_ zone: Zone, on device: Device) throws -> End {
+        let id = ObjectIdentifier(zone), isOwner = zone.owner == device.account, isOwn = zone.other == nil
+        // Each zone's folder in an account folder of its own, with its settings.
+        let root = device.folder.appendingPathComponent("zone-\(UInt(bitPattern: id.hashValue))")
+        let account = SyncStateStore.accountFolder(root: root, accountID: device.account)
+        let other = isOwn ? nil : isOwner ? zone.other : zone.owner
+        try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
+        try saveSettings(zone, device, account)
+        let state = try SyncStateStore(folder: isOwn ? SyncStateStore.engineFolder(accountFolder: account, space: .own) : SyncStateStore.engineFolder(accountFolder: account, role: isOwner ? .owner : .participant))
+        let accounts = SyncAccountMap(currentAccountID: device.account, partnerAccountID: other)
+        var guestView: GuestZoneView?, partnerView: PartnerZoneView?, local: SyncLocalStore = device.library
+        if isOwn {
+        } else if zone.other == Self.partner {
+            if device.account == Self.me {
+                let view = PartnerZoneView(library: device.library, currentAccountID: device.account, partnerAccountID: other, guests: known(device), isOthersTrip: { $0.hasPrefix("h") }, brought: device.list)
+                view.zoneVersion = { state.base(for: $0) }
+                (partnerView, local) = (view, view)
+            }
+        } else {
+            let view = GuestZoneView(library: device.library, side: isOwner ? .owner : .guest, currentAccountID: device.account, otherAccountID: other, guests: device.account == Self.me ? known(device) : .none,
+                                     isOthersTrip: { isOwner && device.account == Self.me && $0.hasPrefix("h") }, brought: device.list)
+            view.zoneVersion = { state.base(for: $0) }
+            (guestView, local) = (view, view)
+        }
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: isOwner ? .privateDatabase : .sharedDatabase, space: isOwn ? .own : .shared, local: local)
+        coordinator.coupleRitualsEnabled = { true }
+        return End(zone, device.account, coordinator, token: device.tokens[id] ?? 0, guestView: guestView, partnerView: partnerView)
+    }
+
+    private func saveSettings(_ zone: Zone, _ device: Device, _ account: URL) throws {
+        let isOwner = zone.owner == device.account
+        try SyncStateStore(folder: account).saveSettings(.init(scope: .selectedTrips(zone.other.flatMap { scope[$0] } ?? []), partnerAccountID: isOwner ? zone.other : zone.owner,
+                                                               role: isOwner ? .owner : .participant, zoneOwnerName: nil))
+    }
+
+    /// Who else I share with, as this device knows it.
+    func known(_ device: Device) -> KnownGuests {
+        if isAlone { return .none }
+        func isUnread(_ person: String) -> Bool { zones[person].map { !$0.isEnded && !device.readOnce.contains(ObjectIdentifier($0)) } == true }
+        return knownGuests(ledgers: Self.guests.map { .joined($0) }, hosts: [Self.host], ownZone: device.ownWasRead ? .readToItsEnd : .notRead, isListRead: device.list.isReadable,
+                           unread: Set((Self.guests + [Self.host]).filter(isUnread)), isPartnersZoneUnread: isUnread(Self.partner))
+    }
+
+    private func wire(_ device: Device) {
+        guard let own = device.ends[ObjectIdentifier(own)]?.coordinator else { return }
+        let shared = device.ends[ObjectIdentifier(zones[Self.partner]!)]?.coordinator
+        for end in device.ends.values where end.coordinator !== own {
+            // As the engine does: a guest zone never keeps a record alive.
+            end.coordinator.otherZonesHold = { [weak own, weak shared, weak me = end.coordinator] key in
+                own?.isInZone(key) == true || (shared !== me && shared?.isInZone(key) == true)
+            }
+            end.coordinator.ownZoneVersion = { [weak own] in own?.state.base(for: $0) }
+            end.coordinator.ownZoneDropped = { [weak own] in own?.hasDropped($0) == true }
+            end.partnerView?.ownZoneDropped = { [weak own] in own?.hasDropped($0) == true }
+            end.coordinator.ownZoneUnreadInPass = { [weak device] in device?.ownReadInPass != true }
+            if end.coordinator === shared { SyncCoordinator.join(shared: end.coordinator, own: own) } else { SyncCoordinator.joinGuest(end.coordinator, own: own) }
+        }
+        own.otherZonesHold = { [weak shared] in shared?.isInZone($0) == true }
+        own.isSharedWithGuest = { [weak self] trip in trip.hasPrefix("h") || Self.guests.contains { self?.scope[$0]?.contains(trip) == true } }
+    }
+
+    /// The app is closed: what is on disk stays.
+    func quit(_ device: Device) throws {
+        for (id, end) in device.ends {
+            device.tokens[id] = end.driver.token
+            try end.coordinator.flush(force: true)
+        }
+        device.ends = [:]
+        (device.ownWasRead, device.ownReadInPass) = (false, false)
+        device.list = BroughtByOthers(file: device.folder.appendingPathComponent(BroughtByOthers.fileName))
+    }
+
+    /// One pass. With `limit`, it is closed in the middle of reading.
+    func pass(_ device: Device, limit: Int? = nil) throws {
+        guard device.isOnline else { return }
+        let isMine = device.account == Self.me
+        let open: [Zone] = isMine ? Self.others.map { zones[$0]! }.filter { !$0.isEnded } : [zones[device.account]!].filter { !$0.isEnded }
+        func end(_ zone: Zone) throws -> End {
+            let id = ObjectIdentifier(zone)
+            if let end = device.ends[id] { return end }
+            let end = try start(zone, on: device)
+            device.ends[id] = end
+            wire(device)
+            return end
+        }
+        // At launch, before anything can change.
+        if isMine, device.ends.isEmpty { device.list.lookAtLaunch(device.rows, me: device.account) }
+        // Zones that ended are not run any more; what they brought stays.
+        let running = Set(open.map(ObjectIdentifier.init) + [ObjectIdentifier(own)])
+        for id in device.ends.keys where !running.contains(id) { device.ends[id] = nil }
+
+        func fetch(_ end: End) {
+            end.driver.fetch(limit: limit)
+            device.look()
+            if end.driver.token == end.zone.server.latestToken { device.readOnce.insert(ObjectIdentifier(end.zone)) }
+            guard limit == nil else { return }
+            end.coordinator.settleDroppedAfterFetch { _ in false }
+        }
+        if isMine {
+            device.ownReadInPass = false
+            fetch(try end(own))
+            if limit == nil { (device.ownWasRead, device.ownReadInPass) = (true, true) }
+        }
+        let all = try open.filter { $0.person != Self.partner || !isMine }.map(end)
+        for end in all where !isMine || device.ownWasRead { fetch(end) }
+        if limit != nil { device.look(); return try quit(device) }
+
+        var working = all
+        if isMine, !zones[Self.partner]!.isEnded {
+            let known = known(device)
+            if known.waitsFor == nil {
+                let shared = try end(zones[Self.partner]!)
+                shared.partnerView?.guests = known
+                fetch(shared)
+                working.append(shared)
+            }
+        }
+        device.look()
+        for _ in 0..<2 {
+            if isMine, let own = device.ends[ObjectIdentifier(own)] {
+                let rows = device.rows
+                let keys = OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: Set(rows.filter { $0.type == .trip && $0.id.hasPrefix("h") }.map(\.id)), coupleRitualsEnabled: true).includedKeys(records: rows)
+                own.coordinator.releaseHolds(outside: keys)
+                own.coordinator.updateSharedKeys(keys)
+                own.coordinator.reconcile(localRecords: rows.filter { keys.contains($0.key) })
+                own.driver.send(now: F.at(clock))
+            }
+            for end in working {
+                let rows = device.rows
+                if isMine { end.guestView?.guests = known(device) }
+                let given: Set<String> = end.zone.owner == device.account ? (end.zone.other.flatMap { scope[$0] } ?? ["h"]) : Set(rows.filter { $0.type == .trip }.map(\.id))
+                let seen = seen(rows, by: end, on: device, given: given)
+                let trips = end.zone.owner == Self.host && device.account == Self.me ? given.filter { $0.hasPrefix("h") } : given
+                let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen, coupleRitualsEnabled: end.partnerView != nil || end.zone.other == Self.partner)
+                end.coordinator.releaseHolds(outside: keys)
+                end.coordinator.reconcileSharedSnapshot(seen, keys: keys, memoryChanges: nil)
+                end.driver.send(now: F.at(clock))
+                check(end.zone, from: device)
+                follow()
+            }
+            device.look()
+        }
+    }
+    /// Follows one record ("Memory=s12") through a run, for the log.
+    var followed: SyncRecordKey?
+    private var seenAt: [String: String] = [:]
+
+    private func follow() {
+        guard let key = followed else { return }
+        func note(_ place: String, _ row: SyncRecord?) {
+            let now = row.map { "of \($0.maker ?? "nobody") in \($0.string("tripID") ?? "-"), \($0.string("text") ?? "")" } ?? "gone"
+            if seenAt[place, default: "gone"] != now { seenAt[place] = now; log.append("      \(place): \(now)") }
+        }
+        for device in devices { note(name(device), device.library.record(for: key)) }
+        for (who, zone) in zones.sorted(by: { $0.key < $1.key }) + [("me", own)] {
+            note("zone of \(who)", zone.server.records(of: key.type).first { ($0.string(SyncSchema.idField) ?? $0.id) == key.id })
+            for device in mine { if let end = device.ends[ObjectIdentifier(zone)] { note("\(name(device)) knows of the zone of \(who)", end.coordinator.state.base(for: key)) } }
+        }
+    }
+
+    private func name(_ device: Device) -> String { device === mine[0] ? "me1" : device === mine[1] ? "me2" : device.account }
+
+    private func seen(_ rows: [SyncRecord], by end: End, on device: Device, given: Set<String>) -> [SyncRecord] {
+        if let view = end.guestView { return view.visible(rows, sharedTrips: end.zone.owner == device.account ? given : nil) }
+        return end.partnerView?.visible(rows) ?? rows
+    }
+
+    // MARK: Who may have what
+
+    /// Everybody a record rests on, by the facts.
+    func people(_ key: SyncRecordKey) -> Set<String> {
+        var found = Set<String>(), next = [key], seen = Set<SyncRecordKey>()
+        while let key = next.popLast() {
+            guard seen.insert(key).inserted, let fact = facts[key] else { continue }
+            found.insert(fact.maker)
+            if let copy = fact.copyOf { found.insert(copy) }
+            next += fact.about
+        }
+        return found
+    }
+
+    private var taggers: [SyncRecordKey: Set<String>] = [:]
+
+    /// Whether this device could know that somebody else is behind it.
+    private func couldKnow(_ key: SyncRecordKey, _ device: Device, not allowed: Set<String>) -> Bool {
+        var next = [key], seen = Set<SyncRecordKey>()
+        while let key = next.popLast() {
+            guard seen.insert(key).inserted, let fact = facts[key] else { continue }
+            if !allowed.contains(fact.maker), device.had.contains(key) { return true }
+            next += fact.about
+        }
+        if !allowed.subtracting([Self.me]).isDisjoint(with: taggers[key] ?? []) { return false }
+        guard let fact = facts[key], let copy = fact.copyOf, !allowed.contains(copy), !fact.isOnBothCopies, device.had.contains(key) else { return false }
+        // A device begun anew finds words without a photo, and then this
+        // person's own copy of that file: it can't know it was another's.
+        guard let photo = device.library.record(for: key)?.string("mediaID") else { return true }
+        let isMine = device.library.record(for: SyncRecordKey(.mediaItem, photo)).map { device.person(of: $0.string("ownerAccountID")) == Self.me } == true
+        return !isMine || device.hadCopies.contains(photo + "/" + copy)
+    }
+
+    private func check(_ zone: Zone, from device: Device) {
+        guard let (changes, token) = zone.server.changes(since: zone.checked) else { return }
+        zone.checked = token
+        guard let person = zone.person else { return }
+        let allowed: Set<String> = [Self.me, person]
+        var newPlaces = Set<String>()
+        for case .saved(let wire, _, _) in changes {
+            sent += 1
+            var row = wire
+            if let id = wire.string(SyncSchema.idField) { row.id = id }
+            row = SyncAccountMap(currentAccountID: Self.me).fromWire(row)
+            func leak(_ why: String) {
+                leaks.append("\(person == Self.partner ? "partner" : person) got \(row.key): \(why)")
+                log.append("   LEAK \(leaks.last!), by \(name(device))")
+            }
+            for (field, value) in wire.fields.sorted(by: { $0.key < $1.key }) {
+                let isPlaceName = row.type == .place && field == "name" || row.type == .placeOverride && field == "nameOverride" || row.type == .placeNote && ["placeKey", "placeName"].contains(field)
+                if field != SyncSchema.idField, row.type == .trip && ["name", "overrideName"].contains(field) || isPlaceName && !placesAreSecret { continue }
+                for stranger in Self.others where !allowed.contains(stranger) && value.canonicalText.contains(stranger) { leak("\(field) names \(stranger)") }
+            }
+            guard device.account == Self.me else { continue }
+            let strangers = people(row.key).subtracting(allowed)
+            switch row.type {
+            case .place:
+                newPlaces.insert(row.id)
+                if placesAreSecret { if !strangers.isEmpty { leak("a place of \(strangers.sorted())") } }
+            case .placeOverride, .trip: break
+            case .mediaItem:
+                let owner = row.string("ownerAccountID").map { $0 == Self.alias ? Self.me : $0 } ?? Self.me
+                if !allowed.contains(owner) || copies[row.id]?.contains(owner) != true { leak("a copy of \(owner)") }
+            default:
+                if !strangers.isEmpty, couldKnow(row.key, device, not: allowed) { leak("rests on \(strangers.sorted())") }
+            }
+            if row.type == .trip, let cover = row.string("splitOverrideDayKeys") {
+                for (photo, people) in copies where cover.contains("\"\(photo)\"") && people.isDisjoint(with: allowed) { leak("the cover names \(photo)") }
+            }
+            // My own copy, and words on it, only with its chapter.
+            let photo = row.type == .mediaItem ? row.id : facts[row.key]?.copyOf == Self.me ? row.string("mediaID") : nil
+            if zone.owner == Self.me, let photo, row.type != .mediaItem || row.string("ownerAccountID") ?? Self.alias == Self.alias,
+               let here = device.library.record(for: SyncRecordKey(.mediaItem, photo)), here.string("ownerAccountID") ?? Self.alias == Self.alias,
+               !(scope[person] ?? []).contains(here.string("tripID") ?? "") { leak("my copy is in \(here.string("tripID") ?? "no chapter")") }
+        }
+        // A place is sent only while a photo there is at it. (One may stay
+        // for a while after another device took the photo out, as it always did.)
+        guard !placesAreSecret, device.account == Self.me, zone.owner == Self.me else { return }
+        var used = Set(zone.server.records(of: .mediaItem).compactMap { $0.string("placeID") })
+        // Or while one of the two people's photos in a chapter this person
+        // has is at it on the device, which the zone may get later.
+        let given = scope[person] ?? [], inZone = Set(zone.server.records(of: .mediaItem).map { $0.string(SyncSchema.idField) ?? $0.id })
+        for photo in device.rows where photo.type == .mediaItem {
+            let owner = photo.string("ownerAccountID").map { $0 == Self.alias ? Self.me : $0 } ?? Self.me
+            guard allowed.contains(owner), given.contains(photo.string("tripID") ?? "") || inZone.contains(photo.id) else { continue }
+            if let place = photo.string("placeID") { used.insert(place) }
+        }
+        for place in zone.server.records(of: .place) { if let parent = place.string("parentID") { used.insert(parent) } }
+        for place in zone.server.records(of: .place) where newPlaces.contains(place.string(SyncSchema.idField) ?? place.id) && !used.contains(place.id) {
+            if !people(place.key).isSubset(of: allowed) { leaks.append("\(person) has \(place.key), where no photo of theirs is") }
+        }
+    }
+
+    // MARK: What people do
+
+    func write(_ row: SyncRecord, on device: Device) {
+        device.library.write(row)
+        var fact = Fact(maker: device.account)
+        if let media = row.string("mediaID"), row.type != .placeOverride || row.string("mediaID") != nil {
+            let photo = SyncRecordKey(.mediaItem, media)
+            fact.copyOf = device.person(of: device.library.record(for: photo)?.string("ownerAccountID"))
+            fact.isOnBothCopies = device.account == Self.me && fact.copyOf != Self.me && (own.server.records(of: .mediaItem).contains { ($0.string(SyncSchema.idField) ?? $0.id) == media } || mine.contains { $0.library.record(for: photo).map { $0.string("ownerAccountID") ?? Self.alias == Self.alias } == true })
+        }
+        for (field, type) in [("memoryID", SyncRecordType.memory), ("parentCommentID", .comment), ("tagID", .tag), ("sourceNoteID", .photoNote), ("placeID", .place)] where row.type != .mediaItem {
+            if let id = row.string(field) { fact.about.append(SyncRecordKey(type, id)) }
+        }
+        if row.type == .collectionMemory, row.string("scopeRaw") == "trip", let trip = row.string("scopeKey") { fact.about.append(SyncRecordKey(.trip, trip)) }
+        // A favourite's name ends with its person, spelled here as on my devices.
+        var key = row.key
+        if key.id.hasSuffix(":" + Self.alias), device.account != Self.me { key.id = key.id.replacingOccurrences(of: Self.alias, with: device.account) }
+        // Two people put the same tag on one photo: each did.
+        if row.type == .mediaTag { taggers[key, default: []].insert(device.account) }
+        if device.account == Self.me, row.type == .mediaTag, facts[key]?.maker != Self.me { facts[key] = nil }
+        // One heart a person and file, put on both copies.
+        if row.type == .favorite, let first = facts[key], first.copyOf != fact.copyOf { facts[key]?.copyOf = nil }
+        facts[key] = facts[key] ?? fact
+        if let media = row.string("mediaID") { photoOf[key] = SyncRecordKey(.mediaItem, media) }
+    }
+
+    func place(_ id: String, by person: String, name: String? = nil) -> SyncRecord {
+        var place = F.place(id, name: name ?? "place of \(person) \(id)")
+        place.set("updatedBy", Self.alias)
+        place.set("updatedAt", F.at(clock))
+        return place
+    }
+
+    func addPhoto(_ id: String, trip: String, place: String? = nil, on device: Device) {
+        var photo = F.media(id, trip: trip, place: place)
+        photo.set("updatedAt", F.at(clock))
+        device.library.write(photo)
+        copies[id, default: []].insert(device.account)
+        facts[photo.key] = facts[photo.key] ?? Fact(maker: device.account)
+    }
+
+    func text(_ words: String, by device: Device) -> String { "\(words) of \(device.account) at \(Int(clock))" }
+
+    func delete(_ key: SyncRecordKey, on device: Device) {
+        let left = device.library.applyDeletion(key)
+        deleted.formUnion(left.union([key]))
+        if device.account == Self.me { deletedByMe.formUnion(left.union([key])) }
+    }
+
+    func note(id: String, on photo: String, by device: Device) -> SyncRecord {
+        SyncRecord(type: .photoNote, id: id, fields: ["mediaID": .reference(photo), "text": .string(text("note", by: device)), "authorAccountID": .string(Self.alias),
+                                                      "createdAt": .date(F.at(clock)), "updatedAt": .date(F.at(clock))])
+    }
+
+    func chapterText(id: String, scope: String, key: String, source: String?, by device: Device) -> SyncRecord {
+        var row = SyncRecord(type: .collectionMemory, id: id, fields: ["scopeRaw": .string(scope), "scopeKey": .string(key), "text": .string(text("about the \(scope)", by: device)),
+                                                                       "authorAccountID": .string(Self.alias), "createdAt": .date(F.at(clock)), "updatedAt": .date(F.at(clock))])
+        if let source { row["sourceNoteID"] = .reference(source) }
+        return row
+    }
+
+    func chooseCover(_ photo: String, trip: String, on device: Device) {
+        guard var row = device.library.record(for: SyncRecordKey(.trip, trip)) else { return }
+        let choice = "#moments.cover={\"coverID\":\"\(photo)\"}"
+        guard row.string("splitOverrideDayKeys") != choice else { return }
+        row.set("splitOverrideDayKeys", choice)
+        row.set("updatedAt", F.at(clock)); row.set("updatedBy", Self.alias)
+        device.library.write(row)
+        if trip == "t0" { chosenCovers.insert(choice) }
+    }
+
+    /// Stops sharing with one guest; they get a new zone when it starts again.
+    func end(_ person: String) { zones[person]!.isEnded = true; everEnded.insert(person) }
+    func startAgain(_ person: String) {
+        zones[person] = person == Self.host ? Zone(owner: person, other: Self.me) : Zone(owner: Self.me, other: person)
+        // They put what came with the old zone away.
+        guard person != Self.host else { return }
+        let device = theirs[person]!
+        for row in device.rows where !(row.type == .mediaItem && row.string("ownerAccountID") == nil) && !(row.type == .memory && row.string("authorAccountID") == Self.alias) { device.library.remove(row.key) }
+    }
+
+    /// A device begins from nothing.
+    func reset(_ index: Int) throws {
+        let device = mine[index]
+        forgotten.formUnion(deletedByMe)
+        device.isOnline = true
+        for _ in 0..<2 { try pass(device) }
+        try quit(device)
+        try? FileManager.default.removeItem(at: device.folder)
+        (device.tokens, device.readOnce, device.had, device.gone, device.hadCopies) = ([:], [], [], [], [])
+        for key in device.library.records.keys { device.library.remove(key) }
+        device.list = BroughtByOthers(file: device.folder.appendingPathComponent(BroughtByOthers.fileName))
+    }
+
+    // MARK: The end
+
+    func settle() throws {
+        for device in devices { device.isOnline = true }
+        for zone in zones.values { zone.server.isReachable = true }
+        // Twice nothing new: what a pass learned at its end goes in the next.
+        var last = -1, quiet = 0
+        for round in 0..<16 {
+            clock += 50
+            for device in devices { try pass(device) }
+            let tokens = zones.values.reduce(own.server.latestToken) { $0 + $1.server.latestToken }
+            quiet = tokens == last ? quiet + 1 : 0
+            if quiet == 2 { break }
+            last = tokens
+            // A deleted photo that nobody can take out any more (``forgotten``)
+            // may keep the place it is at coming and going.
+            if round == 15, !zones.values.contains(where: { $0.server.records(of: .mediaItem).contains { forgotten.contains(SyncRecordKey(.mediaItem, $0.string(SyncSchema.idField) ?? $0.id)) } }) { losses.append("the devices keep sending") }
+        }
+        findLosses()
+    }
+
+    private func findLosses() {
+        /// Two faults 1.2.1 has with two people as well: a chapter taken out
+        /// and shared once more, and a file both of them have.
+        func old(_ key: SyncRecordKey, _ person: String) -> String {
+            var photo = key, seen = Set<SyncRecordKey>()
+            while photo.type != .mediaItem, seen.insert(photo).inserted, let next = facts[photo]?.about.first ?? facts[photo]?.copyOf.map({ _ in photoOf[photo]! }) { photo = next }
+            return (copies[photo.id]?.contains(Self.me) == true && (copies[photo.id]?.count ?? 0) > 1 ? " [two copies]" : "") + (sharedAgain.contains(person) ? " [shared again]" : "")
+        }
+        func lost(_ what: String) { losses.append(what) }
+        func name(_ index: Int) -> String { "device \(index + 1)" }
+        func text(_ row: SyncRecord?) -> String { row.map { $0.string("text") ?? $0.string("reason") ?? "no text" } ?? "nothing" }
+        let mineMap = SyncAccountMap(currentAccountID: Self.me)
+        func rows(_ zone: Zone) -> [SyncRecordKey: SyncRecord] {
+            var found: [SyncRecordKey: SyncRecord] = [:]
+            for type in SyncRecordType.allCases { for var row in zone.server.records(of: type) {
+                if let id = row.string(SyncSchema.idField) { row.id = id }
+                row = mineMap.fromWire(row)
+                found[row.key] = row
+            } }
+            return found
+        }
+        let authored: Set<SyncRecordType> = [.memory, .comment, .photoNote, .collectionMemory, .placeNote, .wishlistPlace]
+        /// Gone, or resting on something gone.
+        func hangsLoose(_ row: SyncRecord, in rows: [SyncRecordKey: SyncRecord]) -> Bool {
+            GuestZoneView.restsOn(row).contains { key in key.type != .photoNote && (deleted.contains(key) || rows[key].map { hangsLoose($0, in: rows) } ?? true) }
+        }
+        for zone in zones.values where !zone.isEnded {
+            let person = zone.person!, there = rows(zone)
+            // A photo that is here as theirs is one they still share. (What an
+            // ended share brought, the app clears in a step of its own.)
+            if !everEnded.contains(person) { for (index, device) in mine.enumerated() {
+                for photo in device.all(.mediaItem) where photo.string("ownerAccountID") == person && there[photo.key]?.string("ownerAccountID") != person {
+                    lost("\(name(index)) has \(photo.key) as the one of \(person), who took it back")
+                }
+            } }
+            for (key, row) in there where authored.contains(key.type) && !hangsLoose(row, in: there) && !forgotten.contains(key)
+                // Sent by a device that could not know: nothing more of it goes.
+                && people(key).isSubset(of: [Self.me, person]) {
+                for (index, device) in mine.enumerated() where text(device.library.record(for: key)) != text(row) {
+                    lost("\(name(index)) has \(text(device.library.record(for: key))) for \(key), the zone with \(person) \(text(row))\(old(key, person))")
+                }
+                if zone.owner == Self.me, text(theirs[person]!.library.record(for: person == Self.me ? key : key)) != text(row) {
+                    lost("\(person) has \(text(theirs[person]!.library.record(for: key))) for \(key), the zone \(text(row))")
+                }
+            }
+            for key in there.keys where key.type == .mediaItem && !deletedByMe.contains(key) {
+                for (index, device) in mine.enumerated() where device.library.record(for: key) == nil { lost("\(name(index)) lacks \(key) of the zone with \(person)\(old(key, person))") }
+            }
+            // What I made for them, or for nobody in particular, is there.
+            for (index, device) in mine.enumerated() {
+                for row in device.rows where authored.contains(row.type) && facts[row.key]?.maker == Self.me && people(row.key).isSubset(of: [Self.me, person]) && there[row.key] == nil {
+                    guard !hangsLoose(row, in: device.library.records) else { continue }
+                    var root = row
+                    while let next = (root.anchorKeys(includingTrip: false).lazy.compactMap { device.library.record(for: $0) }.first) { root = next }
+                    let belongs: Bool
+                    switch root.type {
+                    case .mediaItem:
+                        belongs = facts[row.key].map { fact in there[root.key] != nil && (fact.copyOf ?? Self.me) == Self.me } == true && zone.owner == Self.me
+                            && root.string("ownerAccountID") ?? Self.alias == Self.alias && scope[person]!.contains(root.string("tripID") ?? "")
+                    case .collectionMemory: belongs = root.string("scopeRaw") == "trip" && zone.owner == Self.me && scope[person]!.contains(root.string("scopeKey") ?? "")
+                    default: belongs = false
+                    }
+                    if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))") }
+                }
+            }
+        }
+        // My words stay on my photos and on every copy that is here without a break.
+        for (key, fact) in facts where fact.maker == Self.me && authored.contains(key.type) && !deletedByMe.contains(key) && !people(key).isEmpty {
+            for (index, device) in mine.enumerated() where device.had.contains(key) && device.library.record(for: key) == nil {
+                guard let photo = photo(of: key), !device.gone.contains(photo) else { continue }
+                lost("\(name(index)) lost my \(key)")
+            }
+        }
+        // My two devices have the same.
+        let ownRows = rows(own)
+        for (key, row) in ownRows where !hangsLoose(row, in: ownRows) {
+            for (index, device) in mine.enumerated() {
+                guard let here = device.library.record(for: key) else { lost("\(name(index)) lacks \(key) of the own zone"); continue }
+                for field in ["text", "splitOverrideDayKeys", "tripID", "placeID", "overrideName"] where here.string(field) != row.string(field) {
+                    lost("\(name(index)) has \(here.string(field) ?? "no") \(field) for \(key), the own zone \(row.string(field) ?? "none")")
+                }
+            }
+        }
+// Which of two choices made at the same time wins is not this test's business.
+        if chosenCovers.contains(where: { choice in mine.allSatisfy { device in device.rows.contains { $0.type == .mediaItem && choice.contains("\"\($0.id)\"") } } }) {
+            for (index, device) in mine.enumerated() {
+                let cover = device.library.record(for: SyncRecordKey(.trip, "t0"))?.string("splitOverrideDayKeys")
+                if cover.map(chosenCovers.contains) != true { lost("\(name(index)) lost the cover choice, has \(cover ?? "none")") }
+            }
+        }
+    }
+
+    private var photoOfWords: [SyncRecordKey: String] = [:]
+    private func photo(of key: SyncRecordKey) -> String? { photoOfWords[key] }
+    func remember(_ key: SyncRecordKey, on photo: String?) { photoOfWords[key] = photo }
+}

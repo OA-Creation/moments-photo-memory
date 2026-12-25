@@ -268,6 +268,7 @@ public final class SyncStateStore {
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
+    private static let readOnceFileName = "read-once"
     private static let heldBackFileName = "held-back.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
@@ -371,7 +372,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName
+        firstSavesFileName, readOnceFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -642,6 +643,13 @@ public final class SyncStateStore {
         let data = try Self.encoder.encode(queue)
         try writeAtomically(data, to: folder.appendingPathComponent("pending.json"))
         bytesWrittenToPending += data.count
+    }
+
+    /// Whether this zone was read to its end once since this library began.
+    /// Set it after the flush that follows such a fetch.
+    public var wasReadToItsEnd: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(Self.readOnceFileName).path) }
+    public func noteReadToItsEnd() throws {
+        if !wasReadToItsEnd { try writeAtomically(Data(), to: folder.appendingPathComponent(Self.readOnceFileName)) }
     }
 
     /// Keys dropped by this zone while another zone on this device still holds

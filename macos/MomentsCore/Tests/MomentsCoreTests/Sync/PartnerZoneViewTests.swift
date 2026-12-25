@@ -289,7 +289,9 @@ final class PartnerZoneViewTests: XCTestCase {
         let owner = try Owner([F.trip("t"), F.media("p", trip: "t", place: "pin"), owned(F.place("pin", name: "x"), "updatedBy", by: guest)], known)
         owner.pass()
         var theirs = try XCTUnwrap(owner.server.records(of: .mediaItem).first)
-        XCTAssertNil(theirs.string("placeID"))
+        XCTAssertEqual(theirs.string("placeID"), "pin", "a place is no secret, who named it is")
+        XCTAssertEqual(owner.server.records(of: .place).map(\.id), ["pin"])
+        XCTAssertFalse(owner.holds(guest))
         theirs["width"] = .int(7)
         theirs["updatedAt"] = .date(F.at(5))
         owner.save(theirs)
@@ -329,18 +331,18 @@ final class PartnerZoneViewTests: XCTestCase {
         }
     }
 
-    /// The zone never had a guest's place, so it says nothing about the one a
-    /// restored photo has: the partner's edit must not take that off.
-    func testARestoredPhotoKeepsItsPlaceWhenTheZoneHadNone() {
-        let named = owned(F.place("guests", name: "a guest's name"), "updatedBy", by: guest)
-        let library = InMemorySyncLocalStore([F.trip("t"), F.place("own", name: "own"), named, F.media("p", trip: "t", place: "own")]), view = view(library, known)
-        var edited = F.media("p", trip: "t", place: "own")
-        edited["placeID"] = nil
-        view.zoneVersion = { [edited] in $0 == edited.key ? edited : nil }
-        edited["width"] = .int(7)
-        XCTAssertTrue(view.applyCheckingPresence(edited))
-        XCTAssertEqual(library.record(for: photo)?.string("placeID"), "own")
-        XCTAssertEqual(library.record(for: photo)?["width"], SyncValue.int(7))
+    /// With the whole library shared, a place where only a guest's photo is
+    /// stays out, with what it lies in; one the owner has a photo at goes.
+    func testAPlaceWhereOnlyAGuestsPhotoIsStaysOut() {
+        var theirs = F.place("theirs", name: "x"), city = F.place("city", name: "their city")
+        (theirs["parentID"], city["updatedBy"]) = (.reference("city"), .string(guest))
+        let library = InMemorySyncLocalStore([
+            F.trip("t"), theirs, city, F.place("both", name: "both"), F.place("unused", name: "unused"), F.media("p", trip: "t", place: "both"),
+            owned(F.media("q", trip: "t", place: "theirs"), "ownerAccountID", by: guest), owned(F.media("r", trip: "t", place: "both"), "ownerAccountID", by: guest)
+        ])
+        let view = view(library, known), seen = view.visible(Array(library.records.values))
+        XCTAssertEqual(Set(seen.map(\.id)), ["t", "p", "both", "unused"])
+        XCTAssertNil(view.record(for: city.key))
     }
 
     /// A cover choice that names a guest's photo: each side keeps its own, and
@@ -364,8 +366,8 @@ final class PartnerZoneViewTests: XCTestCase {
         }
     }
 
-    /// Text that names a guest or their place without an account beside it.
-    func testCopiedWordsAndPlaceNamesOfAGuestStayOut() throws {
+    /// Words of a guest without an account beside them.
+    func testCopiedWordsOfAGuestStayOut() throws {
         var saved = F.media("p", trip: "t", place: "pin"), note = SyncRecord(type: .placeNote, id: "n", fields: [:])
         saved["dailySourceJSON"] = .string("words of the guest")
         note["placeName"] = .string("Guest Cafe")
@@ -377,12 +379,9 @@ final class PartnerZoneViewTests: XCTestCase {
         for _ in 0..<2 { owner.pass() }
         XCTAssertTrue(owner.holds("mine"))
         XCTAssertFalse(owner.holds("words of the guest"))
-        XCTAssertFalse(owner.holds("uest "))
+        XCTAssertEqual(owner.server.records(of: .placeNote).map { $0.string("placeName") }, ["Guest Cafe"], "a place's name is no secret")
+        XCTAssertFalse(owner.holds(guest))
         XCTAssertEqual(owner.library.record(for: photo), saved)
-        // A place of that name the partner may see: the note says nothing new.
-        owner.library.write(F.place("other", name: "guest cafe"))
-        owner.pass()
-        XCTAssertEqual(owner.server.records(of: .placeNote).count, 1)
     }
 
     /// Also what somebody made who got in through another's link.
@@ -405,7 +404,7 @@ final class PartnerZoneViewTests: XCTestCase {
         let view = view(library, known)
         for key in [photo, SyncRecordKey(.trip, "t")] {
             guard var shown = view.record(for: key) else { return XCTFail("\(key) is hidden") }
-            XCTAssertFalse(shown.fields.values.contains { ["pin", guest].contains($0.stringValue) || $0.canonicalText.contains("theirs") }, "\(key)")
+            XCTAssertFalse(shown.fields.values.contains { $0.stringValue == guest || $0.canonicalText.contains("theirs") }, "\(key)")
             shown["updatedAt"] = .date(F.at(9))
             view.apply(shown)
             var expected = key == photo ? mine : trip
@@ -437,7 +436,8 @@ final class PartnerZoneViewTests: XCTestCase {
     func testAnotherPersonsChapterStaysOut() {
         let library = InMemorySyncLocalStore([F.trip("t"), F.media("p", trip: "t"), F.memory("m", media: "p", text: "x", at: 1),
                                               SyncRecord(type: .milestoneDate, id: "d", fields: ["linkedTripID": .reference("t")])])
-        XCTAssertEqual(view(library, known, others: ["t"]).visible(Array(library.records.values)), [])
+        // The date itself is this person's: it goes without the chapter.
+        XCTAssertEqual(view(library, known, others: ["t"]).visible(Array(library.records.values)), [SyncRecord(type: .milestoneDate, id: "d")])
     }
 
     /// Today's partner is never taken for a guest, also when they were one.
