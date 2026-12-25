@@ -993,15 +993,16 @@ final class PhoneActions {
     }
 
     /// Ends every sitting of a box whose `remark` went to Daily only. Words
-    /// that were not in it go to `keep` first: nobody sent them, so they may
+    /// that are not exactly it go to `keep` first: nobody sent them, so they may
     /// neither stay in the memory nor be lost.
     func takeBackAfterDailySend(
         of remark: String, photoIDs: Set<String>, keep: (_ words: String, _ photoID: String) -> Void
     ) {
+        let sent: String = remark.trimmingCharacters(in: .whitespacesAndNewlines)
         for photoID in photoIDs.sorted() {
             if let session = writingSessions[photoID], session.wasEdited, let words = memoryDrafts[photoID],
                words != session.textAtStart, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !remark.contains(words.trimmingCharacters(in: .whitespacesAndNewlines)) {
+               words.trimmingCharacters(in: .whitespacesAndNewlines) != sent {
                 keep(words, photoID)
             }
             discardWritingForDailyQuickSend(for: photoID)

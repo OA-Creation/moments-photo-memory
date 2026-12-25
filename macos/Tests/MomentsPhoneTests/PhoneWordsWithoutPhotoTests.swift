@@ -306,7 +306,13 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
 
         // Words that did go out are not kept a second time.
         actions.updateDraft("one", for: "D0028")
-        actions.takeBackAfterDailySend(of: "one", photoIDs: ["D0028"]) { _, _ in XCTFail("was sent") }
+        actions.takeBackAfterDailySend(of: "one\n", photoIDs: ["D0028"]) { _, _ in XCTFail("was sent") }
+
+        // Their letters inside other words are not the words.
+        var kept: [String] = []
+        actions.updateDraft("Love", for: "D0028")
+        actions.takeBackAfterDailySend(of: "Lovely evening", photoIDs: ["D0028"]) { words, _ in kept.append(words) }
+        XCTAssertEqual(kept, ["Love"])
     }
 
     /// The first try from the sheet failed after the photo left.
