@@ -528,6 +528,44 @@ final class WritingPageStateTests: XCTestCase {
         XCTAssertTrue(normalSettle.shouldPlayPaperPlaneAndHaptic)
     }
 
+    /// The numbers of a pull at 80 points a second, as the simulator reported
+    /// them: a real pull down whose translation was still under one point.
+    func testAVerySlowPullDownClosesInsteadOfPaging() {
+        XCTAssertTrue(beginsClosing(translation: (0, 0.67), velocity: (0, 60)))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginPaging(translationX: 0, translationY: 0.67, velocityX: 0, velocityY: 60))
+        // No velocity reported: the translation decides, however small.
+        XCTAssertTrue(beginsClosing(translation: (0, 0.3), velocity: (0, 0)))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginPaging(translationX: 0, translationY: 0.3, velocityX: 0, velocityY: 0))
+    }
+
+    func testADragAwayFromTheEdgeEitherClosesOrPagesNeverBoth() {
+        let drags: [(x: Double, y: Double, closes: Bool, pages: Bool)] = [
+            (0, 60, true, false),
+            (80, 60, true, false),
+            (81, 60, false, true),
+            (-181, 0, false, true),
+            (40, -10, false, true),
+            (0, -60, false, false),
+        ]
+        for drag in drags {
+            let closes: Bool = beginsClosing(translation: (0, 0), velocity: (drag.x, drag.y))
+            let pages: Bool = PhotoZoomDismissPolicy.shouldBeginPaging(
+                translationX: 0, translationY: 0, velocityX: drag.x, velocityY: drag.y
+            )
+            XCTAssertEqual(closes, drag.closes, "\(drag)")
+            XCTAssertEqual(pages, drag.pages, "\(drag)")
+        }
+    }
+
+    private func beginsClosing(translation: (x: Double, y: Double), velocity: (x: Double, y: Double)) -> Bool {
+        PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: translation.x, translationY: translation.y,
+            velocityX: velocity.x, velocityY: velocity.y, isRightToLeft: false
+        )
+    }
+
     func testFallbackPanPolicyBlocksMultiTouchPinchZoomKeyboardSheetAndAllowsDownwardPull() {
         // Multi-touch, zero-touch, active touch-counter multi-touch, pinching, zoomed,
         // keyboard focus, and modal sheets all block fallback pull-down dismissal.

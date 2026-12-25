@@ -568,6 +568,28 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// A pull at 80 points a second closes the photo like any other: it used to
+    /// be refused because it had moved under a point when the pan asked.
+    func testAVerySlowPullDownClosesThePhoto() {
+        launch(open: "chapter/journeyC")
+        let photos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let photo: XCUIElement = photos.element(boundBy: 1)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "the chapter's second photo should show")
+        settle(0.6)
+        photo.tap()
+        let back: XCUIElement = expect("writing.back", "the photo page should open")
+        settle(0.8)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: XCUIGestureVelocity(80), thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.exists && photo.isHittable },
+            "a very slow pull down should close the photo"
+        )
+    }
+
     /// Apple Photos parity (items #7 & #8) end-to-end on iPhone 17 simulator:
     /// 1. Entry-aware paging scope: chapter entry pages within the chapter,
     ///    while Moments grid entry pages across the entire library in grid order
