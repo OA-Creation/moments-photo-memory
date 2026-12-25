@@ -13,10 +13,10 @@ enum SharePeopleDemo {
 
     static func make(_ mode: String, chapterIDs: [String]) -> FakePeopleSharing? {
         let since = Date(timeIntervalSince1970: 1_796_000_000)
-        // Everybody sees the second chapter, nobody the first, whose photos
-        // have the made-up faces.
+        // Newest first, as on the Chapters page. Everybody sees the second
+        // chapter, nobody the oldest, whose photos have the made-up faces.
         let few: Set<String> = Set(chapterIDs.dropFirst().prefix(1))
-        let first = SharedPerson(id: .first, state: .joined, accountID: "_first", tripIDs: Set(chapterIDs.dropFirst()), since: since, sync: .init())
+        let first = SharedPerson(id: .first, state: .joined, accountID: "_first", tripIDs: Set(chapterIDs.dropLast()), since: since, sync: .init())
         let guest = SharedPerson(id: .guest("mum"), state: .joined, accountID: "_mum", tripIDs: few, since: since, sync: .init())
         switch mode {
         case "people":

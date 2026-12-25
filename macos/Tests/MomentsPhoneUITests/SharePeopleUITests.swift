@@ -1,7 +1,8 @@
 import XCTest
 
 /// Sharing with chosen people, on made-up people (`SharePeopleDemo`). The
-/// first chapter's photos have faces; everybody sees the second, nobody the first.
+/// oldest chapter, the third on the page, has photos with faces and nobody
+/// sees it; everybody sees the second.
 final class SharePeopleUITests: PhoneUITestCase {
     private func open(_ mode: String, owner: String = "ownerSharing", more: [String] = []) {
         launch(language: "zh-Hans", more: [
