@@ -17,8 +17,9 @@ extension PhoneSyncWriter {
             let isInOwnZone: Bool, inOwnZone: String?
         }
         let places: Places
-        /// The own zone's reads before all of this was so.
-        let reads: Int
+        /// The own zone's reads, and iCloud's answers that there is no own
+        /// zone, before all of this was so.
+        let reads: Int, answers: Int
     }
 
     private struct TakeBack {
@@ -76,6 +77,7 @@ extension PhoneSyncWriter {
     /// Nil when nothing may be worked out now: what is queued then waits.
     private func takeBack() -> TakeBack? {
         awaitsOwnZone = false
+        noteOwnZoneKnown()
         let state = coordinator.state
         guard coordinator.zoneIsComplete, !state.isCatchingUpAfterRestore, !state.isConfirmingShareAfterRestore else { return nil }
         var hanging: [(record: SyncRecord, photo: SyncRecordKey)] = [], notes: [SyncRecord] = [], revisions: [SyncRecord] = []
@@ -183,7 +185,7 @@ extension PhoneSyncWriter {
         // Gone from the zone, the photo is no less private than it was.
         if let known, known.places == places || (!coordinator.isInZone(photo) && known.places.here == places.here
             && known.places.isInOwnZone == places.isInOwnZone && known.places.inOwnZone == places.inOwnZone) { return known }
-        return PrivatePhoto(places: places, reads: own?.completedReads() ?? 0)
+        return PrivatePhoto(places: places, reads: own?.completedReads() ?? 0, answers: answersBefore(own))
     }
 
     /// Two complete reads of the own zone that ended since, the second of which
@@ -191,9 +193,28 @@ extension PhoneSyncWriter {
     /// another device would have been read. Anything in doubt waits.
     private func agrees(_ found: PrivatePhoto, about photo: SyncRecordKey) -> Bool {
         guard let own = coordinator.ownZone else { return false }
-        if own.isMissing() { return false }
+        if own.isMissing() { return isAloneWithoutOwnZone(found, own) }
         return found.places.isInOwnZone && found.places.inOwnZone == found.places.here
             && own.completedReads() >= found.reads + 2
             && !own.knowsOnlyPart() && !own.isUnread(photo) && !own.missesUnknownRecords()
+    }
+}
+
+/// Whoever has only an iPhone has no own zone: that phone never makes one.
+/// Then no other device of theirs can have moved the photo, and the library
+/// here decides, once iCloud said in two passes that there is no such zone.
+/// Not on a phone that ever knew one: it was deleted, and says nothing.
+extension PhoneSyncWriter {
+    private func isAloneWithoutOwnZone(_ found: PrivatePhoto, _ own: SyncCoordinator.OwnZoneView) -> Bool {
+        !coordinator.state.knewOwnZone && own.missingAnswers() >= found.answers + 2
+    }
+
+    private func answersBefore(_ own: SyncCoordinator.OwnZoneView?) -> Int {
+        // The answer of the pass now running counts.
+        own.map { $0.missingAnswers() - ($0.isMissing() ? 1 : 0) } ?? 0
+    }
+
+    private func noteOwnZoneKnown() {
+        if coordinator.ownZone?.isKnown() == true { coordinator.state.noteOwnZoneKnown() }
     }
 }

@@ -24,14 +24,15 @@ final class PhoneGuestZoneModelTests: XCTestCase {
         let driver: InMemorySyncDriver
         let folder = SyncFixtures.temporaryFolder()
         let writer: PhoneSyncWriter?
-        /// Of a guest's iPhone: how often their own zone was read.
+        /// Of a guest's iPhone: how often their own zone was read, or iCloud
+        /// said that they have none.
         private var ownReads = 0
         /// Nil for what somebody else chose: all there is here.
         let trips: (() -> Set<String>)?
         let isGuestZone: Bool
 
         init(_ library: InMemorySyncLocalStore, view: SyncLocalStore, me: String, other: String, server: InMemorySyncServer,
-             isPhone: Bool, trips: (() -> Set<String>)?, ledger: (() -> GuestLedger)?, isGuestZone: Bool) throws {
+             isPhone: Bool, trips: (() -> Set<String>)?, ledger: (() -> GuestLedger)?, isGuestZone: Bool, hasOwnZone: Bool = true) throws {
             (self.library, self.trips, self.isGuestZone) = (library, trips, isGuestZone)
             let state = try SyncStateStore(folder: folder)
             coordinator = SyncCoordinator(
@@ -63,8 +64,10 @@ final class PhoneGuestZoneModelTests: XCTestCase {
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)
             guard isPhone, trips == nil else { return }
             coordinator.ownZone = .init(
-                version: { library.record(for: $0) }, completedReads: { [unowned self] in ownReads },
+                version: { hasOwnZone ? library.record(for: $0) : nil }, completedReads: { [unowned self] in hasOwnZone ? ownReads : 0 },
                 knowsOnlyPart: { false })
+            coordinator.ownZone?.isMissing = { !hasOwnZone }
+            coordinator.ownZone?.missingAnswers = { [unowned self] in hasOwnZone ? 0 : ownReads }
         }
 
         deinit { try? FileManager.default.removeItem(at: folder) }
@@ -126,7 +129,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
             let view = GuestZoneView(library: store, side: owner ? .owner : .guest, currentAccountID: me, otherAccountID: other)
             let trips: (() -> Set<String>)? = owner ? { ledgers.all[index].sharedTripIDs } : nil
             return try End(store, view: view, me: me, other: other, server: servers[index], isPhone: isPhone,
-                           trips: trips, ledger: owner ? { ledgers.all[index] } : nil, isGuestZone: true)
+                           trips: trips, ledger: owner ? { ledgers.all[index] } : nil, isGuestZone: true, hasOwnZone: seed % 2 == 0)
         }
         // Of each zone: the owner's iPhone, their Mac, and the other person.
         let phones = try [partnerEnd(isPhone: true)] + [0, 1].map { try guestEnd($0, owner: true, isPhone: true) }

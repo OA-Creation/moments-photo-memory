@@ -85,6 +85,10 @@ public final class SyncCoordinator {
         public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
         /// Whether iCloud just answered that there is no own zone to wait for.
         public var isMissing: () -> Bool = { false }
+        /// In how many passes since the own zone was last seen iCloud said so.
+        public var missingAnswers: () -> Int = { 0 }
+        /// Whether this device has read the own zone, or knows a record of it.
+        public var isKnown: () -> Bool = { false }
         /// Whether the own zone has records, unknown here, that could not be
         /// read: a photo it seems to lack may be one of them.
         public var missesUnknownRecords: () -> Bool = { false }

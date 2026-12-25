@@ -440,7 +440,7 @@ Change one only with the owner's answer.
   **A guest's iPhone takes back the guest's own photos** (`GuestTakeBack.swift`). A photo leaves the host's zone when it is on this phone, is the guest's own here and there, and is in no chapter that zone has.
   A chapter that nothing here knows yet does not count as private, and a photo missing on the phone is never a deletion: one deleted for good stays there until one of the guest's Macs syncs.
   Their own zone has to say the same, in two complete reads after the phone found it so; as long as it can't be read, was read in part or misses records, the photo waits, and passes go on asking.
-  A guest with only an iPhone has no own zone, so nothing leaves there yet.
+  A guest with only an iPhone has no own zone. Then the phone's library decides, once iCloud itself said in two passes that there is none; not during a restore, and not on a phone that ever knew one.
   What hangs off the photo goes as far as when a Mac does it: the guest's own words, voices and marks, the picture, and their own notes about a day or a place that only such photos kept there. The words of others stay, and so do places and tags.
   The removals are kept over a restart but wait for the own zone anew; a photo moved back before they left stays.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.

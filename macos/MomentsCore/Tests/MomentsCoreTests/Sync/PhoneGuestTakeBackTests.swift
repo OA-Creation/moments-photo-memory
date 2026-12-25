@@ -13,6 +13,7 @@ final class PhoneGuestTakeBackTests: XCTestCase {
         var trips: [String: String?] = [:]
         var lacks = Set<String>(), unread = Set<String>()
         var reads = 1, onlyPart = false, missesUnknown = false
+        var isMissing = false, answers = 0, isKnown = true
         /// Whether the next pass reads it.
         var isRead = true
     }
@@ -35,17 +36,20 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             coordinator.zoneIsComplete = false
             coordinator.voiceMemoriesEnabled = { true }
             coordinator.otherZonesHold = { key in
-                library.record(for: key).map { ($0.string("ownerAccountID") ?? $0.string("authorAccountID")) != host } == true
+                !own.isMissing && library.record(for: key).map { ($0.string("ownerAccountID") ?? $0.string("authorAccountID")) != host } == true
             }
             coordinator.ownZone = .init(
                 version: { key in
-                    guard !own.lacks.contains(key.id), var row = library.record(for: key) else { return nil }
+                    guard !own.isMissing, !own.lacks.contains(key.id), var row = library.record(for: key) else { return nil }
                     if key.type == .trip, row.string("updatedBy") == host { return nil }
                     if let trip = own.trips[key.id] { row.setReference("tripID", trip) }
                     return row
                 }, completedReads: { own.reads }, knowsOnlyPart: { own.onlyPart })
             coordinator.ownZone?.isUnread = { own.unread.contains($0.id) }
             coordinator.ownZone?.missesUnknownRecords = { own.missesUnknown }
+            coordinator.ownZone?.isMissing = { own.isMissing }
+            coordinator.ownZone?.missingAnswers = { own.answers }
+            coordinator.ownZone?.isKnown = { own.isKnown }
             writer = isPhone ? PhoneSyncWriter(guestZone: coordinator, ledger: { nil }, voiceMemoriesEnabled: { true }) : nil
             self.state = state
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)
@@ -55,7 +59,7 @@ final class PhoneGuestTakeBackTests: XCTestCase {
         /// over if something asks for it. Whether it was.
         @discardableResult
         func pass(isOwed: Bool = true, sends: Bool = true) -> Bool {
-            if own.isRead { own.reads += 1 }
+            if own.isMissing { own.answers += 1 } else if own.isRead { own.reads += 1 }
             driver.fetch()
             coordinator.settleDroppedAfterFetch { _ in false }
             if driver.server.isReachable { coordinator.zoneIsComplete = true }
@@ -426,9 +430,68 @@ final class PhoneGuestTakeBackTests: XCTestCase {
         }
     }
 
+    // MARK: Without an own zone
+
+    private func noOwnZone() -> OwnZone {
+        let own = OwnZone()
+        (own.isMissing, own.isKnown) = (true, false)
+        return own
+    }
+
+    /// The guest has only an iPhone, and iCloud says that there is no own
+    /// zone. The library here decides, in the second pass that hears so.
+    func testWithoutAnOwnZoneTheLibraryDecides() throws {
+        let scene = try scene(own: noOwnZone())
+        move(scene.library, to: "private")
+        scene.phone.pass()
+        XCTAssertTrue(isThere(scene), "One answer is not enough")
+        XCTAssertTrue(scene.phone.writer?.awaitsOwnZone == true)
+        XCTAssertTrue(scene.phone.pass(isOwed: false))
+        XCTAssertFalse(isThere(scene))
+        XCTAssertFalse(held(scene.server).contains("Memory/words"))
+    }
+
+    /// No answer is not that answer.
+    func testNoAnswerAboutTheOwnZoneMeansWait() throws {
+        let scene = try scene(own: noOwnZone())
+        scene.own.isMissing = false
+        scene.own.isRead = false
+        move(scene.library, to: "private")
+        for _ in 0..<6 { scene.phone.pass() }
+        XCTAssertTrue(isThere(scene))
+    }
+
+    /// A phone that ever knew an own zone, also before a restart, does not
+    /// take its absence for leave.
+    func testAnOwnZoneThatIsGoneSaysNothing() throws {
+        let scene = try scene()
+        (scene.own.isMissing, scene.own.isKnown) = (true, false)
+        move(scene.library, to: "private")
+        for _ in 0..<6 { scene.phone.pass() }
+        XCTAssertTrue(isThere(scene))
+        try scene.phone.coordinator.flush(force: true)
+        let again = try Device(scene.library, scene.server, scene.folder, scene.own, me: me, host: host)
+        for _ in 0..<6 { again.pass() }
+        XCTAssertTrue(isThere(scene))
+    }
+
+    /// One appears, made by a new Mac: from then on it has to agree.
+    func testAnOwnZoneThatAppearsDecidesAtOnce() throws {
+        let scene = try scene(own: noOwnZone())
+        move(scene.library, to: "private")
+        for _ in 0..<3 { scene.phone.pass(sends: false) }
+        (scene.own.isMissing, scene.own.isKnown) = (false, true)
+        scene.own.trips = ["mine": "chapter"]
+        for _ in 0..<6 { scene.phone.pass() }
+        XCTAssertTrue(isThere(scene))
+        scene.own.trips = [:]
+        for _ in 0..<4 { scene.phone.pass() }
+        XCTAssertFalse(isThere(scene))
+    }
+
     /// Not while the library is being restored.
     func testNothingGoesDuringARestore() throws {
-        for own in [OwnZone()] {
+        for own in [OwnZone(), noOwnZone()] {
             let scene = try scene(own: own), before = held(scene.server)
             move(scene.library, to: "private")
             try scene.phone.coordinator.flush(force: true)
@@ -439,5 +502,28 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             for _ in 0..<6 { again.pass() }
             XCTAssertEqual(held(scene.server), before)
         }
+    }
+
+    /// The board counts one answer a pass, and starts over once the zone is there.
+    func testTheBoardCountsPassesWithoutAnOwnZone() throws {
+        let board = PlaceBoard(), folders = (folder(), folder())
+        let accounts = SyncAccountMap(currentAccountID: me, partnerAccountID: host), library = InMemorySyncLocalStore()
+        let zone = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folders.0), database: .sharedDatabase, local: library)
+        let own = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folders.1), database: .privateDatabase, space: .own, local: library)
+        board.attach(own)
+        board.attach(zone, guests: true)
+        func seen() -> [Int] { [zone.ownZone?.missingAnswers() ?? -1, zone.ownZone?.isKnown() == true ? 1 : 0] }
+        board.noteOwnZoneMissing()
+        XCTAssertEqual(seen(), [0, 0], "Between passes")
+        for _ in 0..<2 {
+            board.beginPass()
+            for _ in 0..<3 { board.noteOwnZoneMissing() }
+            board.endPass()
+        }
+        XCTAssertEqual(seen(), [2, 0])
+        own.state.setBase(F.trip("private"), recordName: "trip", systemFields: nil)
+        XCTAssertEqual(seen(), [0, 1])
+        own.noteCompletedRead()
+        XCTAssertEqual(seen(), [0, 1])
     }
 }
