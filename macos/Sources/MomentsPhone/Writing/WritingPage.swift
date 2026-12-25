@@ -1794,6 +1794,7 @@ struct WritingPage: View {
                 guard newText != localDraftText else { return }
                 localDraftText = newText
                 localSittingPhotoID = deckPhoto.id
+                boxSittings.startAnew()
                 draftHasUnsavedEdits = true
                 localDeck?.typingContinued(for: deckPhoto)
                 scheduleLocalAutosave(for: deckPhoto)
@@ -2740,7 +2741,9 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
-        if !boxLostItsPhoto {
+        if boxLostItsPhoto {
+            boxSittings.startAnew()
+        } else {
             finishOtherSittings()
             boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
         }
@@ -3450,8 +3453,10 @@ struct WritingPage: View {
                 }
             }
             // All of this box goes, also from a photo that left meanwhile.
-            for id in Set(boxSittings.photoIDs + [writtenID].compactMap { $0 }) {
-                actions.discardWritingForDailyQuickSend(for: id)
+            actions.takeBackAfterDailySend(
+                of: remark, photoIDs: Set(boxSittings.photoIDs + [writtenID].compactMap { $0 })
+            ) { (words: String, photoID: String) in
+                quickSend.keepWordsLeftOut(words, photoID: photoID, otherPhotoIDs: samePhotoIDs)
             }
             boxSittings.begin(on: nil)
             if isLocalOnlyPhoto, let localDeck {
@@ -3460,6 +3465,7 @@ struct WritingPage: View {
             sentPlaneTrigger += 1
             dismiss()
         case .failure(let error):
+            boxSittings.sendFailed(on: writtenID)
             quickSendErrorMessage = WritingQuickSendActions.failureMessage(for: error)
             if error == .invalidRecipients {
                 isShowingRecipientPicker = true

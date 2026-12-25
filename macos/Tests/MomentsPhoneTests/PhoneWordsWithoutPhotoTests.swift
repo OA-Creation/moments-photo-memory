@@ -284,6 +284,44 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
         XCTAssertFalse(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: false, isOpen: isOpen))
     }
 
+    /// The photo left, and a send went out without the first words: "two"
+    /// typed afterwards, or the empty field. They leave the memory, not the phone.
+    func testWordsThatDidNotGoOutAreKeptOutsideTheMemory() throws {
+        let item: MediaItem = try XCTUnwrap(
+            context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "D0028" })).first
+        )
+        let actions: PhoneActions = session.actions
+        actions.updateDraft("one", for: "D0028")
+        XCTAssertTrue(actions.saveDraft(for: "D0028"))
+        try photoLeaves(item)
+        for remark in ["two", ""] {
+            var kept: [String] = []
+            if !actions.isWriting(photoID: "D0028") { actions.updateDraft("one", for: "D0028") }
+            actions.takeBackAfterDailySend(of: remark, photoIDs: ["D0028"]) { (words: String, photoID: String) in
+                kept.append("\(photoID): \(words)")
+            }
+            XCTAssertEqual(kept, ["D0028: one"], "sent: \(remark)")
+            XCTAssertFalse(try everyWord().contains("one"))
+        }
+
+        // Words that did go out are not kept a second time.
+        actions.updateDraft("one", for: "D0028")
+        actions.takeBackAfterDailySend(of: "one", photoIDs: ["D0028"]) { _, _ in XCTFail("was sent") }
+    }
+
+    /// The first try from the sheet failed after the photo left.
+    func testARetrySendsTheSameWordsAsTheFirstTry() {
+        var box = BoxSittings()
+        box.typed(on: "D0028")
+        box.sheetOpened(on: "D0028")
+        box.sendFailed(on: box.sending(shown: nil, fromSheet: true, isOpen: { _ in true }))
+        XCTAssertEqual(box.sending(shown: nil, fromSheet: false, isOpen: { _ in true }), "D0028", "send button")
+        box.sheetOpened(on: nil)
+        XCTAssertEqual(box.sending(shown: nil, fromSheet: true, isOpen: { _ in true }), "D0028", "another circle")
+        box.startAnew()
+        XCTAssertNil(box.sending(shown: nil, fromSheet: false, isOpen: { _ in true }), "typed on")
+    }
+
     /// The owner takes their photo out of the share: this person's words stay
     /// without it (`SyncModelApplier.delete`).
     private func photoLeaves(_ item: MediaItem) throws {
