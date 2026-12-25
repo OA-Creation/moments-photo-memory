@@ -534,6 +534,8 @@ jobs:
             || { echo "::error::Signed app does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
           [[ "$(entitlement com.apple.developer.weatherkit)" == "true" ]] \
             || { echo "::error::Signed app has no WeatherKit entitlement."; exit 1; }
+          grep -q "<string>InProcessOneTimeLinks</string>" "$RELEASE_OUT/entitlements.plist" \
+            || { echo "::error::Signed app has no one-time invitation links (iCloud extended share access)."; exit 1; }
           signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
           signed_aps_env="$(entitlement aps-environment)"
           [[ "${signed_container_env:-Production}" == "Production" ]] \

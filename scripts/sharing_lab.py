@@ -62,6 +62,9 @@ CONFIG_TEMPLATE = {
 # as "Retry after N seconds". The app answers with the error as CloudKit
 # writes it: <CKError 0x…: "Network Failure" (4/NSURLErrorDomain:-1005); …>.
 PASSING_CKERROR = re.compile(r'<CKError [^:>]*: ("[^"]*" \((?:3|4|6|7|23)/[^)]*\))')
+# CloudKit's words for a link that does not let this account in: no
+# permission, no such item or zone, the zone deleted, not a participant.
+REFUSED_CKERROR = re.compile(r'<CKError [^:>]*: "[^"]*" \((?:10|11|26|28|33)/')
 RETRY_AFTER = re.compile(r"Retry after ([0-9.]+) seconds")
 # The longest the app waits between the passes it tries by itself while its
 # Sharing page shows a problem such a pass can end (the last of
@@ -1373,7 +1376,7 @@ class InviteLinkScenario(Scenario):
             ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
             ("seed", "Synthetic trips on both Macs / 两边放入虚拟旅程", self.step_seed),
             ("plain-link", "The plain link, nobody added, is refused / 没加收件人的旧链接打不开", self.step_plain_link),
-            ("one-time-link", "Owner makes a link; sending again gives the same one / 生成链接，再发一次还是同一个",
+            ("one-time-link", "Owner makes a link, which ends an invitation by address; sending again gives the same one / 生成链接，按账号发过的旧邀请随之失效；再发一次还是同一个",
              self.step_one_time_link),
             ("own-link", "Owner opens it first: nothing changes / 自己先点开，什么都不变", self.step_own_link),
             ("accept", "Partner opens it, never named by the owner / 没填过账号的对方打开并加入", self.step_accept),
@@ -1385,12 +1388,12 @@ class InviteLinkScenario(Scenario):
         ]
 
     def refused(self, link: str, what: str) -> str:
-        """Opens `link` on the partner's Mac, which iCloud must refuse. The
-        network failing proves nothing, so that is tried again."""
+        """Opens `link` on the partner's Mac, which iCloud must refuse. Any
+        other error (the network, the account) proves nothing and fails."""
         try:
             self.send_retrying(self.partner, "accept", url=link)
         except LabError as error:
-            if PASSING_CKERROR.search(str(error)) or "no answer" in str(error) or "no longer running" in str(error):
+            if REFUSED_CKERROR.search(str(error)) is None:
                 raise
             phase = self.partner.send("ping").get("phase")
             if phase != "notShared":
@@ -1411,10 +1414,15 @@ class InviteLinkScenario(Scenario):
         return f"refused: {self.refused(plain, 'the plain link')}"
 
     def step_one_time_link(self) -> str:
+        # Invited by address first, as 1.2.0 did: that invitation must end,
+        # or two people could join, one with each.
+        by_address = self.send_retrying(self.owner, "invite", account=self.partner_account, trips="lab-trip-1").get("url")
+        if not by_address:
+            raise LabError("owner: the invitation by address gave no link")
         self.url = self.make_link()
         if self.make_link() != self.url:
             raise LabError("owner: sending the invitation again gave another link")
-        return "same link twice"
+        return f"same link twice; by address refused: {self.refused(by_address, 'the ended invitation by address')}"
 
     def step_own_link(self) -> str:
         assert self.url

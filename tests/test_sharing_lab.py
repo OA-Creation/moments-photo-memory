@@ -57,6 +57,8 @@ class FakeApp(threading.Thread):
     """Answers lab commands like SharingLabRemote, with sync against FakeCloud.
     `faults` switches off one behaviour to see the script report it."""
 
+    NOT_INVITED = 'refused: not invited <CKError 0x1: "Permission Failure" (10/2007)>'
+
     def __init__(self, folder, role, cloud, account, faults=(), pid=None):
         super().__init__(daemon=True)
         self.mailbox = Path(folder)
@@ -339,6 +341,8 @@ class FakeApp(threading.Thread):
                 c.zone = True
                 if op == 'inviteByLink' and (c.one_time is None or 'new-link-each-time' in self.faults):
                     c.links += 1
+                    if 'keeps-old-invitation' not in self.faults:
+                        c.invited = None
                     c.one_time = f'https://www.icloud.com/share/one-time-{c.links}'
             self.shared |= set(args['trips'].split(','))
             self.phase = 'invited'
@@ -352,7 +356,7 @@ class FakeApp(threading.Thread):
         if op == 'accept' and ('/one-time-' in args['url'] or args['url'].endswith('/plain')):
             with c.lock:
                 if args['url'] != c.one_time and 'any-link-opens' not in self.faults:
-                    raise RuntimeError('refused: not invited')
+                    raise RuntimeError(self.NOT_INVITED)
                 c.accepted = True
             self.phase = 'sharedPartner'
             return self.status()
@@ -362,7 +366,7 @@ class FakeApp(threading.Thread):
                 raise RuntimeError(f'refused: {self.account.upper()} is not a participant')
             with c.lock:
                 if c.invited != self.account or 'refuse-accept' in self.faults:
-                    raise RuntimeError('refused: not invited')
+                    raise RuntimeError(self.NOT_INVITED)
                 c.accepted = True
             self.phase = 'sharedPartner'
             return self.status()
@@ -813,6 +817,7 @@ class ScenarioTests(unittest.TestCase):
         for faults, step_name, expected in (
             (((), ('any-link-opens',)), 'plain-link', 'the plain link let her in'),
             ((('new-link-each-time',), ()), 'one-time-link', 'gave another link'),
+            ((('keeps-old-invitation',), ()), 'one-time-link', 'the ended invitation by address let her in'),
             ((('joins-own-share',), ()), 'own-link', 'opening his own link went from phase invited to sharedPartner'),
             ((('link-outlives-the-share',), ()), 'removed', 'the link of a share that ended let her in'),
         ):
@@ -825,13 +830,18 @@ class ScenarioTests(unittest.TestCase):
                 self.assertEqual(step.name, step_name)
                 self.assertIn(expected, step.detail)
 
-    def test_a_lost_connection_is_not_taken_for_a_refused_link(self):
-        owner, partner = self.start()
-        self.apps[1].fail_next['accept'] = [self.LOST] * 3
-        report = self.invite_link_scenario(owner, partner).run()
-        step = next(s for s in report.steps if s.name == 'plain-link')
-        self.assertEqual(step.status, 'failed')
-        self.assertIn('Network Failure', step.detail)
+    def test_a_lost_connection_or_an_app_not_ready_is_not_taken_for_a_refused_link(self):
+        for errors, expected in (([self.LOST] * 3, 'Network Failure'), (['Sharing is not ready yet.'], 'not ready')):
+            with self.subTest(expected=expected):
+                for app in self.apps:
+                    app.stopped.set()
+                    app.join(timeout=2)
+                owner, partner = self.start()
+                self.apps[-1].fail_next['accept'] = errors
+                report = self.invite_link_scenario(owner, partner).run()
+                step = next(s for s in report.steps if s.name == 'plain-link')
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
 
     # CloudKit's words, as the app answers them (20261206-203604 and -211615).
     LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '

@@ -307,7 +307,8 @@ there, try two accounts in one region before reading it as a bug in Moments.
 `scripts/sharing_lab.py run --scenario invite-link` checks the link itself, with the partner's account never given to the owner's app:
 
 1. The share's plain link, with nobody added, is refused on her Mac.
-2. The owner makes a one-time link; making it again gives the same link, so an earlier message keeps working.
+2. The owner invites her by address, as 1.2.0 did, then makes a one-time link: the invitation by address ends, so only one person can join.
+   Making the link again gives the same one, so an earlier message keeps working.
 3. The owner opens his own link first: he stays the owner, nothing changes, and the link is not used up.
 4. She opens it and joins, he sees it, and the shared trip arrives.
 5. He stops sharing: she is out, and the link is refused.

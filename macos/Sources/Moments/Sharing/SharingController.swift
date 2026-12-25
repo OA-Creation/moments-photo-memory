@@ -1584,28 +1584,35 @@ final class SharingController {
 
     private func oneTimeLink(for share: CKShare) async throws -> URL {
         guard let cloud else { throw SharingError.notReady }
-        let participants = share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
+        let plan = InvitationLinkPlan(for: share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
             InvitationLinkPlan.Participant(
                 id: participant.participantID,
                 isOwner: participant.role == .owner,
                 hasAccepted: participant.acceptanceStatus == .accepted,
-                waitsWithOneTimeLink: participant.acceptanceStatus == .pending
-                    && share.oneTimeURL(for: participant.participantID) != nil
+                isWaiting: participant.acceptanceStatus == .pending,
+                hasOneTimeLink: share.oneTimeURL(for: participant.participantID) != nil
             )
+        })
+        for participant in share.participants where plan.ended.contains(participant.participantID) {
+            share.removeParticipant(participant)
         }
-        let link: URL?
-        switch InvitationLinkPlan.plan(for: participants) {
-        case .shareLink:
-            link = share.url
-        case .sendAgain(let participantID):
-            link = share.oneTimeURL(for: participantID)
-        case .makeOneTimeLink:
+        var guestID: CKShare.Participant.ID?
+        switch plan.link {
+        case .share:
+            break
+        case .sentBefore(let participantID):
+            guestID = participantID
+        case .new:
             let guest = CKShare.Participant.oneTimeURLParticipant()
             guest.permission = .readWrite
             share.addParticipant(guest)
-            // The link exists only once iCloud has saved the participant.
-            link = try await saveShare(share, in: cloud).oneTimeURL(for: guest.participantID)
+            guestID = guest.participantID
         }
+        // A new link exists only once iCloud has saved its participant, and
+        // no link goes out while an ended invitation still works.
+        let changed = plan.link == .new || !plan.ended.isEmpty
+        let current = changed ? try await saveShare(share, in: cloud) : share
+        let link = guestID.map { current.oneTimeURL(for: $0) } ?? current.url
         guard let link else { throw SharingError.notReady }
         return link
     }
@@ -4339,6 +4346,15 @@ extension SharingController {
         guard let cloud else { throw SharingError.notReady }
         let share = try await makeShare(tripIDs: tripIDs)
         return try await labAddParticipant(account: account, to: share, in: cloud)
+    }
+
+    /// The link the Invite button hands out, or CloudKit's own error.
+    func labInviteByLink(tripIDs: Set<String>) async throws -> URL {
+        labLastFailure = nil
+        guard let url = await invitationLink(tripIDs: tripIDs) else {
+            throw SharingLabError.refused(labLastFailure.map { String(describing: $0) } ?? "no link")
+        }
+        return url
     }
 
     /// The share's own link with nobody added: what a chat app got from the
