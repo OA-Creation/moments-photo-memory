@@ -139,7 +139,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
     func testHighlightsScopeDefaultsAndPreservesCurrentSlideAcrossScopeSwitch() throws {
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 36)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
@@ -183,7 +183,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
     func testPlaybackProgressPauseResumeAndBackgroundPause() throws {
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 3)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
@@ -231,7 +231,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
     func testAdvanceToEndPagePreviousFromEndAndReplay() throws {
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 2)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
@@ -281,7 +281,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
     }
 
     func testPreviousOnFirstSlideDoesNotResetAutoplayDeadline() throws {
-        let player = try makeTestPlayer(backend: SpyAudioBackend(), cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: SpyAudioBackend(), cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 2)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let t0 = Date(timeIntervalSince1970: 1_760_510_000)
@@ -353,17 +353,17 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
         // Music selection and silent fallback for uncached gentleRain when network disabled.
         XCTAssertFalse(model.audioPlayer.isMuted)
-        XCTAssertEqual(model.audioPlayer.selectedTrack, .lightPiano)
-
-        model.selectTrack(.acousticGuitar)
         XCTAssertEqual(model.audioPlayer.selectedTrack, .acousticGuitar)
+
+        model.selectTrack(.lightPiano)
+        XCTAssertEqual(model.audioPlayer.selectedTrack, .lightPiano)
         XCTAssertFalse(model.isPlaying)
         XCTAssertEqual(backend.playedURLs.count, 1)
         model.togglePlayPause()
         XCTAssertTrue(model.isPlaying)
-        XCTAssertEqual(backend.playedURLs.last, player.cachedFileURL(for: .acousticGuitar))
+        XCTAssertEqual(backend.playedURLs.last, player.cachedFileURL(for: .lightPiano))
         XCTAssertEqual(backend.resumeCount, 0)
-        XCTAssertEqual(model.audioPlayer.state, .playing(.acousticGuitar))
+        XCTAssertEqual(model.audioPlayer.state, .playing(.lightPiano))
 
         model.selectTrack(.gentleRain)
         XCTAssertEqual(model.audioPlayer.selectedTrack, .gentleRain)
@@ -446,7 +446,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
     func testSlideshowViewAndCoverButtonConstructInLightAndDarkAppearances() throws {
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 3)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let model = PhoneChapterSlideshowModel(
@@ -506,7 +506,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
     func testAutoAdvancePreservesImmersiveModeAndIdleTimeoutIsThreeSeconds() throws {
         XCTAssertEqual(PhoneChapterSlideshowPolicy.controlsIdleSeconds, 3.0, accuracy: 0.001)
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 3)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
@@ -607,7 +607,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
     func testVoiceOverAndAirPlayPickerSuppressIdleAutoHide() throws {
         let backend = SpyAudioBackend()
-        let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano])
+        let player = try makeTestPlayer(backend: backend, cachedTracks: [.acousticGuitar])
         let trip = makeTrip(photoCount: 2)
         let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
 
