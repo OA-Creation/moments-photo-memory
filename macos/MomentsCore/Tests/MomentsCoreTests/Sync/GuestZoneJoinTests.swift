@@ -24,6 +24,34 @@ final class GuestZoneJoinTests: XCTestCase {
             XCTAssertEqual(try JSONDecoder().decode(GuestLedger.self, from: JSONEncoder().encode(merged)).everyoneEverIn, everyone)
         }
         XCTAssertEqual(GuestLedger.merge(one, two), .merge(two, one))
+        // Written without the field, and nothing to write in it.
+        let alone = GuestLedger.joined(guest), data = try JSONEncoder().encode(alone)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("strangers"))
+        XCTAssertEqual(try JSONDecoder().decode(GuestLedger.self, from: data), alone)
+        XCTAssertEqual(GuestLedger.merge(alone, alone), alone)
+    }
+
+    /// The owner shares with guests alone, so no `moments-shared` answers.
+    /// This device lost what it knew of the own zone, and edited a photo that
+    /// went private elsewhere: private wins over the later edit.
+    func testPrivateWinsWithGuestsAlone() throws {
+        for isTold in [true, false] {
+            let folder = F.temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var here = F.media("p", trip: "with-guest"), there = F.media("p", trip: "private")
+            here.set("updatedAt", F.at(30))
+            there.set("updatedAt", F.at(20))
+            let local = InMemorySyncLocalStore([F.trip("private"), F.trip("with-guest"), here])
+            let own = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount), state: try SyncStateStore(folder: folder),
+                                      database: .privateDatabase, space: .own, local: local)
+            if isTold { own.isSharedWithGuest = { $0 == "with-guest" } }
+            let server = InMemorySyncServer(), driver = InMemorySyncDriver(coordinator: own, server: server)
+            own.updateSharedKeys(Set(local.records.keys))
+            own.localRecordChanged(photo)
+            _ = server.save(own.accounts.toWire(there), recordName: SyncRecordName.make(type: .mediaItem, id: "p"), systemFields: nil)
+            driver.fetch()
+            XCTAssertEqual(local.record(for: photo)?.string("tripID"), isTold ? "private" : "with-guest")
+        }
     }
 
     // MARK: The own zone and the flag
@@ -37,7 +65,6 @@ final class GuestZoneJoinTests: XCTestCase {
             let local = InMemorySyncLocalStore([F.trip("private"), F.trip("with-guest"), F.trip("old"), F.media("p", trip: "old")])
             let own = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount), state: try SyncStateStore(folder: folder.appendingPathComponent("own")),
                                       database: .privateDatabase, space: .own, local: local)
-            own.sharedZoneVersion = { _ in nil }
             if isTold { own.isSharedWithGuest = { $0 == "with-guest" } }
             let server = InMemorySyncServer(), driver = InMemorySyncDriver(coordinator: own, server: server)
             own.updateSharedKeys(Set(local.records.keys))

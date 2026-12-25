@@ -809,18 +809,19 @@ public final class SyncCoordinator {
     /// Nil: neither rule applies, and the later change decides. Without a
     /// common version, the shared zone's says where the photo was.
     private func settledPlace(_ mine: SyncRecord, server: SyncRecord, base: SyncRecord?) -> SyncRecord? {
-        guard space == .own, let sharedZoneVersion, mine.type == .mediaItem, !state.isCatchingUpAfterRestore,
+        // With guests alone there is no other zone to ask, but places settle.
+        guard space == .own, sharedZoneVersion != nil || isSharedWithGuest != nil, mine.type == .mediaItem, !state.isCatchingUpAfterRestore,
               accounts.role(of: server.fields["ownerAccountID"]?.stringValue) == .me else { return nil }
         let here = ref(mine, "tripID"), there = ref(server, "tripID")
         guard here != there else { return nil }
-        let common = base ?? sharedZoneVersion(mine.key)
+        let common = base ?? sharedZoneVersion?(mine.key)
         if let common {
             if ref(common, "tripID") == there { return mine }
             if ref(common, "tripID") == here { return server }
         }
         if isShared(tripID: here) { return isShared(tripID: there) ? nil : server }
         // A trip made and shared on another device may not be known here yet.
-        let maybe = there.map { SyncRecordKey(.trip, $0) }.map { local.record(for: $0) == nil || sharedZoneVersion($0) != nil } ?? false
+        let maybe = there.map { SyncRecordKey(.trip, $0) }.map { local.record(for: $0) == nil || sharedZoneVersion?($0) != nil } ?? false
         guard isShared(tripID: there) || maybe else { return nil }
         // An old copy that knows neither zone is no move.
         return common != nil || Self.changedLater(mine, than: server) ? mine : nil
