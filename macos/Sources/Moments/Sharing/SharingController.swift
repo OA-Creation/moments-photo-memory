@@ -175,6 +175,9 @@ final class SharingController {
     @ObservationIgnored private var endingPlaces: Task<Bool, Never>?
     /// The owner's share could not be read, or someone who left is still on it.
     @ObservationIgnored private var ownerShareNeedsReading = false
+    /// A link into today's share waits for somebody, by the last look at the
+    /// share. The settings still name whoever left it before.
+    private var firstLinkWaits = false
     @ObservationIgnored private var ownerShareReads = 0
     /// Leaving or ending the share is under way; its buttons wait.
     private(set) var isExiting = false {
@@ -408,6 +411,8 @@ final class SharingController {
     /// made from. Nil while there is nobody but the person in `moments-shared`.
     @ObservationIgnored private var guestBoard: GuestBoard?
     @ObservationIgnored private var guestPlan: GuestPlan?
+    /// The next try to read a zone somebody left.
+    @ObservationIgnored private var guestReread: Task<Void, Never>?
     @ObservationIgnored private var guestMatch: Task<Void, Never>?
     /// Today's share was just made, and its engines are being.
     @ObservationIgnored private var isMakingShareEngines = false
@@ -1618,6 +1623,7 @@ final class SharingController {
             }
             let url: URL = try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
             unlinkedShare = nil
+            firstLinkWaits = true
             return url
         } catch {
             if !(error is CancellationError) { noteFailure(error) }
@@ -1863,7 +1869,7 @@ final class SharingController {
     }
 
     @discardableResult
-    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false) -> Bool {
+    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false, joining other: OwnerSharingScopeLedger? = nil) -> Bool {
         guard settings.role == .owner, let container = modelContainer else { return false }
         let ctx = ModelContext(container)
         let existing = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ctx)
@@ -1881,6 +1887,14 @@ final class SharingController {
             ledger = OwnerSharingScopeLedger(shareEpoch: effectiveEpoch)
         }
         ledger.record(tripIDs: tripIDs, shared: shared, at: now)
+        if let other {
+            // Chapters from before the ledger count as shared since the share was made.
+            for tripID in other.entries.keys where ledger.entries[tripID] == nil && sharedTripIDs.contains(tripID) {
+                ledger.record(tripID: tripID, shared: true, at: settings.sharingSince ?? .distantPast)
+            }
+            ledger.join(other)
+            if ledger == existing { return true }
+        }
         do {
             guard try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: now),
                   ctx.saveOrReport() else { return false }
@@ -2297,6 +2311,7 @@ final class SharingController {
         }
         invalidateTranslationsForReset()
         settings = SyncStateStore.Settings()
+        firstLinkWaits = false
         do {
             try settingsStore?.saveSettings(settings)
         } catch {
@@ -2518,6 +2533,7 @@ final class SharingController {
         guard isStillThisOwner() else { return }
         // A read begun meanwhile, for a newer change, clears this itself.
         if read == ownerShareReads { ownerShareNeedsReading = !placesEnded }
+        if case .sentBefore = InvitationLinkPlan(for: planParticipants(of: share)).link { firstLinkWaits = true } else { firstLinkWaits = false }
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -3113,10 +3129,15 @@ final class SharingController {
     var firstPerson: SharedPerson? {
         guard let role = settings.role else { return nil }
         let isOwner: Bool = role == .owner
-        let state: SharedPerson.State = isExiting ? .closing : phase == .invited ? .waiting : .joined
+        // Known by name and no longer in: they left. Unless a link was sent
+        // into the same share since, from another device or an older page:
+        // that one waits, and is nobody's yet.
+        let isWaiting: Bool = isOwner && phase == .invited
+        let hasLeft: Bool = isWaiting && settings.partnerAccountID != nil && !firstLinkWaits
+        let state: SharedPerson.State = isExiting ? .closing : hasLeft ? .left : phase == .invited ? .waiting : .joined
         return SharedPerson(
             id: .first, state: state, isMine: isOwner,
-            accountID: isOwner ? settings.partnerAccountID : settings.partnerAccountID ?? settings.zoneOwnerName,
+            accountID: isOwner ? (isWaiting && !hasLeft ? nil : settings.partnerAccountID) : settings.partnerAccountID ?? settings.zoneOwnerName,
             tripIDs: isOwner ? sharedTripIDs : syncedSharedTripIDs,
             since: settings.sharingSince, sync: SharedPerson.Sync(sync)
         )
@@ -3150,7 +3171,7 @@ final class SharingController {
         guard let cloud else { return nil }
         guestCloud = LiveGuestZoneCloud(container: cloud)
         #endif
-        return GuestInvitations.Account(
+        var account = GuestInvitations.Account(
             accountID: current.id, folder: current.folder,
             cloud: guestCloud, ledgers: StoredGuestLedgers(container: modelContainer),
             register: { [weak self] (id: String) in await self?.registerGuestZone(id) },
@@ -3158,8 +3179,24 @@ final class SharingController {
             isFirst: { [weak self] (account: String) async throws -> Bool in
                 try await self?.isFirstPerson(account) ?? false
             },
-            addToFirst: { [weak self] (tripIDs: Set<String>) throws in try self?.shareWithFirstPerson(tripIDs) }
+            addToFirst: { [weak self] (scope: OwnerSharingScopeLedger) throws in try self?.shareWithFirstPerson(scope) }
         )
+        account.stopSyncing = { [weak self] (id: String) in await self?.unregisterGuestZone(id) }
+        account.stopSyncingHost = { [weak self] (id: String, host: GuestZoneIndex.Host) in await self?.unregisterHostZone(id, host) }
+        account.syncHost = { [weak self] (id: String) in await self?.registerHostZone(id) }
+        account.holdSends = { [weak self] (id: String, isHeld: Bool) in
+            await self?.privateEngine?.holdGuestZone(zoneID: LiveGuestZoneCloud.zoneID(id), isHeld)
+        }
+        account.wasReadWhileHeld = { [weak self] (id: String) async -> Bool in
+            await self?.privateEngine?.wasReadWhileHeld(zoneID: LiveGuestZoneCloud.zoneID(id)) ?? false
+        }
+        account.readAgain = { [weak self] (tries: Int) in self?.readGuestZonesAgain(tries: tries) }
+        account.first = { [weak self] () -> (accountID: String, since: Date)? in
+            guard let first = self?.firstPerson, first.isMine, first.state == .joined,
+                  let account = first.accountID, let since = first.since else { return nil }
+            return (account, since)
+        }
+        return account
     }
 
     func isThisPerson(_ account: String?) -> Bool { account != nil && account == accounts?.currentAccountID }
@@ -3179,10 +3216,38 @@ final class SharingController {
         } ?? false
     }
 
-    private func shareWithFirstPerson(_ tripIDs: Set<String>) throws {
-        guard let first = firstPerson, first.isMine, first.state != .closing else { throw PeopleSharingProblem.changed }
-        for tripID in tripIDs.subtracting(sharedTripIDs).sorted() {
-            guard setTripIfKept(tripID, shared: true) else { throw PeopleSharingProblem.notReady }
+    private func shareWithFirstPerson(_ scope: OwnerSharingScopeLedger) throws {
+        guard let first = firstPerson, first.isMine, first.state != .closing, let store = settingsStore else {
+            throw PeopleSharingProblem.changed
+        }
+        guard recordOwnerSharingScope(tripIDs: [], shared: true, joining: scope), let container = modelContainer,
+              let ledger = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)) else {
+            throw PeopleSharingProblem.notReady
+        }
+        let changed: [String] = scope.entries.keys.sorted().filter { (tripID: String) -> Bool in
+            ledger.sharedTripIDs.contains(tripID) != sharedTripIDs.contains(tripID)
+        }
+        guard !changed.isEmpty else { return }
+        for tripID in changed {
+            let isShared: Bool = ledger.sharedTripIDs.contains(tripID)
+            settings.scope = isShared ? settings.scope.adding(tripID: tripID) : settings.scope.removing(tripID: tripID)
+            if phonePushOnly {
+                if isShared { pendingPhoneShareTrips.insert(tripID) } else { pendingPhoneShareTrips.remove(tripID) }
+            }
+        }
+        if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+        try? store.saveSettings(settings)
+        scheduleSync(after: 0)
+    }
+
+    /// One at a time, and never in the way of a sync that is due sooner.
+    private func readGuestZonesAgain(tries: Int) {
+        guard guestReread == nil else { return }
+        let seconds: Double = tries == 0 ? 0 : min(60 * pow(2, Double(min(tries, 6) - 1)), 1800)
+        guestReread = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            self?.guestReread = nil
+            self?.scheduleSync(after: 0, readZone: true)
         }
     }
 
@@ -3457,6 +3522,120 @@ final class SharingController {
             MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
         }
         scheduleSync(after: 0)
+    }
+
+    /// This zone alone; its folder keeps the queue and how far it got.
+    private func unregisterGuestZone(_ id: String) async {
+        // One that is running may still add this zone from its older list.
+        await guestMatch?.value
+        guard let engine = privateEngine else { return }
+        do { try await engine.unregisterGuestSlot(zoneID: LiveGuestZoneCloud.zoneID(id)) } catch {
+            MomentsLog.error(.sharing, "guest-slot-not-unregistered", error: error)
+        }
+    }
+
+    /// The same for a zone this person is a guest in.
+    private func unregisterHostZone(_ id: String, _ host: GuestZoneIndex.Host) async {
+        await guestMatch?.value
+        do { try await sharedEngine?.unregisterGuestSlot(zoneID: Self.hostZoneID(id, host)) } catch {
+            MomentsLog.error(.sharing, "guest-slot-not-unregistered", error: error)
+        }
+    }
+
+    private func registerHostZone(_ id: String) async {
+        // Engines being built anew find the zone in the index.
+        guard ownZoneKey != nil, let engine = sharedEngine, let folder = settingsStore?.folder else { return }
+        for registration in hostRegistrations(folder: folder) where GuestZone.id(fromZoneName: registration.zoneID.zoneName) == id {
+            do { try await engine.registerGuestSlot(registration) } catch {
+                MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
+            }
+        }
+        scheduleSync(after: 0, readZone: true)
+    }
+
+    // MARK: Leaving, with or without sending first
+
+    /// The iPhone has no writer for these zones yet: what is written there
+    /// goes to the own zone, and whether a Mac passed it on is not known.
+    func unsentChanges(toHost id: String) async -> Int? {
+        guard !phonePushOnly, let zoneID = hostZoneID(of: id) else { return nil }
+        // Sends held during the comparison are due again.
+        defer { scheduleSync(after: 2) }
+        return await countedUnsent(in: zoneID)
+    }
+
+    private func countedUnsent(in zoneID: CKRecordZone.ID) async -> Int? {
+        if let count = await unsentCount(in: zoneID) { return count }
+        // Not read since the start, or in the middle of a read.
+        await syncAndWait(readZone: true)
+        return await unsentCount(in: zoneID)
+    }
+
+    /// Sends what waits for this zone; as ``leave(sendingFirst:)`` does for
+    /// today's. Returns what is left, nil when that can't be told.
+    func sendToHost(_ id: String) async -> Int? {
+        guard !phonePushOnly, let zoneID = hostZoneID(of: id) else { return nil }
+        // Queues the edits of the last moments: only what is queued is let go.
+        guard await countedUnsent(in: zoneID) != nil else { return nil }
+        await sharedEngine?.tryNow()
+        await sharedEngine?.finishWords(zoneID: zoneID)
+        await syncAndWait()
+        return await unsentCount(in: zoneID)
+    }
+
+    private func hostZoneID(of id: String) -> CKRecordZone.ID? {
+        guard let folder = settingsStore?.folder,
+              let host = try? GuestZoneIndex.load(accountFolder: folder).hosts[id], host.endedAt == nil else { return nil }
+        return Self.hostZoneID(id, host)
+    }
+
+    /// Compares the library with the zone first. The changes noted since the
+    /// last pass stay noted, as the other engine needs them too.
+    private func unsentCount(in zoneID: CKRecordZone.ID) async -> Int? {
+        guard let engine = sharedEngine else { return nil }
+        reconcilesInFlight += 1
+        await engine.owesComparison(zoneID: zoneID)
+        await engine.reconcile(sharingScope: nil, localChanges: unsyncedChanges)
+        reconcilesInFlight -= 1
+        await reconcilesFinished()
+        return await engine.unsentCount(zoneID: zoneID)
+    }
+
+    /// Today's way of leaving `moments-shared`, answered as the pages ask.
+    func leaveFirstPerson(sendingFirst: Bool) async throws {
+        guard settings.role == .participant, settings.zoneOwnerName != nil else { throw PeopleSharingProblem.changed }
+        guard !isExiting else { throw PeopleSharingProblem.notReady }
+        await leave(sendingFirst: sendingFirst)
+        try throwExitProblem()
+    }
+
+    /// Whether somebody opened the link into `moments-shared` by now.
+    func firstPersonIsIn() async throws -> Bool {
+        do {
+            let share: CKShare? = try await whileSharingStaysAsItIs { try await self.ownerShare() }
+            return share?.participants.contains { (participant: CKShare.Participant) -> Bool in
+                participant.role != .owner && participant.acceptanceStatus == .accepted
+            } ?? false
+        } catch { throw PeopleSharingProblem(error) }
+    }
+
+    /// Today's way of ending `moments-shared`, answered as the pages ask.
+    func stopSharingWithFirstPerson() async throws {
+        guard settings.role == .owner else { throw PeopleSharingProblem.changed }
+        guard !isExiting else { throw PeopleSharingProblem.notReady }
+        await stopSharing()
+        try throwExitProblem()
+    }
+
+    /// The problem is told once, here.
+    private func throwExitProblem() throws {
+        guard let exitProblem else { return }
+        clearExitProblem()
+        switch exitProblem {
+        case .offline: throw PeopleSharingProblem.offline
+        case .refused: throw PeopleSharingProblem.refused
+        case .unsent(let count): throw PeopleSharingProblem.unsent(count)
+        }
     }
 
     private func guestLedgerChanged(_ id: String) {
@@ -4289,6 +4468,10 @@ final class SharingController {
             ownPreviewTransport = nil
             return
         }
+
+        // Another step may have made engines while these were stopping; then
+        // the next time. The iPhone has no writer for these zones yet.
+        if !phonePushOnly, privateEngine == nil, sharedEngine == nil { guestSharing.clearEnded(in: modelContainer) }
 
         // Before the engines: `moments-shared` must know who else there is.
         prepareGuestBoard(folder: folder)

@@ -271,6 +271,7 @@ public final class SyncStateStore {
     private static let heldBackFileName = "held-back.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
+    private static let refusedFileName = "refused.json"
 
     private struct ZoneDeletionMark: Codable {
         var pending = true
@@ -332,6 +333,7 @@ public final class SyncStateStore {
             // Both sides of every zone shared with one more person.
             let guests = folder.appendingPathComponent("guests", isDirectory: true)
             if fileManager.fileExists(atPath: guests.path) {
+                try GuestZoneIndex.libraryIsReplaced(accountFolder: folder)
                 keptFolders.insert("guests")
                 engines += try fileManager.contentsOfDirectory(atPath: guests.path).sorted()
                     .filter { $0.hasPrefix("with-") || $0.hasPrefix("from-") }
@@ -379,7 +381,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName
+        firstSavesFileName, refusedFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -408,6 +410,9 @@ public final class SyncStateStore {
             rebuildingEmptyLibrary: mark == nil || mark?.rebuildingEmptyLibrary == true
         ), in: folder)
     }
+
+    /// A folder with what some zone holds, or one that has to be read again.
+    static func isEngineFolder(_ names: [String]) -> Bool { names.contains("bases") || names.contains(restoredFileName) }
 
     private static func writeMark(_ mark: RestoreMark, in folder: URL) throws {
         try encoder.encode(mark).write(to: folder.appendingPathComponent(restoredFileName), options: .atomic)
@@ -870,6 +875,27 @@ public final class SyncStateStore {
         updateNameMapping(type: record.type, recordName: recordName, key: record.key)
     }
 
+    /// What the zone holds and the library did not take, by record name: the
+    /// photo is there already as somebody else's. No base says so.
+    private var refused: [String: SyncRecordKey]?
+    private var refusedChanged = false
+
+    private func readRefused() throws -> [String: SyncRecordKey] {
+        let url = folder.appendingPathComponent(Self.refusedFileName)
+        guard fileManager.fileExists(atPath: url.path) else { return [:] }
+        return try Self.decoder.decode([String: SyncRecordKey].self, from: readDataStrict(at: url))
+    }
+
+    /// `key` nil: the zone holds it no more, or the library took it. A file
+    /// that can't be read is left alone, so ``everyKeyHeld()`` keeps throwing.
+    func noteRefused(_ key: SyncRecordKey?, type: SyncRecordType, recordName: String) {
+        if refused == nil { refused = try? readRefused() }
+        let name = Self.nameKey(type, recordName)
+        guard refused != nil, refused?[name] != key else { return }
+        refused?[name] = key
+        refusedChanged = true
+    }
+
     public func removeBase(_ key: SyncRecordKey) {
         let index = Self.shardIndex(key)
         var contents = shard(index)
@@ -918,6 +944,21 @@ public final class SyncStateStore {
         var keys: [SyncRecordKey] = []
         for index in 0..<Self.shardCount {
             keys.append(contentsOf: shard(index).values.map(\.record.key))
+        }
+        return keys
+    }
+
+    /// Everything the zone holds for all that is known on disk, where the next
+    /// engine starts, also what the library refused. Throws when a part can't
+    /// be read: ``allBaseKeys()`` leaves that part out without a word.
+    func everyKeyHeld() throws -> Set<SyncRecordKey> {
+        let bases = folder.appendingPathComponent("bases", isDirectory: true)
+        var keys = Set(try readRefused().values)
+        guard fileManager.fileExists(atPath: bases.path) else { return keys }
+        let files = Set(try fileManager.contentsOfDirectory(atPath: bases.path))
+        for index in 0..<Self.shardCount where files.contains(Self.shardFileName(index)) {
+            let entries = try Self.decoder.decode([String: BaseEntry].self, from: readDataStrict(at: shardURL(index)))
+            keys.formUnion(entries.values.map(\.record.key))
         }
         return keys
     }
@@ -1145,6 +1186,10 @@ public final class SyncStateStore {
     /// Writes the shards changed since the last flush. Call it before saving
     /// the engine state that acknowledges the same fetch.
     public func flushBases() throws {
+        if refusedChanged, let refused {
+            try writeAtomically(Self.encoder.encode(refused), to: folder.appendingPathComponent(Self.refusedFileName))
+            refusedChanged = false
+        }
         for index in dirtyShards.sorted() {
             let data = try Self.encoder.encode(baseLRU.entries[index] ?? [:])
             try writeAtomically(data, to: shardURL(index))
@@ -1233,6 +1278,8 @@ public final class SyncStateStore {
         legacyNamesChecked = false
         restoreStage = RestoreStage.none
         restoredAtValue = nil
+        refused = nil
+        refusedChanged = false
         if fileManager.fileExists(atPath: folder.path) {
             try fileManager.removeItem(at: folder)
         }

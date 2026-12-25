@@ -190,6 +190,7 @@ Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
+Sharing/EndedHostZone+Library.swift
 Sharing/GuestSharingManager.swift
 Sharing/NotificationCategories.swift
 Sharing/OnDemandCloudMediaStore.swift
