@@ -1501,7 +1501,7 @@ extension MomentsApp {
                     let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
                     if previews.data(mediaID: key) == nil,
                        let data = Self.makeSyntheticDailyPreviewJPEG(r: 0.70, g: 0.76, b: 0.84, width: width, height: height) {
-                        _ = try? previews.write(data, mediaID: key)
+                        _ = try? previews.write(data, mediaID: key, from: .own)
                     }
                 }
             }
@@ -1514,7 +1514,7 @@ extension MomentsApp {
                 let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
                 if previews.data(mediaID: key) == nil,
                    let data = Self.makeSyntheticDailyPreviewJPEG(r: rgb.0, g: rgb.1, b: rgb.2) {
-                    _ = try? previews.write(data, mediaID: key)
+                    _ = try? previews.write(data, mediaID: key, from: .own)
                 }
             }
         }

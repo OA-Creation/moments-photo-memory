@@ -241,6 +241,6 @@ extension CloudSyncEngine {
             seen.append(held)
             keys.insert(key)
         }
-        return (seen, keys)
+        return (withKeptPreviews(seen, keys: &keys, in: slot), keys)
     }
 }

@@ -213,7 +213,7 @@ final class ShareExtensionInbox {
 
             if usesDaily {
                 let previewKey = SharedPreview.dailyMomentPreviewKey(momentID: itemID)
-                _ = try previews.write(rendered.data, mediaID: previewKey)
+                _ = try previews.write(rendered.data, mediaID: previewKey, from: .own)
                 writtenPreviewKeys.append(previewKey)
                 guard let recipient = batch.identity?.share else { return (0, 0, false) }
                 try previews.bindInboxDaily(itemID, to: recipient)
@@ -225,7 +225,7 @@ final class ShareExtensionInbox {
                 ))
                 dailyIDs.append(itemID); imported += 1
             } else {
-                _ = try previews.write(rendered.data, mediaID: itemID)
+                _ = try previews.write(rendered.data, mediaID: itemID, from: .own)
                 writtenPreviewKeys.append(itemID)
                 let item = MediaItem(
                     id: itemID, captureDate: captureDate, kind: .photo,

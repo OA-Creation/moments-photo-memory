@@ -307,7 +307,39 @@ struct SharedPreviewFiles {
         return (try? Data(contentsOf: inboxReceipt(id))) == Data(generation.utf8)
     }
 
-    func write(_ data: Data, mediaID: String) throws -> URL {
+    /// Whose picture a file is. Kept with the file, because the photo's ID
+    /// does not say it: two people may have the same file.
+    enum Origin {
+        /// Made from this person's own file, on this or another device of theirs.
+        case own
+        /// Came with another person's photo.
+        case another
+        /// Came before its photo. Held as another's until the photo is there.
+        case undecided
+    }
+
+    private static let anotherMark = "com.momentsphotomemory.picture-of-another-person"
+    private static let decided = UInt8(ascii: "1"), undecided = UInt8(ascii: "?")
+
+    /// Whether the file is marked as another person's picture. A mark that
+    /// cannot be read counts. False when there is no file.
+    func isFromAnother(mediaID: String) -> Bool {
+        if getxattr(url(mediaID: mediaID).path, Self.anotherMark, nil, 0, 0, 0) >= 0 { return true }
+        return errno != ENOATTR && errno != ENOENT
+    }
+
+    /// The photo of an undecided file came, and is this person's.
+    func settleAsOwn(mediaID: String) {
+        let path = url(mediaID: mediaID).path
+        var mark: UInt8 = 0
+        guard getxattr(path, Self.anotherMark, &mark, 1, 0, 0) == 1, mark == Self.undecided else { return }
+        removexattr(path, Self.anotherMark, 0)
+    }
+
+    /// The only way a picture gets into the folder, so each one says whose it
+    /// is. The mark is on the file before it takes its name: there is never a
+    /// moment with another person's picture and no mark.
+    func write(_ data: Data, mediaID: String, from origin: Origin) throws -> URL {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
         if SharedPreview.isOnDemandMediaKey(mediaID) {
             return try OnDemandCloudMediaStore.storePayloadInCache(
@@ -323,8 +355,21 @@ struct SharedPreviewFiles {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Self.excludeFromBackup(folder)
-        try data.write(to: url, options: .atomic)
-        Self.excludeFromBackup(url)
+        let unnamed = folder.appending(path: UUID().uuidString + ".tmp")
+        do {
+            try data.write(to: unnamed)
+            if origin != .own {
+                var mark: UInt8 = origin == .undecided ? Self.undecided : Self.decided
+                guard setxattr(unnamed.path, Self.anotherMark, &mark, 1, 0, 0) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            Self.excludeFromBackup(unnamed)
+            guard rename(unnamed.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            try? FileManager.default.removeItem(at: unnamed)
+            throw error
+        }
         return url
     }
 

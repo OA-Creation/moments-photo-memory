@@ -69,11 +69,7 @@ enum SharedPreviewProducer {
         var made = 0
         for source in sources {
             if Task.isCancelled { break }
-            let destination = files.url(mediaID: source.mediaID)
-            if FileManager.default.fileExists(atPath: destination.path),
-               !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
-                continue
-            }
+            if isReady(source, in: files) { continue }
             guard let image = await loadImage(source),
                   isUsablePreview(
                     pixelWidth: image.width,
@@ -82,7 +78,7 @@ enum SharedPreviewProducer {
                     originalHeight: source.pixelHeight
                   ),
                   let rendered = SharedPreview.render(image),
-                  (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else { continue }
+                  (try? files.write(rendered.data, mediaID: source.mediaID, from: .own)) != nil else { continue }
             made += 1
         }
         return made
@@ -281,11 +277,7 @@ enum SharedPreviewProducer {
         defer { sharedStreamingGate.release() }
         guard !Task.isCancelled else { return .failed }
 
-        let destination = files.url(mediaID: source.mediaID)
-        if FileManager.default.fileExists(atPath: destination.path),
-           !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
-            return .alreadyValid(source.mediaID)
-        }
+        if isReady(source, in: files) { return .alreadyValid(source.mediaID) }
         guard let image = await imageLoader(source),
               !Task.isCancelled,
               isUsablePreview(
@@ -296,7 +288,7 @@ enum SharedPreviewProducer {
               ),
               let rendered = SharedPreview.render(image),
               !Task.isCancelled,
-              (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else {
+              (try? files.write(rendered.data, mediaID: source.mediaID, from: .own)) != nil else {
             return .failed
         }
         return .produced(source.mediaID)
@@ -339,6 +331,14 @@ enum SharedPreviewProducer {
     /// corrupt, or a degraded micro-thumbnail for a higher-resolution photo.
     static func isDegradedPreviewFile(at url: URL, originalWidth: Int, originalHeight: Int) -> Bool {
         previewFileStatus(at: url, originalWidth: originalWidth, originalHeight: originalHeight) == .degraded
+    }
+
+    /// Whether the photo's preview is there and may go out as it is. Another
+    /// person's picture of the same file does not count.
+    static func isReady(_ source: Source, in files: SharedPreviewFiles) -> Bool {
+        if files.isFromAnother(mediaID: source.mediaID) { return false }
+        return previewFileStatus(
+            at: files.url(mediaID: source.mediaID), originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) == .valid
     }
 
     /// Inspects an on-disk preview file using a single `stat`, an in-memory

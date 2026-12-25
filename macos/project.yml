@@ -222,6 +222,7 @@ targets:
     sources:
       - path: Tests/MomentsPhoneTests
       # Drawn films run on the web engine of each system, so both try them.
+      - path: Tests/MomentsTests/Sharing/SharedPreviewFiles+Tests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmStageTests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmWiringTests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmVideoTests.swift

@@ -133,6 +133,50 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(backend.modifyCallCount, savesBefore)
     }
 
+    /// Another person's picture of the same file never goes up as one's own.
+    /// One that is up already is replaced once a picture could be made.
+    func testOwnPreviewTransportHoldsAnotherPersonsPicture() async throws {
+        let key = Data(repeating: 0x43, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+        let theirs = try XCTUnwrap(SharedPreview.render(try XCTUnwrap(context.makeImage()))).data
+        context.setFillColor(CGColor(red: 0.8, green: 0.5, blue: 0.2, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+        let mine = try XCTUnwrap(SharedPreview.render(try XCTUnwrap(context.makeImage()))).data
+        let original = folder.appending(path: "held-original.jpg")
+        try mine.write(to: original)
+
+        for scale in [false, true] {
+            for isUp in [false, true] {
+                let previews = SharedPreviewFiles(folder: folder.appending(path: "held-\(scale)-\(isUp)", directoryHint: .isDirectory))
+                _ = try previews.write(theirs, mediaID: "m1", from: .another)
+                let backend = MockOwnPreviewBackend()
+                if isUp { backend.seedRecordName(OwnPreviewTransport.recordName(mediaID: "m1", key: key), in: zoneID) }
+                let transport = OwnPreviewTransport(
+                    backend: backend, zoneID: zoneID, nameKey: key, previews: previews, scaleEnabled: { scale })
+                func source(_ bookmark: Data?) -> SharedPreviewProducer.Source {
+                    .init(mediaID: "m1", photosLocalIdentifier: nil, bookmark: bookmark,
+                          pixelWidth: 640, pixelHeight: 480)
+                }
+                await transport.syncPreviews(desiredMediaIDs: ["m1"], sources: [])
+                _ = await transport.uploadOwnPhonePreviews(mediaIDs: ["m1"])
+                await transport.syncPreviews(desiredMediaIDs: ["m1"], sources: [source(nil)])
+                XCTAssertEqual(backend.savedRecords.count, 0, "scale \(scale), up \(isUp)")
+                XCTAssertEqual(try Data(contentsOf: previews.url(mediaID: "m1")), theirs)
+
+                let bookmark = Data((OriginalMediaBookmark.pathFallbackPrefix + original.path).utf8)
+                await transport.syncPreviews(desiredMediaIDs: ["m1"], sources: [source(bookmark)])
+                XCTAssertEqual(backend.savedRecords.count, 1, "scale \(scale), up \(isUp)")
+                XCTAssertFalse(previews.isFromAnother(mediaID: "m1"))
+            }
+        }
+    }
+
     func testOwnPreviewTransportSkipsStrayDeletionWhenPruneStraysIsFalse() async throws {
         let key = Data(repeating: 0x44, count: 32)
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
@@ -3851,6 +3895,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         var recordLookups = 0
         var directReadAttempts: [CKRecordZone.ID: Int] = [:]
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
+        var recordSaveCounts: [CKRecord.ID: Int] = [:]
         var pendingZoneSaves: [CKRecordZone.ID] = []
         var pendingRecordSaves: [CKRecord.ID] = []
         var pendingRecordDeletes: [CKRecord.ID] = []
@@ -3971,6 +4016,9 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func omitPointReads(_ omit: Bool) { state.withLock { $0.omitPointReads = omit } }
 
+    /// How often the engine sent each record, taken by the zone.
+    var recordSaveCounts: [CKRecord.ID: Int] { state.withLock { $0.recordSaveCounts } }
+
     var recordLookupCount: Int { state.withLock { $0.recordLookups } }
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
@@ -4028,6 +4076,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
                     continue
                 }
                 s.recordsByID[record.recordID] = record
+                s.recordSaveCounts[record.recordID, default: 0] += 1
                 saved.append(record)
             }
             var deleted: [CKRecord.ID] = []

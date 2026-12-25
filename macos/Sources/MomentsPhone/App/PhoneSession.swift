@@ -1554,7 +1554,7 @@ final class PhoneSession {
             let key = SharedPreview.dailyMomentPreviewKey(momentID: id)
             guard !SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: key)),
                   let data = Self.makeSyntheticDailyPreview(base: base, highlight: hi) else { continue }
-            _ = try? previews.write(data, mediaID: key)
+            _ = try? previews.write(data, mediaID: key, from: .own)
         }
     }
 

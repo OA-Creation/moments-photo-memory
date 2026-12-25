@@ -206,7 +206,7 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
             for target in targets {
                 let momentID = Self.momentID(for: draft.id, target: target, fanOutCount: targets.count)
                 let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
-                _ = try previews.write(renderedPreview.data, mediaID: key)
+                _ = try previews.write(renderedPreview.data, mediaID: key, from: .own)
                 previewKeys.append(key); momentIDs[target] = momentID
             }
             let context = ModelContext(modelContainer)
