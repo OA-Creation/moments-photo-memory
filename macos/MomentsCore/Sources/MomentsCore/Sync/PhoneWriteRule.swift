@@ -686,6 +686,9 @@ public final class PhoneSyncWriter {
     /// Never in `moments-shared`.
     private(set) var takesOutLeftPhotos = false
     private var leftPhotos = Set<SyncRecordKey>()
+    /// How often the own zone had been read when a record was first found held
+    /// back (``staysTakenOut(_:)``). Not saved: a restart waits one read more.
+    private var heldSince: [SyncRecordKey: Int] = [:]
     /// Stands for wherever such a photo is now.
     private static let leftTripID = "moments.left"
     private var removalEpoch: Int64 = 0
@@ -774,6 +777,21 @@ public final class PhoneSyncWriter {
             let stopped: [String] = scope.entries.compactMap { $0.value.shared ? nil : $0.key }
             return RemovalScope(epoch: scope.shareEpoch, ids: Set(stopped))
         }
+    }
+
+    /// What left the zone may have been taken out by another device, and the
+    /// ledger here may be older than that. It stays out until the own zone was
+    /// read once more. Still shared then, it goes back: it left some other
+    /// way, say by a removal of this phone's own that iCloud never answered.
+    private func staysTakenOut(_ key: SyncRecordKey) -> Bool {
+        guard coordinator.heldBackKeys.contains(key) else { return true }
+        guard let ownZone = coordinator.ownZone else { return true }
+        if ownZone.isMissing() { return false }
+        let reads: Int = ownZone.completedReads()
+        guard let since = heldSince[key] else { heldSince[key] = reads; return true }
+        guard reads > since else { return true }
+        heldSince[key] = nil
+        return false
     }
 
     private func seen(_ records: [SyncRecord]) -> [SyncRecord] {
@@ -895,6 +913,7 @@ public final class PhoneSyncWriter {
         guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
+        if keepingNewer { heldSince = heldSince.filter { coordinator.heldBackKeys.contains($0.key) } }
         if keepingNewer, targetTrips.isEmpty { coordinator.releaseHolds(outside: []) }
         guard !targetTrips.isEmpty else { return [] }
         let restoring = !removedTrips.isDisjoint(with: targetTrips)
@@ -907,9 +926,7 @@ public final class PhoneSyncWriter {
         let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let subgraph = SharingScopeResolver.includedKeys(scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [], coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled)
             .filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
-        // What another device took out stays out until the ledger here says so
-        // too, as on the Mac: this pass may still go by an older one.
-        if keepingNewer { coordinator.releaseHolds(outside: subgraph) }
+        if keepingNewer { coordinator.releaseHolds(outside: subgraph.filter(staysTakenOut)) }
         var queued = Set<SyncRecordKey>()
         inPass(allowedLibraryKeys: subgraph) {
             for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {

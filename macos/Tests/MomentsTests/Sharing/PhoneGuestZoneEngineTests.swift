@@ -62,7 +62,8 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase, zones: zones,
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
-            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-phone-guests")
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-phone-guests",
+            coupleRitualsEnabled: { true })
         await engine.testAttachFakeSyncBackend(fake)
         await answer(engine, with: nil)
         if invited { await engine.setPlaceBoard(PlaceBoard()) }
@@ -80,11 +81,11 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
     }
 
     private func passes(
-        _ engine: CloudSyncEngine, _ count: Int = 6, saved: Set<SyncRecordKey> = [], every step: TimeInterval = 20
+        _ engine: CloudSyncEngine, _ count: Int = 6, saved: Set<SyncRecordKey> = [], deleted: Set<SyncRecordKey> = [], every step: TimeInterval = 20
     ) async {
         for turn in 0..<count {
             clock.withLock { $0 = $0.addingTimeInterval(step) }
-            await engine.phoneSyncPrepare(saved: turn == 0 ? saved : [], deleted: [])
+            await engine.phoneSyncPrepare(saved: turn == 0 ? saved : [], deleted: turn == 0 ? deleted : [])
             _ = await engine.syncNow()
         }
     }
@@ -265,6 +266,31 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         await passes(engine)
         XCTAssertFalse(names(fake, ownZone).contains(trip))
         XCTAssertFalse(names(fake, guestZone).contains(name(.trip, "chapter")))
+        await engine.stop()
+    }
+
+    /// While it is not known whose chapters came, the own zone takes nothing
+    /// new, but what was deleted here by hand still leaves it.
+    func testADeletionDoesNotWaitForTheHosts() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let day = MilestoneDate(id: "day", title: "Day", dayKey: "2023-01-01", createdAt: t0, updatedAt: t0)
+        container.mainContext.insert(day)
+        try container.mainContext.save()
+        let engine = try await start(fake)
+        let key = SyncRecordKey(.milestoneDate, "day")
+        await passes(engine, saved: [key])
+        let name = OwnZoneRecordName.make(type: .milestoneDate, wireID: "day", key: ownKey)
+        XCTAssertTrue(names(fake, ownZone).contains(name))
+
+        let theirZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        await engine.setGuestBoard(GuestBoard(zones: [theirZone]))
+        let note = CollectionMemory(id: "note", scope: .trip, scopeKey: "chapter", text: "note", authorAccountID: MomentsAccount.localID)
+        container.mainContext.insert(note)
+        container.mainContext.delete(day)
+        try container.mainContext.save()
+        await passes(engine, saved: [SyncRecordKey(.collectionMemory, "note")], deleted: [key])
+        XCTAssertFalse(names(fake, ownZone).contains(name))
+        XCTAssertFalse(names(fake, ownZone).contains(OwnZoneRecordName.make(type: .collectionMemory, wireID: "note", key: ownKey)))
         await engine.stop()
     }
 

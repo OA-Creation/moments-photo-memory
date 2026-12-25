@@ -11,7 +11,11 @@ final class PhoneGuestZoneTests: XCTestCase {
         let coordinator: SyncCoordinator
         let writer: PhoneSyncWriter
         let driver: InMemorySyncDriver
+        let own: OwnReads
     }
+
+    /// Stands in for the own zone, which holds what the library does.
+    private final class OwnReads { var count = 1 }
 
     /// Opened again on the same folder, it is the app after a restart.
     private func phone(_ library: InMemorySyncLocalStore, _ server: InMemorySyncServer, folder: URL, ledger: @escaping () -> GuestLedger) throws -> Phone {
@@ -22,11 +26,15 @@ final class PhoneGuestZoneTests: XCTestCase {
             accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: guest), state: state, database: .privateDatabase, local: view)
         coordinator.readsBeforeRemoving = true
         coordinator.otherZonesHold = { library.record(for: $0) != nil }
+        let own = OwnReads()
+        coordinator.ownZone = .init(
+            version: { library.record(for: $0) }, completedReads: { own.count }, knowsOnlyPart: { false })
         let writer = PhoneSyncWriter(guestZone: coordinator, ledger: { ledger() })
-        return Phone(coordinator: coordinator, writer: writer, driver: InMemorySyncDriver(coordinator: coordinator, server: server))
+        return Phone(coordinator: coordinator, writer: writer, driver: InMemorySyncDriver(coordinator: coordinator, server: server), own: own)
     }
 
-    private func pass(_ phone: Phone, _ library: InMemorySyncLocalStore, sends: Bool = true) {
+    private func pass(_ phone: Phone, _ library: InMemorySyncLocalStore, sends: Bool = true, readsOwnZone: Bool = true) {
+        if readsOwnZone { phone.own.count += 1 }
         phone.driver.fetch()
         phone.coordinator.settleDroppedAfterFetch { _ in false }
         phone.coordinator.zoneIsComplete = true
@@ -113,6 +121,42 @@ final class PhoneGuestZoneTests: XCTestCase {
         XCTAssertGreaterThan(cut, 5)
     }
 
+    /// iCloud took the chapter out and the answer never came. Shared again
+    /// meanwhile, all of it goes back, though the phone has no Mac to do so.
+    func testAChapterSharedAgainAfterALostAnswerComesBack() throws {
+        for restarts in [false, true] {
+            let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var chosen = ledger(["shared"])
+            var phone = try phone(library, server, folder: folder, ledger: { chosen })
+            for _ in 0..<2 { pass(phone, library) }
+            let before = held(server)
+            chosen.scope.record(tripID: "shared", shared: false, at: F.at(100))
+            pass(phone, library, sends: false)
+            for read in phone.coordinator.unresolvedExitReads() {
+                let there = server.read(read.recordName)
+                phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
+            }
+            phone.coordinator.librarySaved()
+            var lost = 0
+            for outgoing in phone.coordinator.outgoingBatch(now: F.at(200)) {
+                guard case .delete(let type, let name, _) = outgoing else { continue }
+                XCTAssertTrue(server.delete(type, recordName: name))
+                lost += 1
+            }
+            XCTAssertEqual(lost, before.count)
+            chosen.scope.record(tripID: "shared", shared: true, at: F.at(300))
+            if restarts {
+                try phone.coordinator.flush()
+                phone = try self.phone(library, server, folder: folder, ledger: { chosen })
+            } else {
+                phone.writer.settleWholeZone(localRecords: library.records.values.sorted { $0.key < $1.key })
+            }
+            for _ in 0..<4 { pass(phone, library) }
+            XCTAssertEqual(held(server), before, "restarts: \(restarts)")
+        }
+    }
+
     /// The owner's Mac stopped the chapter, and this phone has not heard so:
     /// it does not put back what the Mac took out. Shared again, it does.
     func testAnOldLedgerPutsNothingBack() throws {
@@ -129,7 +173,7 @@ final class PhoneGuestZoneTests: XCTestCase {
         for type in SyncRecordType.allCases {
             for record in server.records(of: type) { XCTAssertTrue(server.delete(type, recordName: SyncRecordName.make(type: type, id: record.id))) }
         }
-        for _ in 0..<2 { pass(phone, library) }
+        for _ in 0..<3 { pass(phone, library, readsOwnZone: false) }
         XCTAssertEqual(held(server), [])
         chosen.scope.record(tripID: "shared", shared: false, at: F.at(600))
         pass(phone, library)

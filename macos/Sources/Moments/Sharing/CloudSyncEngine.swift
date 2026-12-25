@@ -338,8 +338,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         belongs = custom
                     } else {
                         belongs = { [weak store] record in
-                            // Whose chapter it is about is not known yet: all of it waits.
-                            guard link.knowsOthersTrips else { return false }
+                            // Whose chapter it is about is not known yet: it waits. The
+                            // couple's dates and wishes are about none, and a deletion
+                            // of one asks here too.
+                            if !link.knowsOthersTrips, record.type != .milestoneDate, record.type != .wishlistPlace { return false }
                             if record.type == .trip, link.isOthersTrip(record.id) { return false }
                             let ownScope = OwnZoneScope(
                                 accounts: accounts,
