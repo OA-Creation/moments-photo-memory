@@ -129,6 +129,7 @@ extension GuestInvitations {
         do { try await wait(account, for: accept) } catch { throw Self.problem(error) }
         var joined = host
         joined.endedAt = nil
+        joined.tripIDs = (try? GuestZoneIndex.load(accountFolder: account.folder))?.hosts[id]?.tripIDs
         try kept { try note(host: joined, id, in: account) }
     }
 
@@ -164,7 +165,9 @@ extension GuestInvitations {
         for (id, host) in joined where !busy.contains("from-" + id) {
             guard GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
             if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName || known.endedAt == nil { continue }
+            let tripIDs: Set<String>? = index.hosts[id]?.tripIDs
             index.hosts[id] = host
+            index.hosts[id]?.tripIDs = tripIDs
         }
         if index != before { try kept { try index.save(accountFolder: account.folder) } }
 

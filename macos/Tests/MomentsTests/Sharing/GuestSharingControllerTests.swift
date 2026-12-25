@@ -175,6 +175,28 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The place is there and its link failed: trying again never makes a second place.
+    func testAFirstLinkThatFailedIsTriedAgainForTheSamePlace() async throws {
+        let (controller, engine) = try makeController(SyncStateStore.Settings())
+        controller.testOnRebuildEngines = { _ in }
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testSavedShareOverride = { share }
+        controller.testFetchOwnerShareOverride = { _ in share }
+        // Without a container the link itself always fails here.
+        for tripIDs: Set<String> in [["kyoto"], ["oslo"]] {
+            do {
+                _ = try await controller.peopleSharing.makeLink(tripIDs: tripIDs)
+                XCTFail("The link must fail")
+            } catch {}
+            XCTAssertEqual(controller.peopleSharing.people.map(\.id), [.first])
+            XCTAssertEqual(controller.peopleSharing.people.map(\.state), [.waiting])
+            XCTAssertEqual(controller.sharedTripIDs, tripIDs, "What is chosen now")
+        }
+        XCTAssertTrue(cloud.zones.isEmpty, "No zone for a second person")
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     func testOfflineNothingIsRegistered() async throws {
         let (controller, engine) = try makeController(ownerSettings)
         cloud.problem = .offline
@@ -404,17 +426,38 @@ final class GuestSharingControllerTests: XCTestCase {
     func testGuestZonesWaitForAnotherStep() async throws {
         let (controller, engine) = try makeController(ownerSettings)
         var rebuilt = 0
-        var duringRemoval: Int?
-        controller.testOnRebuildEngines = { _ in rebuilt += 1 }
-        controller.testRemoveReceivedOverride = {
-            // The rest of `forgetSyncing` runs while the match is asked for.
+        var duringStep: Int?
+        controller.testOnRebuildEngines = { _ in
+            rebuilt += 1
+            guard duringStep == nil else { return }
+            // The last part of `forgetSyncing`, which still holds the engines.
+            duringStep = 0
             Task { await controller.matchGuestZones() }
-            duringRemoval = rebuilt
+            try? await Task.sleep(for: .milliseconds(200))
+            duringStep = rebuilt
         }
+        await controller.testForgetSyncing(removingReceived: false)
+        XCTAssertEqual(duringStep, 1, "Nothing is made in between")
+        for _ in 0..<50 where rebuilt < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertGreaterThan(rebuilt, 1, "What waited comes after")
+        await engine.stop()
+    }
+
+    /// A zone that ended is never read again, so what its folder says about
+    /// whose chapters are whose must outlast leaving today's share.
+    func testAnEndedZonesChaptersStayItsOwnersAfterLeaving() async throws {
+        var settings = ownerSettings
+        settings.role = .participant
+        let (controller, engine) = try makeController(settings)
+        controller.testOnRebuildEngines = { _ in }
+        controller.testRemoveReceivedOverride = {}
+        let id = GuestZone.newID()
+        try saveHost(id, endedAt: t0)
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        state.setBase(SyncRecord(type: .trip, id: "theirs"), recordName: "Trip-theirs", systemFields: nil)
+        try state.flushBases()
         await controller.testForgetSyncing(removingReceived: true)
-        XCTAssertEqual(duringRemoval, 0)
-        await controller.matchGuestZones()
-        XCTAssertGreaterThan(rebuilt, 1, "Its own, and the one that waited")
+        XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.othersTrips, ["theirs"])
         await engine.stop()
     }
 

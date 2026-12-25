@@ -215,6 +215,8 @@ final class GuestSharingManager: PeopleSharing {
     @ObservationIgnored private var triedAgain = Set<SharedPerson.ID>()
     /// When iCloud was last asked for zones other devices joined or made.
     @ObservationIgnored private var lookedAt: Date?
+    /// The first person's place was made and its link never shown.
+    @ObservationIgnored private var owesFirstLink = false
     @ObservationIgnored private var isSettling = false
     @ObservationIgnored private var settlesAgain = false
 
@@ -273,6 +275,7 @@ final class GuestSharingManager: PeopleSharing {
     func forgetZones() {
         zones = [:]
         dismissInvitation()
+        owesFirstLink = false
         readsEveryShare = true
         changedShares = []
         endedZones = []
@@ -311,7 +314,7 @@ final class GuestSharingManager: PeopleSharing {
         guard let controller, !guests.isEmpty || controller.mayHaveMorePeople else { return reload() }
         var changed = changedShares
         changedShares = []
-        if readsEveryShare {
+        if readsEveryShare, hasReadGuests {
             readsEveryShare = false
             for case .guest(let id) in guests.map(\.id) { changed.insert(id) }
         }
@@ -345,19 +348,39 @@ final class GuestSharingManager: PeopleSharing {
     func makeLink(tripIDs: Set<String>) async throws -> SharingLink {
         guard isEnabled(), let controller else { throw PeopleSharingProblem.unavailable }
         // Today's zone is for the first person: also an older version can join it.
-        if controller.mayInviteFirstPerson {
-            return SharingLink(person: .first, url: try await controller.firstPersonLink(tripIDs: tripIDs))
+        if controller.mayInviteFirstPerson || (owesFirstLink && controller.firstPerson?.state == .waiting) {
+            return try await makeFirstLink(tripIDs, controller)
         }
         guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
         defer { reload() }
         return try await invitations.makeLink(tripIDs: tripIDs)
     }
 
+    /// The share can be there and its link fail. Nobody has a link then, so the
+    /// next try is for the same place, with what is chosen by then.
+    private func makeFirstLink(_ tripIDs: Set<String>, _ controller: SharingController) async throws -> SharingLink {
+        if owesFirstLink, let shared = controller.firstPerson?.tripIDs {
+            for tripID in shared.symmetricDifference(tripIDs).sorted() {
+                guard controller.setTripIfKept(tripID, shared: tripIDs.contains(tripID)) else { throw PeopleSharingProblem.notReady }
+            }
+        }
+        do {
+            let url = try await controller.firstPersonLink(tripIDs: tripIDs)
+            owesFirstLink = false
+            return SharingLink(person: .first, url: url)
+        } catch {
+            owesFirstLink = controller.firstPerson?.state == .waiting
+            throw error
+        }
+    }
+
     func linkAgain(for person: SharedPerson.ID) async throws -> SharingLink {
         switch person {
         case .first:
             guard let controller, controller.firstPerson?.state == .waiting else { throw PeopleSharingProblem.changed }
-            return SharingLink(person: .first, url: try await controller.firstPersonLink(tripIDs: []))
+            let url = try await controller.firstPersonLink(tripIDs: [])
+            owesFirstLink = false
+            return SharingLink(person: .first, url: url)
         case .guest(let id):
             defer { reload() }
             return try await invitations.linkAgain(id: id)
