@@ -1,3 +1,4 @@
+// high-risk: sharing: what the pages for each person say and which iCloud step they run
 import Foundation
 import MomentsCore
 import Observation
@@ -115,6 +116,7 @@ enum PeopleSharingText {
     static func problem(_ problem: PeopleSharingProblem, in step: PeopleSharingSteps.Step) -> String? {
         switch (problem, step) {
         case (.changed, _): return nil
+        case (.unsent(let count), _): return String(localized: "\(count) changes haven't been sent yet")
         case (.offline, .link), (.offline, .newLink):
             return String(localized: "You’re offline, so there is no link yet. Try again once you’re online.", table: "Sharing")
         case (.offline, .withdraw), (.offline, .stop):
@@ -143,12 +145,12 @@ enum PeopleSharingText {
 final class PeopleSharingSteps {
     enum Step: Equatable, Sendable {
         /// A new link. `localPersonID` is whose row was tapped: a second tap
-        /// hands out the same link again, not another one.
+        /// with the same chapters hands out the same link again, not another one.
         case link(tripIDs: Set<String>, localPersonID: String?)
         case newLink(SharedPerson.ID)
         case withdraw(SharedPerson.ID)
         case stop(SharedPerson.ID)
-        case leave(SharedPerson.ID)
+        case leave(SharedPerson.ID, sendingFirst: Bool)
         case join(OpenedInvitation)
     }
 
@@ -157,7 +159,11 @@ final class PeopleSharingSteps {
     private(set) var problem: String?
     /// A link to hand to the system's share sheet.
     var link: SharingLink?
-    @ObservationIgnored private var linksByLocalPerson: [String: SharedPerson.ID] = [:]
+    private struct Made: Hashable {
+        let localPersonID: String
+        let tripIDs: Set<String>
+    }
+    @ObservationIgnored private var made: [Made: SharedPerson.ID] = [:]
 
     var isBusy: Bool { running != nil }
 
@@ -184,7 +190,7 @@ final class PeopleSharingSteps {
             case .newLink(let id): link = try await sharing.newLink(for: id)
             case .withdraw(let id): try await sharing.withdraw(id)
             case .stop(let id): try await sharing.stop(with: id)
-            case .leave(let id): try await sharing.leave(id)
+            case .leave(let id, let sendingFirst): try await sharing.leave(id, sendingFirst: sendingFirst)
             case .join(let invitation): try await sharing.join(invitation)
             }
             return true
@@ -197,12 +203,12 @@ final class PeopleSharingSteps {
     }
 
     private func makeLink(_ tripIDs: Set<String>, _ localPersonID: String?, _ sharing: any PeopleSharing) async throws -> SharingLink {
-        if let localPersonID, let id = linksByLocalPerson[localPersonID],
-           sharing.people.contains(where: { (person: SharedPerson) -> Bool in person.id == id && person.state == .waiting }) {
-            return try await sharing.linkAgain(for: id)
-        }
-        let made: SharingLink = try await sharing.makeLink(tripIDs: tripIDs)
-        if let localPersonID { linksByLocalPerson[localPersonID] = made.person }
-        return made
+        guard let localPersonID else { return try await sharing.makeLink(tripIDs: tripIDs) }
+        let key = Made(localPersonID: localPersonID, tripIDs: tripIDs)
+        let earlier: SharedPerson? = sharing.people.first { (person: SharedPerson) -> Bool in person.id == made[key] }
+        if let earlier, earlier.state == .waiting { return try await sharing.linkAgain(for: earlier.id) }
+        let link: SharingLink = try await sharing.makeLink(tripIDs: tripIDs)
+        made[key] = link.person
+        return link
     }
 }

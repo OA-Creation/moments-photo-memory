@@ -48,6 +48,17 @@ final class PhoneSession {
 
     typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
 
+    /// The people shared with, for the pages with one row for each.
+    var peopleSharing: (any PeopleSharing)? {
+        #if DEBUG
+        if let demoPeopleSharing { return demoPeopleSharing }
+        #endif
+        return sharing?.peopleSharing
+    }
+    #if DEBUG
+    /// Made-up people for tests and the tour.
+    var demoPeopleSharing: FakePeopleSharing?
+    #endif
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
@@ -1283,6 +1294,7 @@ final class PhoneSession {
                 }
             )
         }
+        session.demoPeopleSharing = SharePeopleDemo.requested(in: arguments, chapterIDs: demo?.chapterIDs ?? [])
         if let sharingDemoMode {
             Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
         }
