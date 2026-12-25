@@ -254,6 +254,12 @@ extension CloudSyncEngine {
         if startingOver { ownZoneRead.tries = 0 }
     }
 
+    /// Before a pass reads the library. The zone's versions are saved only
+    /// after the library is.
+    func takeOverTheirCopies() {
+        if sharedSlot?.coordinator.takeOverTheirCopies() == true { libraryOwesASave = true }
+    }
+
     #if DEBUG
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
     /// What a pass has behind it when it sends the shared zone: the own zone

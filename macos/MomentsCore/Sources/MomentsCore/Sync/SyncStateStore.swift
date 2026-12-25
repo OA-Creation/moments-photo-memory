@@ -406,12 +406,12 @@ public final class SyncStateStore {
     }
 
     /// The restored library can hold the words that are kept back
-    /// (``TheirCopy/holdsWords``). What else is remembered of the zone comes
+    /// (``TheirCopy/takenAt``). What else is remembered of the zone comes
     /// again as it is read.
     private static func keepHeldWords(in folder: URL) throws {
         let url = folder.appendingPathComponent(theirCopiesFileName)
         guard let data = try? Data(contentsOf: url), let copies = try? decoder.decode([SyncRecordKey: TheirCopy].self, from: data) else { return }
-        let held = copies.filter { $0.value.holdsWords }.mapValues { (copy: TheirCopy) -> TheirCopy in
+        let held = copies.filter { $0.value.takenAt != nil }.mapValues { (copy: TheirCopy) -> TheirCopy in
             var copy = copy
             copy.isLanding = false
             return copy
@@ -723,16 +723,13 @@ public final class SyncStateStore {
         var changeTag: String?
         /// The zone does not have it any more.
         var isGone = false
-        /// When it became the photo here.
+        /// When it became the photo here: what this person had written on
+        /// their private one before stays here.
         var takenAt: Date?
-        /// Whether this person had shared their own copy.
-        var wasShared = false
+        /// Of that, what was in the zone itself: it is no private word.
+        var shared = Set<SyncRecordKey>()
         /// The library may have it already, the zone's version is not saved.
         var isLanding = false
-
-        /// Nothing shows that this person had shared their own: what they
-        /// wrote on it before stays here.
-        var holdsWords: Bool { takenAt != nil && !wasShared }
     }
 
     func loadTheirCopies() -> [SyncRecordKey: TheirCopy] { load([SyncRecordKey: TheirCopy].self, from: Self.theirCopiesFileName) ?? [:] }

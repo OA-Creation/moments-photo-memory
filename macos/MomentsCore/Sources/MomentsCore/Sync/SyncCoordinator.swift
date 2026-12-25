@@ -563,7 +563,7 @@ public final class SyncCoordinator {
             self.theirCopies = state.loadTheirCopies()
             for (key, copy) in theirCopies {
                 if copy.isLanding { interruptedLandings.insert(key) }
-                if copy.holdsWords { takenCopies.insert(key) }
+                if copy.takenAt != nil { takenCopies.insert(key) }
                 if copy.takenAt == nil || copy.isLanding { waitingCopies.insert(key) }
             }
         }
@@ -933,8 +933,8 @@ public final class SyncCoordinator {
     /// only through ``setTheirCopy(_:for:)``, one by one.
     private var theirCopies: [SyncRecordKey: SyncStateStore.TheirCopy] = [:]
     private var theirCopiesDirty = false
-    /// Those that became the photo here, with nothing yet to show that this
-    /// person had shared their own (``SyncStateStore/TheirCopy/holdsWords``).
+    /// Those that became the photo here: remembered on for the words from
+    /// before (``staysFromBeforeTaking(_:)``).
     private var takenCopies = Set<SyncRecordKey>()
     /// Those that have not become the photo here yet.
     private(set) var waitingCopies = Set<SyncRecordKey>()
@@ -948,7 +948,7 @@ public final class SyncCoordinator {
             theirCopies[key] = copy
             theirCopiesDirty = true
         }
-        if copy?.holdsWords == true { takenCopies.insert(key) } else { takenCopies.remove(key) }
+        if copy?.takenAt != nil { takenCopies.insert(key) } else { takenCopies.remove(key) }
         let waits = copy.map { $0.takenAt == nil || interruptedLandings.contains(key) } ?? false
         if waits { waitingCopies.insert(key) } else { waitingCopies.remove(key) }
         placeBoard?.noteTheirCopy(key, waits: waits)
@@ -960,10 +960,13 @@ public final class SyncCoordinator {
     /// here too, in place, so nothing on it goes. Call it before a pass reads the
     /// library: one that still saw the photo as private would take it, and
     /// the words on it, for something that leaves the share.
-    public func takeOverTheirCopies() { takeOverTheirCopies(waitingCopies) }
+    /// True when the library changed and has to be saved.
+    @discardableResult
+    public func takeOverTheirCopies() -> Bool { takeOverTheirCopies(waitingCopies) }
 
-    private func takeOverTheirCopies(_ candidates: Set<SyncRecordKey>) {
-        guard space == .shared, !candidates.isEmpty, !state.isCatchingUpAfterRestore else { return }
+    @discardableResult
+    private func takeOverTheirCopies(_ candidates: Set<SyncRecordKey>) -> Bool {
+        guard space == .shared, !candidates.isEmpty, !state.isCatchingUpAfterRestore else { return false }
         var landing: [SyncRecordKey] = []
         for key in candidates.sorted() {
             guard let copy = theirCopies[key] else { continue }
@@ -977,21 +980,18 @@ public final class SyncCoordinator {
                 landing.append(key)
             }
         }
-        guard !landing.isEmpty else { return }
+        guard !landing.isEmpty else { return false }
         // On disk before the library is saved: after a crash between the two
         // this goes on, and what was written here in private still stays.
         let before = theirCopies
-        let wroteOn = photosWithOwnTexts()
+        let inZone = ownWritingInZone(on: Set(landing))
         var started = theirCopies
         for key in landing where started[key]?.takenAt == nil {
-            guard let copy = started[key] else { continue }
-            // Or it was deleted by hand there: what was written here on the
-            // private photo must not go out with the other person's.
-            started[key]?.wasShared = isByThisPerson(copy.record) || wroteOn.contains(key)
             started[key]?.takenAt = now()
+            started[key]?.shared = inZone[key] ?? []
             started[key]?.isLanding = true
         }
-        if started != before { guard (try? state.saveTheirCopies(started)) != nil else { return } }
+        if started != before { guard (try? state.saveTheirCopies(started)) != nil else { return false } }
         for key in landing {
             guard let copy = started[key] else { continue }
             guard local.applyCheckingPresence(copy.record) else {
@@ -1011,25 +1011,18 @@ public final class SyncCoordinator {
             }
             landings.insert(key)
         }
+        return true
     }
 
     /// Landed since the zone's versions were last saved.
     private var landings = Set<SyncRecordKey>()
 
-    /// It is the photo here, and all of it is on disk: only what has to hold
-    /// words back is still remembered.
+    /// It is the photo here, and all of it is on disk.
     private func settleLanding(_ copy: SyncStateStore.TheirCopy, for key: SyncRecordKey) {
         var copy = copy
         copy.isLanding = false
         interruptedLandings.remove(key)
-        setTheirCopy(copy.holdsWords ? copy : nil, for: key)
-    }
-
-    /// This person had shared their own copy: no words are held back for it.
-    private func noteWasShared(_ photo: SyncRecordKey) {
-        guard var copy = theirCopies[photo], copy.holdsWords else { return }
-        copy.wasShared = true
-        setTheirCopy(copy.isLanding ? copy : nil, for: photo)
+        setTheirCopy(copy, for: key)
     }
 
     /// What the zone has on a photo that is still private here though another
@@ -1044,23 +1037,24 @@ public final class SyncCoordinator {
         })
     }
 
-    /// Whether this person is named as the last to change it.
-    private func isByThisPerson(_ record: SyncRecord) -> Bool { record.editor.map { accounts.role(of: $0) == .me } ?? false }
-
-    /// Photos on which the zone has something this person wrote.
-    private func photosWithOwnTexts() -> Set<SyncRecordKey> {
-        Set(state.allBaseKeys().compactMap { key in
-            guard Self.textTypes.contains(key.type), let base = state.base(for: key), isOwnWriting(base) else { return nil }
-            return photoKey(of: base)
-        })
+    /// What this person has in the zone on these photos.
+    private func ownWritingInZone(on photos: Set<SyncRecordKey>) -> [SyncRecordKey: Set<SyncRecordKey>] {
+        var found: [SyncRecordKey: Set<SyncRecordKey>] = [:]
+        for key in state.allBaseKeys() where key.type != .mediaItem {
+            guard let base = state.base(for: key), isOwnWriting(base), let photo = photoKey(of: base), photos.contains(photo) else { continue }
+            found[photo, default: []].insert(key)
+        }
+        return found
     }
 
     /// Words written on a private photo before it became the other person's
-    /// here, with nothing to show that this person had shared it.
+    /// here, and not in the zone. Perhaps this person shared the photo, or
+    /// deleted it by hand, on another device: from here the two look the same,
+    /// so these stay on this device until they are changed.
     private func staysFromBeforeTaking(_ key: SyncRecordKey) -> Bool {
         guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, !state.hasBase(for: key),
               let row = local.record(for: key), isOwnWriting(row), let photo = photoKey(of: row),
-              takenCopies.contains(photo), let takenAt = theirCopies[photo]?.takenAt,
+              takenCopies.contains(photo), let copy = theirCopies[photo], let takenAt = copy.takenAt, !copy.shared.contains(key),
               accounts.role(of: local.record(for: photo)?.fields["ownerAccountID"]?.stringValue) != .me || local.record(for: photo) == nil
         else { return false }
         return row.stamp.map { !(takenAt < $0) } ?? true
@@ -4051,13 +4045,15 @@ public final class SyncCoordinator {
         // In the zone again: a late save's drop no longer holds.
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
-        // Changed by this person, or with their words on it, from before it
-        // became the photo here: they had shared it. Later ones can be this
-        // device's own, which say nothing about that.
-        if !takenCopies.isEmpty, let photo = key.type == .mediaItem ? key : photoKey(of: server), takenCopies.contains(photo),
-           let takenAt = theirCopies[photo]?.takenAt, let written = server.stamp, written < takenAt,
-           key.type == .mediaItem ? isByThisPerson(server) : Self.textTypes.contains(key.type) && isOwnWriting(server) {
-            noteWasShared(photo)
+        // Shared itself, so it may go out again; it says nothing about others.
+        if !takenCopies.isEmpty, key.type != .mediaItem, isOwnWriting(server), let photo = photoKey(of: server), takenCopies.contains(photo),
+           var copy = theirCopies[photo], copy.shared.insert(key).inserted {
+            setTheirCopy(copy, for: photo)
+        }
+        if remadeByTheOther(server) {
+            state.removeBase(key)
+            // A removal still queued was for this person's own.
+            if pending.pending(key)?.operation == .delete { discardPending(key) }
         }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
@@ -4075,11 +4071,6 @@ public final class SyncCoordinator {
             firstSaves.removeValue(forKey: key)
             enqueuePendingDelete(key)
             return nil
-        }
-        if remadeByTheOther(server) {
-            state.removeBase(key)
-            // A removal still queued was for this person's own.
-            if pending.pending(key)?.operation == .delete { discardPending(key) }
         }
         let base = state.base(for: key)
         // The zone sending back what this device already holds as the

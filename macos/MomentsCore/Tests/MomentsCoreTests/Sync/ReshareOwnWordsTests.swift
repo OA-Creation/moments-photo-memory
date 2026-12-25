@@ -277,8 +277,8 @@ final class ReshareOwnWordsTests: XCTestCase {
 
     /// The other device slept through all of it, and has private words that
     /// were never sent. Whether the photo was shared or deleted cannot be told
-    /// apart there at first.
-    func testWordsWrittenOnThePrivatePhotoGoOutOnlyIfItWasShared() throws {
+    /// apart there, so they go out only once they are changed.
+    func testWordsWrittenOnThePrivatePhotoStayUntilTheyAreChanged() throws {
         for order in Order.all {
             for deleted in [false, true] {
                 let (mine, partner) = try sameFile(order)
@@ -294,7 +294,11 @@ final class ReshareOwnWordsTests: XCTestCase {
                 try mine[1].reopen()
                 settle(mine + [partner], ownFirst: order.ownFirst)
                 XCTAssertEqual(mine[1].text("late"), "late words", "\(order) \(deleted)")
-                XCTAssertEqual(partner.text("late"), deleted ? nil : "late words", "\(order) \(deleted)")
+                XCTAssertEqual(partner.text("late"), nil, "\(order) \(deleted)")
+                let later = Date().timeIntervalSince(F.at(0)) + 60
+                mine[1].local.write(F.memory("late", media: "f", text: "changed since", at: later))
+                settle(mine + [partner], ownFirst: order.ownFirst)
+                XCTAssertEqual(partner.text("late"), "changed since", "\(order) \(deleted)")
                 XCTAssertEqual(partner.text("mine"), deleted ? nil : "my words", "\(order) \(deleted)")
             }
         }
@@ -332,6 +336,53 @@ final class ReshareOwnWordsTests: XCTestCase {
         }
     }
 
+    /// While this device sleeps, the private photo is deleted on the other
+    /// one and words are written there on the other person's, now shared.
+    func testWordsWrittenElsewhereOnTheirPhotoLetNoPrivateOnesOut() throws {
+        for order in Order.all {
+            let (mine, partner) = try sameFile(order, imported: false)
+            mine[1].local.write(F.memory("late", media: "f", text: "late words", at: 20))
+            mine[0].trash("f")
+            mine[0].purge("f")
+            settle([mine[0], partner], ownFirst: order.ownFirst)
+            var changed = F.media("f", trip: "t1")
+            changed["updatedAt"] = .date(F.at(70))
+            partner.local.write(changed)
+            settle([partner, mine[0]], ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[0].hasTheirPhoto, "\(order)")
+            mine[0].local.write(F.memory("hello", media: "f", text: "hello", at: 80))
+            settle(mine + [partner], ownFirst: order.ownFirst)
+            XCTAssertEqual(partner.text("hello"), "hello", "\(order)")
+            XCTAssertNil(partner.text("late"), "\(order)")
+            XCTAssertEqual(mine[1].text("late"), "late words", "\(order)")
+        }
+    }
+
+    func testWordsSharedOnceComeBackWithTheChapterButPrivateOnesDoNot() throws {
+        for ownFirst in [true, false] {
+            let order = Order(ownFirst: ownFirst)
+            let (mine, partner) = try sameFile(order)
+            mine[1].local.write(F.memory("late", media: "f", text: "late words", at: 20))
+            share(mine[0], order)
+            settle(mine + [partner], ownFirst: ownFirst)
+            // Only the device that held the photo in private goes on, so
+            // that nobody else sends the words back.
+            try mine[1].choose([])
+            settle([mine[1], partner], ownFirst: ownFirst)
+            // The zone no longer has the words either, as far as is known here.
+            let key = SyncRecordKey(.memory, "mine")
+            mine[1].shared.state.removeBase(key)
+            XCTAssertFalse(mine[1].shared.isInZone(key), "\(order)")
+            XCTAssertEqual(mine[1].text("mine"), "my words", "\(order)")
+            try mine[1].reopen()
+            try mine[1].choose(["t0", "t1"])
+            settle([mine[1], partner], ownFirst: ownFirst)
+            XCTAssertTrue(mine[1].shared.isInZone(key), "\(order)")
+            XCTAssertEqual(partner.text("mine"), "my words", "\(order)")
+            XCTAssertNil(partner.text("late"), "\(order)")
+        }
+    }
+
     func testTheAppEndingWhileThePhotoBecomesTheirsChangesNothing() throws {
         for order in Order.all {
             for deleted in [false, true] {
@@ -356,7 +407,7 @@ final class ReshareOwnWordsTests: XCTestCase {
                     XCTAssertTrue(mine[1].hasTheirPhoto, name)
                     XCTAssertTrue(mine[1].shared.isInZone(SyncRecordKey(.mediaItem, "f")), name)
                     XCTAssertEqual(mine[1].text("late"), "late words", name)
-                    XCTAssertEqual(partner.text("late"), deleted ? nil : "late words", name)
+                    XCTAssertEqual(partner.text("late"), nil, name)
                     XCTAssertEqual(mine[1].text("mine"), deleted ? nil : "my words", name)
                 }
             }
@@ -369,17 +420,17 @@ final class ReshareOwnWordsTests: XCTestCase {
         try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
         try SyncStateStore(folder: account).saveSettings(.init(scope: .selectedTrips(["t0"]), role: .owner))
         let engine = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
-        func copy(_ id: String, takenAt: Date?, wasShared: Bool = false) -> (SyncRecordKey, SyncStateStore.TheirCopy) {
+        func copy(_ id: String, takenAt: Date?) -> (SyncRecordKey, SyncStateStore.TheirCopy) {
             let record = F.media(id, trip: "t0")
-            return (record.key, .init(record: record, recordName: id, takenAt: takenAt, wasShared: wasShared, isLanding: takenAt != nil))
+            return (record.key, .init(record: record, recordName: id, takenAt: takenAt, isLanding: takenAt != nil))
         }
-        let copies = [copy("waits", takenAt: nil), copy("shared", takenAt: F.at(1), wasShared: true), copy("held", takenAt: F.at(1))]
+        let copies = [copy("waits", takenAt: nil), copy("held", takenAt: F.at(1))]
         try SyncStateStore(folder: engine).saveTheirCopies(Dictionary(uniqueKeysWithValues: copies))
         try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: F.at(9))
         let left = try SyncStateStore(folder: engine).loadTheirCopies()
         XCTAssertEqual(left.keys.map(\.id), ["held"])
         XCTAssertEqual(left.values.map(\.isLanding), [false])
-        XCTAssertEqual(left.values.map(\.holdsWords), [true])
+        XCTAssertEqual(left.values.map(\.takenAt), [F.at(1)])
     }
 
     /// The other way round: taken out of the share here, and the other person
