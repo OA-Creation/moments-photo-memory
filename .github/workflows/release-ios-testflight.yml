@@ -270,13 +270,19 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security import "$work/distribution.p12" -k "$keychain" -P "$IOS_DISTRIBUTION_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          # It prints the key's attributes, a person's name possibly among them.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' > "$work/search-list"
           security list-keychains -d user -s "$keychain"
           export SIGNER_SHA1
           SIGNER_SHA1="$(security find-identity -v -p codesigning "$keychain" | awk '/"Apple Distribution:/ {print $2}')"
           [[ "$SIGNER_SHA1" =~ ^[A-F0-9]{40}$ ]] \
             || { echo "::error::Expected exactly one valid Apple Distribution identity."; exit 1; }
+          # xcodebuild prints the identity, which holds a person's name.
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/"Apple Distribution:/ {print $2}')"
+          holder="${identity#Apple Distribution: }"
+          echo "::add-mask::$identity"
+          echo "::add-mask::${holder% (*}"
           echo "SIGNER_SHA1=$SIGNER_SHA1" >> "$GITHUB_ENV"
 
           python3 - <<'PY'

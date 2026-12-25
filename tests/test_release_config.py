@@ -487,6 +487,80 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(len(matches), 1, f"expected one step named {step_name!r}")
         return matches[0]
 
+    def validate(self, **inputs):
+        """The Linux check of a run by hand, in this repository, with made-up secrets."""
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            output.touch()
+            secrets = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_PROVISIONING_PROFILE",
+                       "APPLE_MAC_WIDGET_PROVISIONING_PROFILE", "APPLE_TEAM_ID", "APPLE_ID", "APPLE_PASSWORD")
+            result = subprocess.run(
+                [self.SYSTEM_BASH, "-c", self.script_for("Check version alignment and required secrets")],
+                cwd=ROOT, capture_output=True, text=True,
+                env={"PATH": os.environ["PATH"], "HOME": tmp, "EVENT_NAME": "workflow_dispatch", "GITHUB_OUTPUT": str(output),
+                     "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main",
+                     "MOMENTS_FEEDBACK_HOST": "", "SPARKLE_ED_PRIVATE_KEY": "", **dict.fromkeys(secrets, "synthetic"), **inputs},
+            )
+            return result, output.read_text(encoding="utf-8")
+
+    def test_a_signing_rehearsal_never_leads_to_a_release(self):
+        for notarize in ("true", "false"):
+            result, output = self.validate(INPUT_VERIFY_SIGNING="true", INPUT_NOTARIZE=notarize)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"notarize={notarize}\ncreate_release=false\ntag=\n", output)
+        for asked in ({"INPUT_CREATE_RELEASE": "true"}, {"INPUT_RELEASE_TAG": "v1.2.0"}):
+            result, output = self.validate(INPUT_VERIFY_SIGNING="true", **asked)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("verify_signing publishes nothing", result.stdout)
+            self.assertEqual(output, "")
+        # Without it a run by hand still needs its tag.
+        result, _ = self.validate(INPUT_CREATE_RELEASE="false")
+        self.assertIn("requires the checked-out commit to match", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_the_signing_rehearsal_only_reads_and_keeps_nothing(self):
+        jobs = re.split(r"(?m)^  (?=[\w-]+:$)", self.workflow_text.split("\njobs:\n", 1)[1])
+        job = {text.split(":", 1)[0]: text for text in jobs if text.strip()}
+        rehearsal = job["rehearse-signing"]
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.verify_signing\n", rehearsal)
+        self.assertIn("    permissions:\n      contents: read\n    env:", rehearsal)
+        self.assertIn("CREATE_RELEASE: 'false'\n", rehearsal)
+        self.assertIn("REHEARSAL: 'true'\n", rehearsal)
+        # The same steps as the release, so what passes here is what ships.
+        self.assertIn("    steps: *mac-release-steps\n", rehearsal)
+        self.assertIn("    steps: &mac-release-steps\n", job["release"])
+        self.assertIn("    if: ${{ !inputs.verify_signing }}\n", job["release"])
+        self.assertIn("&& !inputs.verify_signing\n", job["unsigned"])
+
+        steps = re.split(r"(?m)^      - ", job["release"])[1:]
+        leaving = [step for step in steps if "upload-artifact" in step or "python3 scripts/sparkle_appcast.py" in step]
+        self.assertEqual(len(leaving), 3)
+        for step in leaving:
+            self.assertRegex(step, r"(?m)^        if: .*env\.REHEARSAL != 'true'$")
+        publishing = [step for step in steps if "github.token" in step or "gh release" in step]
+        self.assertEqual(len(publishing), 1)
+        self.assertIn("if: env.CREATE_RELEASE == 'true'\n", publishing[0])
+
+    def test_both_signed_builds_keep_the_certificate_holders_name_out_of_the_public_log(self):
+        for name, kind, step, shown in (
+            ("release-mac.yml", "Developer ID Application", "Configure temporary keychain, Developer ID certificate and provisioning profile",
+             'echo "SIGNING_IDENTITY=$identity"'),
+            ("release-ios-testflight.yml", "Apple Distribution", "Install Apple Distribution identity and App Store profiles",
+             'echo "SIGNER_SHA1=$SIGNER_SHA1"'),
+        ):
+            with self.subTest(name):
+                scripts = extract_workflow_run_scripts((self.WORKFLOW_PATH.parent / name).read_text(encoding="utf-8"))
+                script = next(body for title, body in scripts if title == step)
+                self.assertRegex(script, r"(?m)^security set-key-partition-list .* >/dev/null$")
+                # Run the masking lines themselves, with a made-up identity.
+                lines = [line for line in script.splitlines() if re.match(r'identity="|holder=|echo "::add-mask::', line)]
+                self.assertEqual(len(lines), 4)
+                self.assertLess(script.index(lines[-1]), script.index(shown))
+                fake = f"""security() {{ echo '  1) {"A" * 40} "{kind}: Synthetic Person (ABCDE12345)"'; }}; keychain=none\n"""
+                result = subprocess.run([self.SYSTEM_BASH, "-c", fake + "\n".join(lines)], capture_output=True, text=True)
+                self.assertEqual(result.stdout.splitlines(),
+                                 [f"::add-mask::{kind}: Synthetic Person (ABCDE12345)", "::add-mask::Synthetic Person"], result.stderr)
+
     def test_all_release_workflow_scripts_pass_bash_syntax_check(self):
         self.assertGreaterEqual(len(self.scripts), 8)
         for name, script in self.scripts:
