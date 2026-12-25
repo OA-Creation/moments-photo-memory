@@ -171,8 +171,9 @@ final class GuestSharingManager: PeopleSharing {
         guests = found
     }
 
-    /// After the account was loaded.
+    /// After the account was loaded, and after each pass.
     func finishBegun() async {
+        reload()
         await invitations.finishBegun()
         reload()
     }
