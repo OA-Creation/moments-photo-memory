@@ -128,6 +128,7 @@ targets:
       - path: Sources/Moments/Sharing/CloudSyncEngine+GuestZones.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+PreviewSends.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SharedSlot.swift

@@ -173,6 +173,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         // Undelivered identities only. An apply or save failure may already
         // have made the row known, and the next version may be sealed.
         var pendingArrivalNames: [SyncRecordKey: String] = [:]
+        /// Previews not sent because the zone keeps its own (``keepsItsPreview(_:in:)``).
+        var keptPreviews = Set<SyncRecordKey>()
         let coordinator: SyncCoordinator
         let phonePushOnly: Bool
         let isPartner: Bool
@@ -436,7 +438,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let context: ModelContext
     let store: SwiftDataSyncStore
     let accounts: SyncAccountMap
-    private let previews: SharedPreviewFiles
+    let previews: SharedPreviewFiles
     private let voiceAudioRoot: URL?
     private let photosSource: (any PhotosAssetSource & Sendable)?
     private let deviceID: String?
@@ -1539,13 +1541,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phase1SharedPlan = (plan.sharedMediaIDs, plan.missingSources)
                     return plan.records
                 }
-                var sharedRecords = try prepare(retake)
+                var sharedRecords = withKeptPreviews(try prepare(retake), keys: keys, in: sharedSlot)
                 if sharedSlot.state.isCatchingUpAfterRestore {
                     if try sync.finishCatchingUpAfterRestore(
                         localRecords: sharedRecords, sharedKeys: keys, saveLibrary: { try self.saveLibrary() }
                     ) {
                         records = try allRecords()
-                        sharedRecords = try prepare(true)
+                        sharedRecords = withKeptPreviews(try prepare(true), keys: keys, in: sharedSlot)
                     }
                     if !sharedSlot.state.isCatchingUpAfterRestore {
                         sharedSlot.status.catchingUp = false
@@ -3263,17 +3265,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         continue
                     }
                     #endif
-                    guard let ckRecord = CloudKitRecordCoding.ckRecord(
-                        from: record,
-                        space: slot.space,
-                        recordName: name,
-                        zoneID: slot.zoneID,
-                        systemFields: systemFields,
-                        currentAccountID: accounts.currentAccountID,
-                        assetFileByField: { fieldName, asset in
-                            self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                        }
-                    ) else {
+                    guard let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) else {
                         slot.coordinator.sendRefused(change)
                         refusedPending.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)))
                         refusedInPass += 1
@@ -3632,7 +3624,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     from: ckRecord,
                     expectedSpace: slot.space,
                     storeAssetByField: { url, type, recordID, fieldName in
-                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, kind: slot.kind)
+                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, slot: slot)
                     }
                 ), !voiceAudioRejectedInRecord else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
@@ -5351,17 +5343,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, _):
-                if let ckRecord = CloudKitRecordCoding.ckRecord(
-                    from: record,
-                    space: slot.space,
-                    recordName: name,
-                    zoneID: slot.zoneID,
-                    systemFields: systemFields,
-                    currentAccountID: accounts.currentAccountID,
-                    assetFileByField: { fieldName, asset in
-                        self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                    }
-                ) {
+                if let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) {
                     saves.append(ckRecord)
                 }
             case .delete(_, let name, _):
@@ -5513,17 +5495,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var registeredNames: [String] = []
         for item in outgoing {
             if case .save(let record, let name, let systemFields, let change) = item,
-               let ckRecord = CloudKitRecordCoding.ckRecord(
-                   from: record,
-                   space: slot.space,
-                   recordName: name,
-                   zoneID: slot.zoneID,
-                   systemFields: systemFields,
-                   currentAccountID: accounts.currentAccountID,
-                   assetFileByField: { fieldName, asset in
-                       self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                   }
-               ) {
+               let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) {
                 let actualName = ckRecord.recordID.recordName
                 slot.inFlight[actualName] = change
                 registeredNames.append(actualName)
@@ -6142,7 +6114,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             from: serverRecord,
             expectedSpace: slot.space,
             storeAssetByField: { url, type, recordID, fieldName in
-                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, kind: slot.kind)
+                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, slot: slot)
             }
         ), !voiceAudioRejectedInRecord else {
             slot.coordinator.sendRefused(change)
@@ -6181,7 +6153,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return mergeResult
     }
 
-    private func resolveAssetFileURL(for record: SyncRecord, fieldName: String, asset: SyncAssetRef) -> URL? {
+    func resolveAssetFileURL(for record: SyncRecord, fieldName: String, asset: SyncAssetRef) -> URL? {
         if record.type == .previewAsset {
             let mediaID = record.fields["mediaID"]?.stringValue ?? ""
             let url = previews.url(mediaID: mediaID)
@@ -6206,14 +6178,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         recordID: String,
         fieldName: String,
         of record: CKRecord,
-        kind: ZoneSlotKind
+        slot: ZoneSlot
     ) -> SyncAssetRef? {
+        let kind = slot.kind
         // Whose file it is, is not asked yet.
         if case .guest = kind { return nil }
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
             guard let mediaID, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            let arrived = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+            if leavesOwnPicture(of: mediaID, in: slot) { return arrived }
             do {
                 _ = try previews.write(data, mediaID: mediaID)
             } catch {
@@ -6237,7 +6212,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     batchPartnerMediaIDs.insert(targetID)
                 }
             }
-            return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+            return arrived
         }
         if type == .dailyMoment, isDailyCirclesEnabled {
             guard fieldName == "preview", let expectedCircleID = kind.dailyCircleID else { return nil }
