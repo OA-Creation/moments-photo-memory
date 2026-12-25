@@ -18,6 +18,7 @@ public final class PlaceBoard: @unchecked Sendable {
     private var readsAtPassStart: Int?
     private var shareWaits = false
     private var missing = false
+    private var missingAnswers = 0
 
     public init() {}
 
@@ -49,6 +50,10 @@ public final class PlaceBoard: @unchecked Sendable {
             coordinator.ownZone?.isUnread = { [weak self] key in self?.lock.withLock { self?.unread.contains(key) } ?? false }
             coordinator.ownZone?.missesUnknownRecords = { [weak self] in self?.lock.withLock { self?.missesUnknown } ?? false }
             coordinator.ownZone?.isMissing = { [weak self] in self?.isMissing ?? false }
+            coordinator.ownZone?.missingAnswers = { [weak self] in self?.lock.withLock { self?.missingAnswers } ?? 0 }
+            coordinator.ownZone?.isKnown = { [weak self] in
+                self?.lock.withLock { self.map { $0.reads > 0 || $0.versions[.own]?.isEmpty == false } } ?? false
+            }
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
         }
     }
@@ -66,7 +71,12 @@ public final class PlaceBoard: @unchecked Sendable {
     /// person's iPhone never makes one, so without a Mac nothing would ever be
     /// read, and what waits for that would wait for ever. The answer holds for
     /// this pass only: a Mac may make the zone at any time.
-    public func noteOwnZoneMissing() { lock.withLock { missing = readsAtPassStart != nil } }
+    public func noteOwnZoneMissing() {
+        lock.withLock {
+            if readsAtPassStart != nil, !missing { missingAnswers += 1 }
+            missing = readsAtPassStart != nil
+        }
+    }
     private var isMissing: Bool { lock.withLock { missing } }
 
     /// Whether the shared zone has something queued that a read may let go.
@@ -75,7 +85,7 @@ public final class PlaceBoard: @unchecked Sendable {
 
     // MARK: Written by the zones
 
-    func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false; missing = false } }
+    func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false; missing = false; missingAnswers = 0 } }
     func noteKnowsOnlyPart() { lock.withLock { knowsOnlyPart = true } }
     func noteUnread(_ photos: Set<SyncRecordKey>) { lock.withLock { unread = photos } }
     func noteMissesUnknown(_ misses: Bool) { lock.withLock { missesUnknown = misses } }
@@ -84,7 +94,7 @@ public final class PlaceBoard: @unchecked Sendable {
         lock.withLock {
             guard let key else { versions[space] = [:]; return }
             versions[space, default: [:]][key] = record.map(Self.short)
-            if space == .own, record != nil { missing = false }
+            if space == .own, record != nil { missing = false; missingAnswers = 0 }
         }
     }
 

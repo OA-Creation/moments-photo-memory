@@ -85,6 +85,10 @@ public final class SyncCoordinator {
         public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
         /// Whether iCloud just answered that there is no own zone to wait for.
         public var isMissing: () -> Bool = { false }
+        /// In how many passes since the own zone was last seen iCloud said so.
+        public var missingAnswers: () -> Int = { 0 }
+        /// Whether this device has read the own zone, or knows a record of it.
+        public var isKnown: () -> Bool = { false }
         /// Whether the own zone has records, unknown here, that could not be
         /// read: a photo it seems to lack may be one of them.
         public var missesUnknownRecords: () -> Bool = { false }
@@ -226,7 +230,8 @@ public final class SyncCoordinator {
     /// For the shared zone: whether this person's own zone dropped `key`, so
     /// another of their devices really deleted it.
     public var ownZoneDropped: ((SyncRecordKey) -> Bool)?
-    /// Persisted keys explicitly authorized for removal from the owner's `.shared` zone.
+    /// Persisted keys explicitly authorized for removal from the owner's
+    /// `.shared` zone, or on a guest's phone from the zone they are a guest in.
     public private(set) var authorizedZoneRemovals: Set<SyncRecordKey>
     private var authorizedZoneRemovalsDirty = false
     /// What belongs in the shared zone. Nil means the resolver has not run yet.
@@ -413,6 +418,8 @@ public final class SyncCoordinator {
     public var pushOnlyDelete: ((SyncRecord) -> Bool)?
     // Re-evaluate once per server batch, after installing all returned bases.
     weak var removalWriter: PhoneSyncWriter?
+    /// The writer of a guest's iPhone (``PhoneSyncWriter/takeBackPrivatePhotos()``).
+    weak var takeBackWriter: PhoneSyncWriter?
     private var removalLinksDirty = false
     private(set) lazy var removalLinks = state.loadPhoneRemovalLinks()
         ?? SyncStateStore.PhoneRemovalLinks(epoch: 0, byTrip: [:])
@@ -440,7 +447,10 @@ public final class SyncCoordinator {
     }
 
     func cancelZoneRemovals(except keys: Set<SyncRecordKey>) {
-        for key in authorizedZoneRemovals.subtracting(keys) { discardPending(key) }
+        for key in authorizedZoneRemovals.subtracting(keys).sorted() {
+            discardPending(key)
+            if takeBackWriter != nil { withdrawSentDelete(key) }
+        }
     }
     /// Optional zone-membership predicate for standalone daily records
     /// (`.dailyMoment` in `.shared` or `.circle`, `.circleMeta` in `.circle`)
@@ -772,6 +782,7 @@ public final class SyncCoordinator {
     /// own zone holds the photo where it is here: its answer is where moves
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
+        if let takeBackWriter, deleting ? takeBackWriter.holdsTakeBack(key) : takeBackWriter.holdsNote(key) { return true }
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key), !ownZone.isMissing() else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting {
@@ -917,12 +928,13 @@ public final class SyncCoordinator {
 
     /// Whether the removal of this record from the share waits for what
     /// others changed in it. On the owner's phone only the removals it was
-    /// told to make (``authorizedZoneRemovals``), not a deletion by hand. On
+    /// told to make (``authorizedZoneRemovals``), not a deletion by hand, and
+    /// on a guest's phone only the photos it takes back. On
     /// the partner's Mac what they take out themselves: their own photos and
     /// words, never anything of the owner's.
     private func mergesBeforeRemoving(_ key: SyncRecordKey) -> Bool {
         guard space == .shared else { return false }
-        if isPhoneMode { return database == .privateDatabase && authorizedZoneRemovals.contains(key) }
+        if isPhoneMode { return authorizedZoneRemovals.contains(key) }
         return true
     }
 
@@ -1279,6 +1291,13 @@ public final class SyncCoordinator {
         return true
     }
 
+    /// A delete that is called off may have landed: a save finds out.
+    private func withdrawSentDelete(_ key: SyncRecordKey) {
+        guard space == .shared, maybeSentDeletes.contains(key), let mine = local.record(for: key), accounts.canEdit(mine) else { return }
+        pending.withdrawnDeletes = (pending.withdrawnDeletes ?? []).union([key])
+        enqueuePendingSave(key)
+    }
+
     /// The server answered for a record shared again while its delete was
     /// unanswered. Returns whether there was one.
     private func settleWithdrawnDelete(_ key: SyncRecordKey) -> Bool {
@@ -1294,8 +1313,11 @@ public final class SyncCoordinator {
     /// it keeps out of the share: its own delete is still unanswered, or was
     /// withdrawn when the record was shared again. Nothing here goes with it.
     /// Not when the own zone dropped it too: then it was really deleted.
+    /// Of the phones only a guest's does this (``takeOutOfHostsZone(_:)``). A
+    /// reply to the other person's words is in no zone but this one, so the
+    /// library's copy may be the last.
     private func settleOwnDeletion(_ key: SyncRecordKey) -> Bool {
-        guard !isPhoneMode, space == .shared, state.hasBase(for: key), local.record(for: key) != nil,
+        guard !isPhoneMode || takeBackWriter != nil, space == .shared, state.hasBase(for: key), local.record(for: key) != nil,
               ownZoneDropped?(key) != true else { return false }
         if pending.pending(key)?.operation == .delete {
             maybeSentDeletes.remove(key)
@@ -1676,7 +1698,7 @@ public final class SyncCoordinator {
     /// earlier versions) is about more than the photo note it came from (a
     /// place note holds all their words about the place): it hangs off no
     /// photo, and follows the rules for their own records.
-    private func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
+    func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
         guard depth < 4 else { return nil }
         func up(_ types: [SyncRecordType], _ field: String) -> SyncRecordKey? {
             guard let id = ref(record, field) else { return nil }
@@ -1935,6 +1957,22 @@ public final class SyncCoordinator {
             queued.insert(key)
         }
         return queued
+    }
+
+    /// Queues what a guest's phone takes back. Nothing leaves the library.
+    func takeOutOfHostsZone(_ keys: Set<SyncRecordKey>) {
+        guard takeBackWriter != nil, space == .shared, database == .sharedDatabase else { return }
+        for key in keys.sorted() where !isIgnored(key) && state.hasBase(for: key) && local.mayTakeOut(key, held: state.base(for: key)) {
+            deferred.remove(key)
+            if authorizedZoneRemovals.insert(key).inserted { authorizedZoneRemovalsDirty = true }
+            if pending.pending(key)?.operation != .delete { enqueuePendingDelete(key) }
+        }
+    }
+
+    /// Deleted by hand while it was being taken back: it goes out as any
+    /// deletion, and stays one if the photo returns.
+    func countAsDeletedByHand(_ key: SyncRecordKey) {
+        if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
     }
 
     /// Discards any queued saves or deletes (and in-flight phone saves) for
@@ -2321,11 +2359,7 @@ public final class SyncCoordinator {
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
         for key in keys where pending.pending(key)?.operation == .delete {
             discardPending(key)
-            if space == .shared, maybeSentDeletes.contains(key), let mine = local.record(for: key), accounts.canEdit(mine) {
-                // The delete may have landed: a save finds out.
-                pending.withdrawnDeletes = (pending.withdrawnDeletes ?? []).union([key])
-                enqueuePendingSave(key)
-            }
+            withdrawSentDelete(key)
             if key.type == .trip { returningTrips.insert(key.id) }
         }
         if database == .privateDatabase {
@@ -3242,7 +3276,7 @@ public final class SyncCoordinator {
                     continue
                 }
                 if isPhoneMode {
-                    let allowedByZoneRemoval = space == .shared && database == .privateDatabase && authorizedZoneRemovals.contains(change.key)
+                    let allowedByZoneRemoval = space == .shared && authorizedZoneRemovals.contains(change.key)
                     if allowedByZoneRemoval && !zoneIsComplete { continue }
                     if let record = state.base(for: change.key) ?? savesInFlight[change.key]?.record {
                         let allowedByRule = (pushOnlyDelete ?? pushOnly)?(record) ?? true
