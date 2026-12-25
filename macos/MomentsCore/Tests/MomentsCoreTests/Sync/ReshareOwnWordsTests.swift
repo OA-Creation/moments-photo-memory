@@ -460,6 +460,61 @@ final class ReshareOwnWordsTests: XCTestCase {
         }
     }
 
+    /// This device takes its copy out late, when the zone's is theirs already:
+    /// it hears so from a read by name, before any fetch.
+    func testALateRemovalOfMyCopyLeavesTheirsInTheShare() throws {
+        for order in Order.all {
+            for readFirst in [true, false] {
+                let (mine, partner) = try world(invited: order.invited, phone: order.phone), all = mine + [partner]
+                mine[1].shared.readsBeforeRemoving = true
+                mine[0].local.write(F.media("f", trip: "t1"))
+                mine[0].local.write(F.memory("mine", media: "f", text: "my words"))
+                settle(all, ownFirst: order.ownFirst)
+                var moved = F.media("f", trip: "private")
+                moved["updatedAt"] = .date(F.at(50))
+                mine[0].local.write(moved)
+                settle([mine[0], partner], ownFirst: order.ownFirst)
+                partner.local.write(F.media("f", trip: "t0"))
+                settle([partner], ownFirst: order.ownFirst)
+                mine[1].fetchOwn()
+                mine[1].pass()
+                if !order.phone { XCTAssertEqual(mine[1].shared.pending.pending(SyncRecordKey(.mediaItem, "f"))?.operation, .delete, "\(order)") }
+                if !readFirst { mine[1].fetchShared() }
+                mine[1].sharedLink.send()
+                XCTAssertEqual(sharedZone.records(of: .mediaItem).first { $0.id == "f" }?.string("tripID"), "t0", "\(order) \(readFirst)")
+                settle(all, ownFirst: order.ownFirst)
+                XCTAssertEqual(sharedZone.records(of: .mediaItem).first { $0.id == "f" }?.string("tripID"), "t0", "\(order) \(readFirst)")
+                XCTAssertNil(sharedZone.records(of: .memory).first { $0.id == "mine" }, "\(order) \(readFirst)")
+                for app in mine {
+                    XCTAssertEqual(app.text("mine"), "my words", "\(order) \(readFirst)")
+                    XCTAssertTrue(app.hasOwnPhoto, "\(order) \(readFirst)")
+                }
+            }
+        }
+    }
+
+    /// Names typed on the private photo are as private as the words.
+    func testTagsAndChaptersPutOnThePrivatePhotoStay() throws {
+        for order in Order.all {
+            let (mine, partner) = try sameFile(order)
+            for row in [F.tag("secret", name: "Secret"), F.mediaTag(media: "f", tag: "secret"),
+                        F.group("hidden", name: "Hidden"), F.groupItem(group: "hidden", media: "f"),
+                        F.tag("both", name: "Both"), F.mediaTag(media: "f", tag: "both"), F.mediaTag(media: "b", tag: "both")] {
+                mine[1].local.write(row)
+            }
+            mine[0].trash("f")
+            mine[0].purge("f")
+            settle([mine[0]], ownFirst: order.ownFirst)
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[1].hasTheirPhoto, "\(order)")
+            let names = (sharedZone.records(of: .tag) + sharedZone.records(of: .userGroup)).map(\.id)
+            XCTAssertFalse(names.contains("secret"), "\(order)")
+            XCTAssertFalse(names.contains("hidden"), "\(order)")
+            if !order.phone, !order.invited { XCTAssertTrue(names.contains("both"), "\(order)") }
+            XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.tag, "secret")), "\(order)")
+        }
+    }
+
     func testMyWordsOnTheirPhotoAreBackWhenTheChapterIsSharedAgain() throws {
         for ownFirst in [true, false] {
             for quick in [true, false] {

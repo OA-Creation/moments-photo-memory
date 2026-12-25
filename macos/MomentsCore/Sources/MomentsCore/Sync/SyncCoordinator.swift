@@ -1037,11 +1037,49 @@ public final class SyncCoordinator {
         })
     }
 
+    /// What ``staysFromBeforeTaking(_:)`` alone would bring into the zone: a
+    /// tag or chapter, or a note made from one on the photo, with what was
+    /// kept of it earlier.
+    private var restsOnPrivate = Set<SyncRecordKey>()
+
+    private func holdWhatRestsOnPrivate(_ keys: Set<SyncRecordKey>) {
+        restsOnPrivate = []
+        guard space == .shared, !takenCopies.isEmpty else { return }
+        func pointsAt(_ row: SyncRecord) -> SyncRecordKey? {
+            switch row.type {
+            case .mediaTag: ref(row, "tagID").map { SyncRecordKey(.tag, $0) }
+            case .userGroupItem: ref(row, "groupID").map { SyncRecordKey(.userGroup, $0) }
+            default: nil
+            }
+        }
+        var held = Set<SyncRecordKey>()
+        var resting = Set<SyncRecordKey>()
+        for key in keys where staysFromBeforeTaking(key) {
+            held.insert(key)
+            if let target = local.record(for: key).flatMap(pointsAt), !state.hasBase(for: target) { resting.insert(target) }
+        }
+        guard !held.isEmpty else { return }
+        if !resting.isEmpty {
+            for key in keys where (key.type == .mediaTag || key.type == .userGroupItem) && !held.contains(key) {
+                if let target = local.record(for: key).flatMap(pointsAt) { resting.remove(target) }
+            }
+        }
+        let new = keys.filter { !held.contains($0) && !state.hasBase(for: $0) }
+        for key in new where key.type == .placeNote || key.type == .collectionMemory {
+            guard let source = local.record(for: key).flatMap({ ref($0, "sourceNoteID") }), held.contains(SyncRecordKey(.photoNote, source)) else { continue }
+            resting.insert(key)
+        }
+        for key in new where key.type == .memoryRevision {
+            if let row = local.record(for: key), !resting.isDisjoint(with: anchorKeys(of: row)) { resting.insert(key) }
+        }
+        restsOnPrivate = resting
+    }
+
     /// What this person has in the zone on these photos.
     private func ownWritingInZone(on photos: Set<SyncRecordKey>) -> [SyncRecordKey: Set<SyncRecordKey>] {
         var found: [SyncRecordKey: Set<SyncRecordKey>] = [:]
         for key in state.allBaseKeys() where key.type != .mediaItem {
-            guard let base = state.base(for: key), isOwnWriting(base), let photo = photoKey(of: base), photos.contains(photo) else { continue }
+            guard let base = state.base(for: key), accounts.canEdit(base), let photo = photoKey(of: base), photos.contains(photo) else { continue }
             found[photo, default: []].insert(key)
         }
         return found
@@ -1052,8 +1090,9 @@ public final class SyncCoordinator {
     /// deleted it by hand, on another device: from here the two look the same,
     /// so these stay on this device until they are changed.
     private func staysFromBeforeTaking(_ key: SyncRecordKey) -> Bool {
-        guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, !state.hasBase(for: key),
-              let row = local.record(for: key), isOwnWriting(row), let photo = photoKey(of: row),
+        guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, key.type != .previewAsset, !state.hasBase(for: key) else { return false }
+        if restsOnPrivate.contains(key) { return true }
+        guard let row = local.record(for: key), let photo = photoKey(of: row),
               takenCopies.contains(photo), let copy = theirCopies[photo], let takenAt = copy.takenAt, !copy.shared.contains(key),
               accounts.role(of: local.record(for: photo)?.fields["ownerAccountID"]?.stringValue) != .me || local.record(for: photo) == nil
         else { return false }
@@ -1282,6 +1321,8 @@ public final class SyncCoordinator {
         guard formats?.admits(record) != false else { return }
         var server = accounts.fromWire(decodeID(record))
         guard server.key == key, let base = state.base(for: key) else { return }
+        // The next fetch brings their record.
+        if remadeByTheOther(server) { return noteOwnCopyLeft(key) }
         // A point read does not bring files.
         for field in key.type.spec.fields where field.kind == .asset { server.fields[field.name] = base.fields[field.name] }
         if exitVersion(server) != exitVersion(base) {
@@ -2502,6 +2543,7 @@ public final class SyncCoordinator {
     ) {
         guard !isPhoneMode else { return }
         if !state.isCatchingUpAfterRestore { holdWhatMayHaveBeenDropped(keys) }
+        holdWhatRestsOnPrivate(keys)
         var keys = Set(keys.filter { $0.type.spaces.contains(space) && !isHeld($0) && !isIgnored($0) })
         keys.formUnion(sharedOnTheirCopies(outside: keys))
         let reuse = scaleEnabled && space == .shared && !snapshot.isEmpty && !state.isCatchingUpAfterRestore
@@ -3940,6 +3982,13 @@ public final class SyncCoordinator {
             && accounts.role(of: incoming.fields["ownerAccountID"]?.stringValue) != .me
     }
 
+    /// Whoever removed it: a removal still queued was for this person's own
+    /// copy, and would take the other person's out.
+    private func noteOwnCopyLeft(_ key: SyncRecordKey) {
+        if let change = pending.pending(key), change.operation == .delete { didDelete(change) }
+        state.removeBase(key)
+    }
+
     /// On the phone: this person's own photo is here in a trip that is not
     /// shared, or in none, and the zone's copy is in another one. That copy
     /// can be from before the photo was taken out of the share, however late
@@ -4046,15 +4095,11 @@ public final class SyncCoordinator {
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
         // Shared itself, so it may go out again; it says nothing about others.
-        if !takenCopies.isEmpty, key.type != .mediaItem, isOwnWriting(server), let photo = photoKey(of: server), takenCopies.contains(photo),
+        if !takenCopies.isEmpty, key.type != .mediaItem, accounts.canEdit(server), let photo = photoKey(of: server), takenCopies.contains(photo),
            var copy = theirCopies[photo], copy.shared.insert(key).inserted {
             setTheirCopy(copy, for: photo)
         }
-        if remadeByTheOther(server) {
-            state.removeBase(key)
-            // A removal still queued was for this person's own.
-            if pending.pending(key)?.operation == .delete { discardPending(key) }
-        }
+        if remadeByTheOther(server) { noteOwnCopyLeft(key) }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
         if !followsMoveOnPhone(server), takeLateChange(server) || settleExit(server) || removingFromShare {
