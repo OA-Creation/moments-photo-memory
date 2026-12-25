@@ -950,8 +950,8 @@ final class PhoneSession {
 
     static func outcome(of route: SharingController.AcceptRouteOutcome?, sharing: SharingController) -> AcceptOutcome {
         switch route {
-        case .ownInvitation?, .refusedWhileOwner?:
-            // Nothing to join or to wait for. Why a link was refused is told by
+        case .ownInvitation?, .refusedWhileOwner?, .openedGuestInvitation?:
+            // Nothing to join or to wait for, or not before the person says so. Why a link was refused is told by
             // `sharing.joining` alone, which ends with the own share.
             return .unavailable
         default:

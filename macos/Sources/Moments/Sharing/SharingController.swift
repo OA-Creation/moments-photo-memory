@@ -203,6 +203,8 @@ final class SharingController {
     @ObservationIgnored var testCircleCloud: (any CircleSharingCloud)?
     @ObservationIgnored var testGuestCloud: (any GuestZoneCloud)?
     @ObservationIgnored var testGuestSharingEnabled: Bool?
+    /// Stands for iCloud taking this person into somebody's zone.
+    @ObservationIgnored var testAcceptGuestShare: (@MainActor () async throws -> Void)?
     /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
     @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
@@ -394,6 +396,14 @@ final class SharingController {
     /// Joins the invited person's two engines: their own zone says where their
     /// photos are. Made anew with the engines; nil when one engine has both zones.
     @ObservationIgnored private var placeBoard: PlaceBoard?
+    /// What the two engines tell each other about guest zones, and what it was
+    /// made from. Nil while there is nobody but the person in `moments-shared`.
+    @ObservationIgnored private var guestBoard: GuestBoard?
+    @ObservationIgnored private var guestPlan: GuestPlan?
+    @ObservationIgnored private var guestMatch: Task<Void, Never>?
+    /// What `moments-shared` and the own zone hold, by zone: someone else's
+    /// zone and one's own `moments-shared` are the same ``SyncSpace``.
+    @ObservationIgnored private var zoneHolds = OSAllocatedUnfairLock<[CKRecordZone.ID: Set<SyncRecordKey>]>(initialState: [:])
     /// What the own zone dropped, for the shared zone's engine to tell a real
     /// deletion from this Mac's own.
     @ObservationIgnored private let ownZoneDrops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
@@ -1167,7 +1177,7 @@ final class SharingController {
             }
             accountProblem = nil
             clearAccountCheckError()
-            Task { await guestSharing.finishBegun() }
+            Task { await guestSharing.settle() }
         } catch {
             handleLoadAccountFailure(error)
             if phase == .signedOut { loadedAccount = nil }
@@ -1295,7 +1305,7 @@ final class SharingController {
         var privateZones: [ShareRoleDiscovery.PrivateZone] = []
         if let share = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
             if !allowWhilePaused, accountCheckQueue.isPaused { return nil }
-            if let tripIDs = try await fetchSharedTripIDs(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+            if let tripIDs = try await Self.fetchSharedTripIDs(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
                 privateZones.append(Self.privateZoneObservation(zoneName: Self.zoneName, share: share, tripIDs: tripIDs))
             }
         }
@@ -1339,7 +1349,7 @@ final class SharingController {
 
     /// Reads the trip IDs currently stored in the owner's shared zone, or nil
     /// if the zone disappeared while reading.
-    private func fetchSharedTripIDs(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> Set<String>? {
+    static func fetchSharedTripIDs(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> Set<String>? {
         let query = CKQuery(recordType: SyncRecordType.trip.rawValue, predicate: NSPredicate(value: true))
         var ids = Set<String>()
         do {
@@ -1353,7 +1363,7 @@ final class SharingController {
                 for (_, result) in page.matchResults {
                     switch result {
                     case .success(let record):
-                        if let id = Self.tripID(from: record) { ids.insert(id) }
+                        if let id = tripID(from: record) { ids.insert(id) }
                     case .failure(let error):
                         if let ckError = error as? CKError, ckError.code == .unknownItem { continue }
                         throw error
@@ -1444,7 +1454,7 @@ final class SharingController {
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
-        guestSharing.reload()
+        guestSharing.forgetZones()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -1768,20 +1778,29 @@ final class SharingController {
     }
 
     func setTrip(_ tripID: String, shared: Bool) {
-        guard settings.role == .owner, let store = settingsStore else { return }
+        _ = setTrip(tripID, shared: shared, needsLedger: phonePushOnly)
+    }
+
+    /// The same for the pages with more people: false, and nothing changed,
+    /// when the choice could not be saved for this person's other devices.
+    func setTripIfKept(_ tripID: String, shared: Bool) -> Bool { setTrip(tripID, shared: shared, needsLedger: true) }
+
+    private func setTrip(_ tripID: String, shared: Bool, needsLedger: Bool) -> Bool {
+        guard settings.role == .owner, let store = settingsStore else { return false }
         // Commit the explicit choice before exposing it or updating the
         // settings cache. A restart between writes replays the ledger.
-        if phonePushOnly, !recordOwnerSharingScope(tripIDs: [tripID], shared: shared) { return }
+        if needsLedger, !recordOwnerSharingScope(tripIDs: [tripID], shared: shared) { return false }
         settings.scope = shared ? settings.scope.adding(tripID: tripID) : settings.scope.removing(tripID: tripID)
         if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
         try? store.saveSettings(settings)
         if phonePushOnly {
             if shared { pendingPhoneShareTrips.insert(tripID) }
             else { pendingPhoneShareTrips.remove(tripID) }
-        } else {
+        } else if !needsLedger {
             recordOwnerSharingScope(tripIDs: [tripID], shared: shared)
         }
         scheduleSync(after: 0)
+        return true
     }
 
     @discardableResult
@@ -2187,12 +2206,14 @@ final class SharingController {
         await oldPrivate?.stop()
         await settleReconcile()
         if let oldShared {
-            if effectiveDailyCirclesEnabled {
+            // Only `moments-shared` ends: circles and other people's zones stay.
+            if effectiveDailyCirclesEnabled || !guestFolders.isEmpty {
                 try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
             } else {
                 await oldShared.forget()
             }
         }
+        if removingReceived { readGuestZonesAnew() }
         if previousRole == .owner, let oldPrivate {
             if effectiveDailyCirclesEnabled {
                 try? await oldPrivate.forgetSpaceAndClearSiblingEngineStates(.shared)
@@ -2587,6 +2608,9 @@ final class SharingController {
         /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is on:
         /// handed to the circle invitation hook without touching couple share state.
         case routedToCircleHook(circleID: String, zoneName: String)
+        /// `moments-with-*`: kept until the person says whether to join
+        /// (``PeopleSharing/invitation``); nothing else changed.
+        case openedGuestInvitation(id: String)
         /// Any unrecognized, malformed, forged, or reserved zone name:
         /// refused before touching CloudKit or existing couple share state.
         case refusedUnknownZone(zoneName: String)
@@ -2653,14 +2677,28 @@ final class SharingController {
             )
             return .routedToCircleHook(circleID: circleID, zoneName: zoneName)
 
+        case .guest(let id):
+            guard effectiveGuestSharingEnabled else { return refuseUnknownZone(invitation.zoneName) }
+            if metadata?.participantRole == .owner || invitation.zoneOwnerName == CKCurrentUserDefaultName
+                || (invitation.ownerAccountID != nil && invitation.ownerAccountID == accounts?.currentAccountID) {
+                MomentsLog.notice(.sharing, "accept-own-invitation")
+                return .ownInvitation
+            }
+            guestSharing.opened(invitation, metadata: metadata, id: id)
+            return .openedGuestInvitation(id: id)
+
         case .unknown(let zoneName):
-            refuseInvitation(
-                message: String(localized: "This invitation link can't be opened by Moments."),
-                logEvent: "accept-unknown-zone-refused",
-                diagnosticCode: "Sharing/unknownInvitationZone"
-            )
-            return .refusedUnknownZone(zoneName: zoneName)
+            return refuseUnknownZone(zoneName)
         }
+    }
+
+    private func refuseUnknownZone(_ zoneName: String) -> AcceptRouteOutcome {
+        refuseInvitation(
+            message: String(localized: "This invitation link can't be opened by Moments."),
+            logEvent: "accept-unknown-zone-refused",
+            diagnosticCode: "Sharing/unknownInvitationZone"
+        )
+        return .refusedUnknownZone(zoneName: zoneName)
     }
 
     private func acceptPartnerShare(
@@ -3028,9 +3066,212 @@ final class SharingController {
             accountID: current.id, folder: current.folder,
             cloud: guestCloud, ledgers: StoredGuestLedgers(container: modelContainer),
             register: { [weak self] (id: String) in await self?.registerGuestZone(id) },
-            ledgerChanged: { [weak self] (id: String) in self?.guestLedgerChanged(id) }
+            ledgerChanged: { [weak self] (id: String) in self?.guestLedgerChanged(id) },
+            addToFirst: { [weak self] (account: String, tripIDs: Set<String>) throws -> Bool in
+                try self?.shareWithFirstPerson(tripIDs, ifItIs: account) ?? false
+            }
         )
     }
+
+    private func shareWithFirstPerson(_ tripIDs: Set<String>, ifItIs account: String) throws -> Bool {
+        guard let first = firstPerson, first.isMine, first.state == .joined, first.accountID == account else { return false }
+        for tripID in tripIDs.subtracting(sharedTripIDs).sorted() {
+            guard setTripIfKept(tripID, shared: true) else { throw PeopleSharingProblem.notReady }
+        }
+        return true
+    }
+
+    /// Takes this person into somebody's zone, in iCloud alone.
+    func acceptGuestShare(_ metadata: CKShare.Metadata?) async throws {
+        #if DEBUG
+        if let testAcceptGuestShare { return try await testAcceptGuestShare() }
+        #endif
+        guard let cloud, let metadata else { throw PeopleSharingProblem.notReady }
+        _ = try await cloud.accept(metadata)
+    }
+
+    // MARK: Guest zones in the two engines
+
+    /// Whose guest this person is or was, and in which zones they are now.
+    /// The board is made from it, before either engine starts.
+    private struct GuestPlan: Equatable {
+        var hosts: Set<String>
+        var zones: Set<CKRecordZone.ID>
+    }
+
+    private static func hostZoneID(_ id: String, _ host: GuestZoneIndex.Host) -> CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: host.zoneOwnerName)
+    }
+
+    /// Nil while there is nobody beyond `moments-shared`: nothing changes then.
+    /// Once there was somebody it is never nil again, also with the flag off:
+    /// what they made may still be in the library. The iPhone has no writer
+    /// for these zones yet.
+    private func currentGuestPlan() -> GuestPlan? {
+        guard !phonePushOnly, let account = guestAccount(), let modelContainer else { return nil }
+        guard let index = try? GuestZoneIndex.load(accountFolder: account.folder) else {
+            // Whose guest this person is can't be read now: `moments-shared`
+            // waits for a zone that never answers, until it can.
+            let unknown = CKRecordZone.ID(zoneName: GuestZone.zonePrefix + "unknown", ownerName: "unknown")
+            return GuestPlan(hosts: [], zones: [unknown])
+        }
+        let hosts: Set<String> = index.everyHost(accountFolder: account.folder)
+        let isNeeded: Bool = !hosts.isEmpty || (ownZoneKey != nil && effectiveGuestSharingEnabled)
+            || !CrossDeviceSyncKeys.allGuestLedgers(from: modelContainer).isEmpty
+        guard isNeeded else { return nil }
+        let zones: [CKRecordZone.ID] = index.hosts.filter { $0.value.endedAt == nil }.map { Self.hostZoneID($0.key, $0.value) }
+        return GuestPlan(hosts: hosts, zones: Set(zones))
+    }
+
+    private func prepareGuestBoard(folder: URL) {
+        let plan = currentGuestPlan()
+        guestPlan = plan
+        guestBoard = plan.map { (plan: GuestPlan) -> GuestBoard in makeGuestBoard(plan, folder: folder) }
+        zoneHolds = OSAllocatedUnfairLock(initialState: [:])
+        guestSharing.enginesChanged()
+    }
+
+    private func makeGuestBoard(_ plan: GuestPlan, folder: URL) -> GuestBoard {
+        let board = GuestBoard(hosts: plan.hosts, zones: plan.zones)
+        // Chapters of a zone that ended may still be in the library.
+        let ended: [String: GuestZoneIndex.Host] = ((try? GuestZoneIndex.load(accountFolder: folder))?.hosts ?? [:]).filter { $0.value.endedAt != nil }
+        for (id, host) in ended {
+            let state: URL = GuestZone.engineFolder(accountFolder: folder, id: id, owned: false)
+            guard FileManager.default.fileExists(atPath: state.path), let store = try? SyncStateStore(folder: state) else { continue }
+            let trips: [String] = store.allBaseKeys().filter { $0.type == .trip }.map(\.id)
+            board.note(Set(trips), from: Self.hostZoneID(id, host))
+        }
+        return board
+    }
+
+    /// The state folders of all guest zones on this device, on either side.
+    private var guestFolders: [URL] {
+        guard let folder = settingsStore?.folder else { return [] }
+        let guests: URL = GuestZoneIndex.fileURL(accountFolder: folder).deletingLastPathComponent()
+        let found: [URL] = (try? FileManager.default.contentsOfDirectory(at: guests, includingPropertiesForKeys: nil)) ?? []
+        return found.filter { $0.lastPathComponent.hasPrefix("with-") || $0.lastPathComponent.hasPrefix("from-") }
+            .map { $0.appendingPathComponent("engine", isDirectory: true) }
+    }
+
+    /// Before everything received leaves the library: guest zones that still
+    /// knew those records would take it for deletions made here, and delete
+    /// them for everybody. Without what they knew, they are read whole again.
+    private func readGuestZonesAnew() {
+        for folder in guestFolders {
+            do { try SyncStateStore(folder: folder).reset() } catch {
+                MomentsLog.error(.sharing, "guest-zone-not-reset", error: error)
+            }
+        }
+    }
+
+    /// The zones this person is a guest in, for the shared database.
+    private func hostRegistrations(folder: URL) -> [CloudSyncEngine.ZoneRegistration] {
+        guard !phonePushOnly, let index = try? GuestZoneIndex.load(accountFolder: folder) else { return [] }
+        return index.hosts.filter { $0.value.endedAt == nil }.sorted { $0.key < $1.key }
+            .compactMap { (id: String, host: GuestZoneIndex.Host) -> CloudSyncEngine.ZoneRegistration? in
+                usable(CloudSyncEngine.ZoneRegistration(
+                    kind: .guest(id: id), zoneID: Self.hostZoneID(id, host),
+                    stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: false)
+                ))
+            }
+    }
+
+    /// One person's folder must not keep the whole engine from starting.
+    private func usable(_ registration: CloudSyncEngine.ZoneRegistration) -> CloudSyncEngine.ZoneRegistration? {
+        do { _ = try SyncStateStore(folder: registration.stateFolder) } catch {
+            MomentsLog.error(.sharing, "guest-folder-not-usable", error: error)
+            return nil
+        }
+        return registration
+    }
+
+    /// Nil on the iPhone, which does not list what it finds there yet.
+    var ownZoneWasRead: Bool? { phonePushOnly ? nil : guestBoard?.ownZoneAnswer == .readToItsEnd }
+
+    var mayHaveMorePeople: Bool { effectiveGuestSharingEnabled || currentGuestPlan() != nil }
+
+    /// Brings the engines in line with the zones there are now: joined, ended
+    /// or found here or on another device. One at a time.
+    func matchGuestZones(restarting: Bool = false) async {
+        let previous = guestMatch
+        let match = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.matchGuestZonesNow(restarting: restarting)
+        }
+        guestMatch = match
+        await match.value
+    }
+
+    private func matchGuestZonesNow(restarting: Bool) async {
+        guard !phonePushOnly, ownZoneKey != nil, settingsStore != nil, !isExiting, joining != .inProgress else { return }
+        if restarting || currentGuestPlan() != guestPlan {
+            accountCheckQueue.pause()
+            defer { resumeAccountChecks() }
+            await runningAccountCheck?.value
+            guard ownZoneKey != nil, let folder = settingsStore?.folder, !isExiting, joining != .inProgress,
+                  restarting || currentGuestPlan() != guestPlan else { return }
+            do { try await rebuildEngines(folder: folder) } catch {
+                MomentsLog.error(.sharing, "guest-engines-not-made", error: error)
+            }
+            return
+        }
+        guard let engine = privateEngine else { return }
+        for registration in guestRegistrations() {
+            do {
+                if try await engine.registerGuestSlot(registration) { scheduleSync(after: 0) }
+            } catch {
+                MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
+            }
+        }
+    }
+
+    /// Before either engine starts: what each may ask the other, and who hears
+    /// of the guest zones.
+    private func wireGuestZones(of engine: CloudSyncEngine) async {
+        guard let guestBoard else { return }
+        await engine.setGuestBoard(guestBoard)
+        let holds = zoneHolds
+        await engine.setExternalZoneHoldByZoneID { zoneID, key in
+            holds.withLock { zones in zones.contains { $0.key != zoneID && $0.value.contains(key) } }
+        }
+        await engine.setZoneMembershipByZoneHandler { [weak self, weak engine] zoneID, kind, keys in
+            switch kind {
+            case .own, .partnerShared:
+                holds.withLock { $0[zoneID] = keys }
+            case .guest(let id):
+                let person: SharedPerson.ID = Self.person(id, in: zoneID)
+                let trips: Set<String> = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
+                Task { @MainActor in
+                    guard let self, let engine, self.isRunning(engine) else { return }
+                    self.guestSharing.note(trips: trips, for: person)
+                }
+            case .ownPreviews, .circle:
+                break
+            }
+        }
+        await engine.setZoneStatusHandler { [weak self, weak engine] zoneID, kind, status in
+            guard case .guest(let id) = kind else { return }
+            let person: SharedPerson.ID = Self.person(id, in: zoneID)
+            Task { @MainActor in
+                guard let self, let engine, self.isRunning(engine) else { return }
+                self.guestSharing.note(status: status, for: person)
+            }
+        }
+        await engine.setGuestZoneHandler { [weak self, weak engine] zoneID, event in
+            guard let id = GuestZone.id(fromZoneName: zoneID.zoneName) else { return }
+            let person: SharedPerson.ID = Self.person(id, in: zoneID)
+            Task { @MainActor in
+                guard let self, let engine, self.isRunning(engine) else { return }
+                await self.guestSharing.happened(event, to: person)
+            }
+        }
+    }
+
+    private nonisolated static func person(_ id: String, in zoneID: CKRecordZone.ID) -> SharedPerson.ID {
+        zoneID.ownerName == CKCurrentUserDefaultName ? .guest(id) : .host(id)
+    }
+
+    private func isRunning(_ engine: CloudSyncEngine) -> Bool { privateEngine === engine || sharedEngine === engine }
 
     private func guestRegistration(_ id: String, folder: URL) -> CloudSyncEngine.ZoneRegistration {
         CloudSyncEngine.ZoneRegistration(
@@ -3048,13 +3289,7 @@ final class SharingController {
                 GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil
             }
             return ids.sorted().compactMap { (id: String) -> CloudSyncEngine.ZoneRegistration? in
-                let registration = guestRegistration(id, folder: account.folder)
-                // One person's folder must not keep the whole engine from starting.
-                do { _ = try SyncStateStore(folder: registration.stateFolder) } catch {
-                    MomentsLog.error(.sharing, "guest-folder-not-usable", error: error)
-                    return nil
-                }
-                return registration
+                usable(guestRegistration(id, folder: account.folder))
             }
         } catch {
             MomentsLog.error(.sharing, "guest-zones-not-read", error: error)
@@ -3437,7 +3672,7 @@ final class SharingController {
             zoneMembership.withLock { $0.removeValue(forKey: .shared) }
             await oldShared.stop()
             await settleReconcile()
-            if effectiveDailyCirclesEnabled {
+            if effectiveDailyCirclesEnabled || !guestFolders.isEmpty {
                 try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
             } else {
                 await oldShared.forget()
@@ -3451,6 +3686,16 @@ final class SharingController {
             }
         }
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
+        if !guestFolders.isEmpty {
+            // This person's own guest zones run in the other engine; the
+            // caller makes both anew.
+            let oldPrivate = privateEngine
+            privateEngine = nil
+            if let oldPrivate { engineContextIDs.remove(oldPrivate.contextID) }
+            await oldPrivate?.stop()
+            await settleReconcile()
+            readGuestZonesAnew()
+        }
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
@@ -3892,6 +4137,9 @@ final class SharingController {
             return
         }
 
+        // Before the engines: `moments-shared` must know who else there is.
+        prepareGuestBoard(folder: folder)
+
         let plan = Self.engineTopologyPlan(role: settings.role, hasOwnZoneKey: ownZoneKey != nil)
         let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
         let isPartnerRole = settings.role == .participant
@@ -3973,6 +4221,9 @@ final class SharingController {
             privateZones.append(contentsOf: circles.privateZones)
             sharedZones.append(contentsOf: circles.sharedZones)
         }
+        // They wait for the own zone, so without it they could do nothing.
+        let hostZones: [CloudSyncEngine.ZoneRegistration] = ownZoneKey == nil ? [] : hostRegistrations(folder: folder)
+        sharedZones.append(contentsOf: hostZones)
         if ownZoneKey != nil { privateZones.append(contentsOf: guestRegistrations()) }
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
@@ -4023,8 +4274,9 @@ final class SharingController {
 
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
-        let runsBothZones = isPartnerRole && ownZoneKey != nil && newPrivate != nil && newShared != nil
-        placeBoard = runsBothZones && OwnZonePlaceFlag.isEnabled() ? PlaceBoard() : nil
+        let runsBothZones = ownZoneKey != nil && newPrivate != nil && newShared != nil
+        let asksOwnZone: Bool = !hostZones.isEmpty || (isPartnerRole && OwnZonePlaceFlag.isEnabled())
+        placeBoard = runsBothZones && asksOwnZone ? PlaceBoard() : nil
         invalidateInboxVerification()
         requestInboxVerification()
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
@@ -4067,6 +4319,7 @@ final class SharingController {
             }
             await eng.setOwnZoneDrops(ownZoneDrops)
             if let board { await eng.setPlaceBoard(board) }
+            await wireGuestZones(of: eng)
             await eng.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
         }
     }
@@ -4593,8 +4846,8 @@ final class SharingController {
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
                 self.planUnfinishedWordsSync()
-                // A try that failed is cleared away once online again.
-                Task { [weak self] in await self?.guestSharing.finishBegun() }
+                // Who joined, what another device did, and tries that failed.
+                Task { [weak self] in await self?.guestSharing.settle() }
                 if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
@@ -4948,7 +5201,7 @@ extension SharingController {
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
-        guestSharing.reload()
+        guestSharing.forgetZones()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -5188,6 +5441,13 @@ extension SharingController {
         sync.trouble = trouble
     }
     /// What a pass leaves behind, also one that failed.
+    func testPrepareGuestBoard(folder: URL) -> GuestBoard? {
+        prepareGuestBoard(folder: folder)
+        return guestBoard
+    }
+    func testGuestRegistrations(folder: URL) -> (own: [CKRecordZone.ID], hosts: [CKRecordZone.ID]) {
+        (guestRegistrations().map(\.zoneID), hostRegistrations(folder: folder).map(\.zoneID))
+    }
     func testEndPass() { sync.lastSync = Date() }
     func testWirePartnerSharedHandlers() async {
         guard let shared = sharedEngine else { return }

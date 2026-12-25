@@ -9,8 +9,46 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// Zones this device began to make and whose link may never have gone
     /// out: to finish or to clear away after a restart.
     public var begun: Set<String> = []
+    /// The zones this person is or was a guest in, by zone ID. One that ended
+    /// stays: whose guest they ever were is never forgotten (``KnownGuests``).
+    public var hosts: [String: Host] = [:]
+
+    public struct Host: Codable, Equatable, Sendable {
+        /// What CloudKit calls the zone's owner: its owner's account.
+        public var zoneOwnerName: String
+        public var accountID: String?
+        public var since: Date?
+        public var endedAt: Date?
+
+        public init(zoneOwnerName: String, accountID: String? = nil, since: Date? = nil, endedAt: Date? = nil) {
+            self.zoneOwnerName = zoneOwnerName
+            self.accountID = accountID
+            self.since = since
+            self.endedAt = endedAt
+        }
+    }
 
     public init() {}
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        begun = try values.decodeIfPresent(Set<String>.self, forKey: .begun) ?? []
+        hosts = try values.decodeIfPresent([String: Host].self, forKey: .hosts) ?? [:]
+    }
+
+    /// Everyone whose guest this person is or ever was. Also told by the
+    /// zones' own folders, in case a damaged index lost them.
+    public func everyHost(accountFolder: URL) -> Set<String> {
+        let guests: URL = Self.fileURL(accountFolder: accountFolder).deletingLastPathComponent()
+        let folders: [URL] = (try? FileManager.default.contentsOfDirectory(at: guests, includingPropertiesForKeys: nil)) ?? []
+        let named: [String] = folders.filter { $0.lastPathComponent.hasPrefix("from-") }.compactMap { (folder: URL) -> String? in
+            (try? SyncStateStore(folder: folder.appendingPathComponent("engine", isDirectory: true)))?.loadSettings().zoneOwnerName
+        }
+        return hosts.values.reduce(into: Set(named)) { (all: inout Set<String>, host: Host) in
+            all.insert(host.zoneOwnerName)
+            if let account = host.accountID { all.insert(account) }
+        }
+    }
 
     public static func fileURL(accountFolder: URL) -> URL {
         accountFolder.appendingPathComponent("guests", isDirectory: true).appendingPathComponent("index.json")
@@ -65,6 +103,15 @@ public protocol GuestZoneCloud {
     func share(id: String) async throws -> GuestShare?
     /// Also done when there is none.
     func deleteZone(id: String) async throws
+
+    /// The guest zones of this account, whether or not a ledger tells of them.
+    func ownZones() async throws -> Set<String>
+    /// The chapters one of them holds.
+    func tripIDs(id: String) async throws -> Set<String>
+    /// The zones of others this account is a guest in.
+    func joinedZones() async throws -> [String: GuestZoneIndex.Host]
+    /// Whether that zone, or this person's place in it, is gone for certain.
+    func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool
 }
 
 /// The ledgers of this person's guest zones, on disk.
@@ -91,10 +138,15 @@ public final class GuestInvitations {
         public var register: @MainActor (String) async -> Void
         /// This ledger changed on disk: work out anew what the zone holds.
         public var ledgerChanged: @MainActor (String) -> Void
+        /// Shares these chapters in `moments-shared` as well, if this account
+        /// is in it as the guest. False when it is not; throws when they are
+        /// not on disk, to try again.
+        public var addToFirst: @MainActor (String, Set<String>) throws -> Bool
 
         public init(
             accountID: String, folder: URL, cloud: any GuestZoneCloud, ledgers: any GuestLedgerStore,
-            register: @escaping @MainActor (String) async -> Void, ledgerChanged: @escaping @MainActor (String) -> Void
+            register: @escaping @MainActor (String) async -> Void, ledgerChanged: @escaping @MainActor (String) -> Void,
+            addToFirst: @escaping @MainActor (String, Set<String>) throws -> Bool = { _, _ in false }
         ) {
             self.accountID = accountID
             self.folder = folder
@@ -102,13 +154,17 @@ public final class GuestInvitations {
             self.ledgers = ledgers
             self.register = register
             self.ledgerChanged = ledgerChanged
+            self.addToFirst = addToFirst
         }
     }
 
-    private let account: @MainActor () -> Account?
-    private let now: @MainActor () -> Date
+    let account: @MainActor () -> Account?
+    let now: @MainActor () -> Date
     /// Zones a step runs for.
-    private var busy = Set<String>()
+    var busy = Set<String>()
+    /// Zones of this account in iCloud that no ledger tells of. They are only
+    /// listed: never deleted here, and nothing is sent to them.
+    var unexplained: (accountID: String, people: [SharedPerson])?
 
     public init(account: @escaping @MainActor () -> Account?, now: @escaping @MainActor () -> Date = { .now }) {
         self.account = account
@@ -125,6 +181,12 @@ public final class GuestInvitations {
         }
     }
 
+    /// Whether ``people()`` can name everyone now.
+    public var isReadable: Bool {
+        guard let account = account() else { return false }
+        return (try? account.ledgers.all()) != nil && (try? GuestZoneIndex.load(accountFolder: account.folder)) != nil
+    }
+
     /// Whom these zones are for. One whose ledger cannot be read is listed
     /// too: somebody may be in it.
     public func people() throws -> [SharedPerson] {
@@ -133,10 +195,24 @@ public final class GuestInvitations {
             let isWaiting: Bool = ledger.map { $0.guestAccountID == nil } ?? false
             return SharedPerson(
                 id: .guest(id), state: isWaiting ? .waiting : .joined, accountID: ledger?.guestAccountID,
-                tripIDs: ledger?.sharedTripIDs ?? [], since: ledger?.joinedAt
+                tripIDs: ledger?.sharedTripIDs ?? [], knowsTrips: ledger != nil, since: ledger?.joinedAt
             )
         }
-        return people.sorted { (a: SharedPerson, b: SharedPerson) -> Bool in
+        // A zone somebody opened to this person, and what only iCloud knows of.
+        let index: GuestZoneIndex? = try? GuestZoneIndex.load(accountFolder: account.folder)
+        let hosts: [SharedPerson] = (index?.hosts ?? [:]).filter { $0.value.endedAt == nil }.map { (id: String, host: GuestZoneIndex.Host) -> SharedPerson in
+            // Their zone tells which chapters.
+            SharedPerson(
+                id: .host(id), state: .joined, isMine: false,
+                accountID: host.accountID ?? host.zoneOwnerName, knowsTrips: false, since: host.since
+            )
+        }
+        var others: [SharedPerson] = []
+        if let unexplained, unexplained.accountID == account.accountID {
+            let known: Set<SharedPerson.ID> = Set(try account.ledgers.all().keys.map { (id: String) -> SharedPerson.ID in .guest(id) })
+            others = unexplained.people.filter { (person: SharedPerson) -> Bool in !known.contains(person.id) }
+        }
+        return (people + hosts + others).sorted { (a: SharedPerson, b: SharedPerson) -> Bool in
             let (left, right) = (a.since ?? .distantFuture, b.since ?? .distantFuture)
             return left == right ? "\(a.id)" < "\(b.id)" : left < right
         }
@@ -159,7 +235,7 @@ public final class GuestInvitations {
         do {
             // Offline it ends here, before there is a ledger.
             try await wait(account) { try await account.cloud.makeZone(id: id) }
-            var ledger = GuestLedger(ownerAccountID: account.accountID)
+            var ledger = GuestLedger(ownerAccountID: account.accountID, madeAt: now())
             ledger.scope.record(tripIDs: tripIDs, shared: true, at: now())
             // Before anybody can join: the other devices never see a guest
             // zone of this account that nothing explains.
@@ -188,6 +264,9 @@ public final class GuestInvitations {
         let ledger = try open(id, in: account)
         let seat = share.map { GuestSeat(participants: $0.participants, joinedAccountIDs: $0.joinedAccountIDs, ledger: ledger) }
         if ledger.guestAccountID == nil, seat == nil || seat == .new {
+            // Another device may be making it right now, and is about to show
+            // its link: cleared here, that link would lead nowhere.
+            guard !ledger.isBeingMade(at: now()) else { throw PeopleSharingProblem.notReady }
             // Half made and forgotten, or ended elsewhere: no link of it is out.
             try kept { try note(begun: true, id, in: account) }
             await clear(id, in: account)
@@ -227,6 +306,13 @@ public final class GuestInvitations {
                     case .waiting, .taken: mayBeUsed = true
                     case .new, .closed, nil: break
                     }
+                    // Who got in is never forgotten, also when the zone goes at once.
+                    if seat == .closed, let joined = share?.joinedAccountIDs, !joined.isSubset(of: ledger.everyoneEverIn) {
+                        var ledger = ledger
+                        for account in joined.sorted() { ledger.join(accountID: account, at: now()) }
+                        ledger.close(at: now())
+                        try account.ledgers.save(ledger, id: id)
+                    }
                     if mayBeUsed {
                         try note(begun: false, id, in: account)
                         account.ledgerChanged(id)
@@ -244,7 +330,7 @@ public final class GuestInvitations {
 
     /// Closes what was begun and deletes its zone. It stays noted until iCloud
     /// has confirmed, so nothing is forgotten offline.
-    private func clear(_ id: String, in account: Account) async {
+    func clear(_ id: String, in account: Account) async {
         var isClosed = false
         do {
             if case .some(.some(var ledger)) = try account.ledgers.all()[id], ledger.closedAt == nil {
@@ -268,32 +354,32 @@ public final class GuestInvitations {
         return url
     }
 
-    private func open(_ id: String, in account: Account) throws -> GuestLedger {
+    func open(_ id: String, in account: Account) throws -> GuestLedger {
         let ledgers = try kept { try account.ledgers.all() }
         guard case .some(.some(let ledger)) = ledgers[id], ledger.closedAt == nil,
               ledger.ownerAccountID ?? account.accountID == account.accountID else { throw PeopleSharingProblem.changed }
         return ledger
     }
 
-    private func note(begun: Bool, _ id: String, in account: Account) throws {
+    func note(begun: Bool, _ id: String, in account: Account) throws {
         var index = try GuestZoneIndex.load(accountFolder: account.folder)
         if begun { index.begun.insert(id) } else { index.begun.remove(id) }
         try index.save(accountFolder: account.folder)
     }
 
-    private func current() throws -> Account {
+    func current() throws -> Account {
         guard let account = account() else { throw PeopleSharingProblem.notReady }
         return account
     }
 
-    private func check(_ before: Account) throws {
+    func check(_ before: Account) throws {
         // By path: a folder's URL may gain a slash once the folder exists.
         guard let account = account(), account.accountID == before.accountID, account.folder.path == before.folder.path else {
             throw PeopleSharingProblem.changed
         }
     }
 
-    private func wait<Answer>(_ account: Account, for answer: @MainActor () async throws -> Answer) async throws -> Answer {
+    func wait<Answer>(_ account: Account, for answer: @MainActor () async throws -> Answer) async throws -> Answer {
         do {
             let answer = try await answer()
             try check(account)
@@ -305,9 +391,9 @@ public final class GuestInvitations {
     }
 
     /// Something on this device could not be read or saved.
-    private func kept<Answer>(_ work: () throws -> Answer) throws -> Answer {
+    func kept<Answer>(_ work: () throws -> Answer) throws -> Answer {
         do { return try work() } catch { throw PeopleSharingProblem.notReady }
     }
 
-    private static func problem(_ error: any Error) -> PeopleSharingProblem { error as? PeopleSharingProblem ?? .refused }
+    static func problem(_ error: any Error) -> PeopleSharingProblem { error as? PeopleSharingProblem ?? .refused }
 }

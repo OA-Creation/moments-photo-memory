@@ -66,6 +66,50 @@ struct LiveGuestZoneCloud: GuestZoneCloud {
         }
     }
 
+    func ownZones() async throws -> Set<String> {
+        try await asked {
+            let zones: [CKRecordZone] = try await container.privateCloudDatabase.allRecordZones()
+            return Set(zones.compactMap { GuestZone.id(fromZoneName: $0.zoneID.zoneName) })
+        }
+    }
+
+    func tripIDs(id: String) async throws -> Set<String> {
+        try await asked {
+            try await SharingController.fetchSharedTripIDs(in: container.privateCloudDatabase, zoneID: Self.zoneID(id)) ?? []
+        }
+    }
+
+    func joinedZones() async throws -> [String: GuestZoneIndex.Host] {
+        try await asked {
+            var hosts: [String: GuestZoneIndex.Host] = [:]
+            for zone in try await container.sharedCloudDatabase.allRecordZones() {
+                guard let id = GuestZone.id(fromZoneName: zone.zoneID.zoneName),
+                      let share = try await sharedShare(in: zone.zoneID) else { continue }
+                hosts[id] = GuestZoneIndex.Host(
+                    zoneOwnerName: zone.zoneID.ownerName,
+                    accountID: share.owner.userIdentity.userRecordID?.recordName, since: share.creationDate)
+            }
+            return hosts
+        }
+    }
+
+    func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool {
+        try await asked {
+            let zoneID = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: host.zoneOwnerName)
+            return try await sharedShare(in: zoneID) == nil
+        }
+    }
+
+    /// Somebody else's zone. Nil when it, or this person's place in it, is gone.
+    private func sharedShare(in zoneID: CKRecordZone.ID) async throws -> CKShare? {
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
+        do {
+            return try await container.sharedCloudDatabase.record(for: shareID) as? CKShare
+        } catch where SharingController.meansShareIsGone(error, in: zoneID) {
+            return nil
+        }
+    }
+
     private func savedShare(_ id: String) async throws -> CKShare? {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: Self.zoneID(id))
         return try await container.privateCloudDatabase.record(for: shareID) as? CKShare
@@ -150,6 +194,26 @@ final class GuestSharingManager: PeopleSharing {
     @ObservationIgnored private let invitations: GuestInvitations
     @ObservationIgnored private let isEnabled: @MainActor () -> Bool
     private var guests: [SharedPerson] = []
+    private var hasReadGuests = false
+    /// What the engines tell of each zone. Anew with them.
+    private var zones: [SharedPerson.ID: Zone] = [:]
+    private(set) var invitation: OpenedInvitation?
+    @ObservationIgnored private var openedLink: (invitation: SharingController.IncomingInvitation, metadata: CKShare.Metadata?)?
+
+    private struct Zone {
+        var tripIDs: Set<String>?
+        var sync: SharedPerson.Sync?
+    }
+
+    /// Told by the engines and not settled yet, for lack of a connection say.
+    @ObservationIgnored private var changedShares = Set<String>()
+    @ObservationIgnored private var endedZones = Set<SharedPerson.ID>()
+    /// Zones the engines took for gone though they are there: tried once more.
+    @ObservationIgnored private var triedAgain = Set<SharedPerson.ID>()
+    /// When iCloud was last asked for zones other devices joined or made.
+    @ObservationIgnored private var lookedAt: Date?
+    @ObservationIgnored private var isSettling = false
+    @ObservationIgnored private var settlesAgain = false
 
     init(
         controller: SharingController, account: @escaping @MainActor () -> GuestInvitations.Account?,
@@ -160,22 +224,110 @@ final class GuestSharingManager: PeopleSharing {
         invitations = GuestInvitations(account: account)
     }
 
-    var people: [SharedPerson] { [controller?.firstPerson].compactMap { $0 } + guests }
+    var people: [SharedPerson] {
+        [controller?.firstPerson].compactMap { $0 } + guests.map { (person: SharedPerson) -> SharedPerson in
+            var person = person
+            let zone: Zone? = zones[person.id]
+            person.sync = zone?.sync
+            // What this person shares is in the ledger; what they were given, in the zone.
+            if !person.isMine {
+                person.tripIDs = zone?.tripIDs ?? []
+                person.knowsTrips = zone?.tripIDs != nil
+            }
+            return person
+        }
+    }
+    /// Until iCloud was asked for the role, the first person is missing too.
+    var isListRead: Bool { hasReadGuests && controller.map { $0.phase != .checking } ?? false }
     var canInvite: Bool { isEnabled() }
-    var invitation: OpenedInvitation? { nil }
 
     /// The ledgers may have changed, here or on another device.
     func reload() {
+        let isReadable: Bool = invitations.isReadable
+        if hasReadGuests != isReadable { hasReadGuests = isReadable }
         // What cannot be read now stays as it was shown last.
         guard let found = try? invitations.people(), found != guests else { return }
         guests = found
     }
 
-    /// After the account was loaded, and after each pass.
-    func finishBegun() async {
+    // MARK: What the engines tell
+
+    func note(trips: Set<String>, for person: SharedPerson.ID) {
+        if zones[person]?.tripIDs != trips { zones[person, default: Zone()].tripIDs = trips }
+    }
+
+    func note(status: CloudSyncEngine.Status, for person: SharedPerson.ID) {
+        let sync = SharedPerson.Sync(status)
+        if zones[person]?.sync != sync { zones[person, default: Zone()].sync = sync }
+    }
+
+    func enginesChanged() { zones = [:] }
+
+    /// The account is gone: nothing said about its zones holds for the next.
+    func forgetZones() {
+        zones = [:]
+        changedShares = []
+        endedZones = []
+        triedAgain = []
+        lookedAt = nil
+        reload()
+    }
+
+    func happened(_ event: GuestZoneEvent, to person: SharedPerson.ID) async {
+        switch (event, person) {
+        case (.shareChanged, .guest(let id)): changedShares.insert(id)
+        // Who else is in somebody else's zone is not this person's matter.
+        case (.shareChanged, _): return
+        case (.ended, _): endedZones.insert(person)
+        }
+        await settle()
+    }
+
+    /// After the account was loaded, after each pass and when an engine tells
+    /// of something: brings the ledgers, the list and the engines in line with
+    /// iCloud. What could not be asked now is asked the next time.
+    func settle() async {
+        settlesAgain = true
+        guard !isSettling else { return }
+        isSettling = true
+        defer { isSettling = false }
+        while settlesAgain {
+            settlesAgain = false
+            await settleOnce()
+        }
+    }
+
+    private func settleOnce() async {
         reload()
         await invitations.finishBegun()
+        guard let controller, !guests.isEmpty || controller.mayHaveMorePeople else { return reload() }
+        let changed = changedShares
+        changedShares = []
+        changedShares.formUnion(await invitations.readSeats(changed: changed))
+        var restarts = false
+        for person in endedZones {
+            let isGone: Bool?
+            switch person {
+            case .guest(let id): isGone = await invitations.zoneEnded(id: id)
+            case .host(let id): isGone = await invitations.hostEnded(id: id)
+            case .first: isGone = true
+            }
+            if isGone == false { continue }
+            endedZones.remove(person)
+            if isGone == nil, triedAgain.insert(person).inserted { restarts = true }
+        }
+        if lookedAt.map({ $0.timeIntervalSinceNow < -600 }) ?? true {
+            let ownZoneWasRead: Bool? = controller.ownZoneWasRead
+            do {
+                try await invitations.findZones(ownZoneWasRead: ownZoneWasRead ?? false)
+                // Until the own zone was read, only one side could be looked at.
+                if ownZoneWasRead != false { lookedAt = .now }
+            } catch {
+                MomentsLog.error(.sharing, "guest-zones-not-found", error: error)
+            }
+        }
         reload()
+        await controller.matchGuestZones(restarting: restarts)
     }
 
     func makeLink(tripIDs: Set<String>) async throws -> SharingLink {
@@ -208,7 +360,7 @@ final class GuestSharingManager: PeopleSharing {
             guard let controller, let first = controller.firstPerson, first.isMine, first.state != .closing else {
                 throw PeopleSharingProblem.changed
             }
-            controller.setTrip(tripID, shared: shared)
+            guard controller.setTripIfKept(tripID, shared: shared) else { throw PeopleSharingProblem.notReady }
         case .guest(let id):
             defer { reload() }
             try invitations.setTrip(tripID, shared: shared, id: id)
@@ -217,9 +369,36 @@ final class GuestSharingManager: PeopleSharing {
         }
     }
 
-    // Joining comes with PR 3b, ending with PR 4.
-    func join(_ invitation: OpenedInvitation) async throws { throw PeopleSharingProblem.unavailable }
-    func dismissInvitation() {}
+    // MARK: Joining
+
+    /// Only kept: the person says whether to join. One already joined shows in the list.
+    func opened(_ link: SharingController.IncomingInvitation, metadata: CKShare.Metadata?, id: String) {
+        reload()
+        guard !guests.contains(where: { $0.id == .host(id) }) else { return }
+        openedLink = (link, metadata)
+        invitation = OpenedInvitation(id: id, ownerAccountID: link.ownerAccountID)
+    }
+
+    func dismissInvitation() {
+        invitation = nil
+        openedLink = nil
+    }
+
+    func join(_ invitation: OpenedInvitation) async throws {
+        guard isEnabled(), let controller else { throw PeopleSharingProblem.unavailable }
+        guard self.invitation == invitation, let link = openedLink else { throw PeopleSharingProblem.changed }
+        // Their zone waits for this person's own zone, so without it nothing would come.
+        guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
+        let host = GuestZoneIndex.Host(zoneOwnerName: link.invitation.zoneOwnerName, accountID: invitation.ownerAccountID, since: .now)
+        try await invitations.join(id: invitation.id, host: host) {
+            do { try await controller.acceptGuestShare(link.metadata) } catch { throw PeopleSharingProblem(error) }
+        }
+        if self.invitation == invitation { dismissInvitation() }
+        reload()
+        await controller.matchGuestZones()
+    }
+
+    // Ending comes with PR 4.
     func withdraw(_ person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
     func stop(with person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
     func unsentChanges(for person: SharedPerson.ID) async -> Int { 0 }
