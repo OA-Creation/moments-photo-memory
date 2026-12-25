@@ -244,7 +244,7 @@ struct SharePeoplePicker: View {
 
     private func countLine(_ person: SharedPerson) -> String {
         guard let existing else { return "" }
-        return PeopleSharingText.line(for: SharePeople.counted(person, existing: existing), showsSync: false)
+        return PeopleSharingText.line(for: SharePeople.counted(person, existing: existing, in: sharing), showsSync: false)
     }
 
     private func photoRow(_ entry: PeopleStripEntry, hasJoined: Bool) -> some View {

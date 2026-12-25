@@ -81,9 +81,20 @@ final class SharePeopleTests: XCTestCase {
 
     func testNoNumberWhileAChapterIsNotHere() {
         let person = partner(trips: ["a", "missing"])
-        XCTAssertFalse(SharePeople.counted(person, existing: ["a", "b"]).knowsTrips)
-        XCTAssertEqual(PeopleSharingText.line(for: SharePeople.counted(person, existing: ["a", "b"]), showsSync: false), "")
-        XCTAssertEqual(SharePeople.counted(person, existing: ["a", "b", "missing"]), person)
+        let host = SharedPerson(id: .host("h"), state: .joined, isMine: false, tripIDs: ["a", "missing"])
+        let sharing = FakePeopleSharing(people: [person, host])
+        sharing.hasEveryOwnChapter = false
+        let some: SharedPerson = SharePeople.counted(person, existing: ["a", "b"], in: sharing)
+        XCTAssertFalse(some.knowsTrips)
+        XCTAssertEqual(PeopleSharingText.line(for: some, showsSync: false), "")
+        XCTAssertEqual(SharePeople.counted(person, existing: ["a", "b", "missing"], in: sharing), person)
+
+        // Everything is here, so the missing one was deleted; not so for
+        // somebody else's chapters.
+        sharing.hasEveryOwnChapter = true
+        XCTAssertEqual(SharePeople.counted(person, existing: ["a", "b"], in: sharing).tripIDs, ["a"])
+        XCTAssertTrue(SharePeople.counted(person, existing: ["a", "b"], in: sharing).knowsTrips)
+        XCTAssertFalse(SharePeople.counted(host, existing: ["a", "b"], in: sharing).knowsTrips)
     }
 
     /// Whoever takes the first link is `.first`: not the partner by that alone.

@@ -42,12 +42,17 @@ enum SharePeople {
         return offered
     }
 
-    /// The person for a text that counts their chapters. When one is not in
-    /// this library, it was deleted or has not arrived yet, and nobody can
-    /// tell which: the text then gives no number, since any could be untrue.
-    static func counted(_ person: SharedPerson, existing: Set<String>) -> SharedPerson {
+    /// The person for a text that counts their chapters, and for nothing else.
+    /// A chapter of one's own that this library lacks was deleted once every
+    /// chapter is known to be here. Until then, and in somebody else's share,
+    /// it may still arrive: the text gives no number, since any could be untrue.
+    static func counted(_ person: SharedPerson, existing: Set<String>, in sharing: any PeopleSharing) -> SharedPerson {
         var counted = person
-        if !person.tripIDs.isSubset(of: existing) { counted.knowsTrips = false }
+        if person.isMine && sharing.hasEveryOwnChapter {
+            counted.tripIDs.formIntersection(existing)
+        } else if !person.tripIDs.isSubset(of: existing) {
+            counted.knowsTrips = false
+        }
         return counted
     }
 
