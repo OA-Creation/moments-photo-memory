@@ -68,12 +68,15 @@ final class SlideshowSongStoreTests: XCTestCase {
     }
 
     func testACancelledImportIsNotReportedAsABadFile() async throws {
+        let checking = expectation(description: "the check of the copied file began")
         let store = SlideshowSongStore(folder: folder, inspect: { _ in
+            checking.fulfill()
             try? await Task.sleep(for: .seconds(60))
             return nil
         })
         let source = try file("one.mp3", "1")
         let running = Task { try await store.importSong(from: source) }
+        await fulfillment(of: [checking], timeout: 10)
         running.cancel()
         do {
             _ = try await running.value
