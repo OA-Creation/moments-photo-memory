@@ -100,6 +100,19 @@ struct LiveGuestZoneCloud: GuestZoneCloud {
         }
     }
 
+    /// Deleting the share from the shared database only takes this account out.
+    func leaveZone(id: String, host: GuestZoneIndex.Host) async throws {
+        try await asked {
+            let zoneID = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: host.zoneOwnerName)
+            let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
+            do {
+                _ = try await container.sharedCloudDatabase.deleteRecord(withID: shareID)
+            } catch where SharingController.meansShareIsGone(error, in: zoneID) {
+                return
+            }
+        }
+    }
+
     /// Somebody else's zone. Nil when it, or this person's place in it, is gone.
     private func sharedShare(in zoneID: CKRecordZone.ID) async throws -> CKShare? {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
@@ -506,9 +519,36 @@ final class GuestSharingManager: PeopleSharing {
         }
     }
 
-    // Leaving comes with the second part of PR 4a.
-    func unsentChanges(for person: SharedPerson.ID) async -> Int { 0 }
-    func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws { throw PeopleSharingProblem.unavailable }
+    func unsentChanges(for person: SharedPerson.ID) async -> Int? {
+        guard let controller else { return nil }
+        switch person {
+        case .first: return controller.firstPerson?.isMine == false ? await controller.unsentChanges() : 0
+        case .guest: return 0
+        case .host(let id): return await controller.unsentChanges(toHost: id)
+        }
+    }
+
+    func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws {
+        guard let controller else { throw PeopleSharingProblem.notReady }
+        switch person {
+        case .first:
+            try await controller.leaveFirstPerson(sendingFirst: sendingFirst)
+        case .guest:
+            throw PeopleSharingProblem.changed
+        case .host(let id):
+            defer { reload() }
+            do {
+                try await invitations.leave(id: id, sendFirst: sendingFirst ? { await controller.sendToHost(id) } : nil)
+            } catch PeopleSharingProblem.changed {
+                // Its owner may have ended it meanwhile: the list says so at once.
+                await settle()
+                throw PeopleSharingProblem.changed
+            }
+            reload()
+            // The engines are made anew, and what the zone brought goes.
+            await controller.matchGuestZones()
+        }
+    }
 }
 
 extension SharedPerson.Sync {

@@ -887,6 +887,48 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// What leaving asks: how much has not gone, also words still being written.
+    func testWhatAZoneStillLacksIsCountedOnceItWasRead() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try shareWithGuest()
+        let engine = try await start(fake)
+        let zone = guestZone, key = SyncRecordKey(.memory, "words"), box = "test-\(UUID().uuidString)"
+        var count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count, "Not registered")
+        try await engine.registerGuestSlot(registration)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count, "Not read: nothing waiting would be a guess")
+        await passes(engine, 6)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+
+        // A comparison that gives up leaves no older count standing.
+        await engine.owesComparison(zoneID: zone)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), ownerScopeIsCurrent: { false })
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertNil(count)
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+
+        defer { UnfinishedWords.shared.left(box) }
+        UnfinishedWords.shared.willSave([key], in: box)
+        let context = ModelContext(container)
+        let words = try XCTUnwrap(SyncModelCoding.find(Memory.self, #Predicate { $0.id == "words" }, in: context))
+        words.text = "mine, and more"
+        words.updatedAt = t0.addingTimeInterval(60)
+        try context.save()
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 1)
+        await engine.finishWords(zoneID: zone)
+        XCTAssertFalse(UnfinishedWords.shared.holds(key))
+        await passes(engine, 2)
+        count = await engine.unsentCount(zoneID: zone)
+        XCTAssertEqual(count, 0)
+        await engine.stop()
+    }
+
     /// Closed on another device: nothing more is read from the zone here.
     func testAZoneClosedInTheLedgerIsShut() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])

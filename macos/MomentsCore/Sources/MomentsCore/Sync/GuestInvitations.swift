@@ -199,6 +199,8 @@ public protocol GuestZoneCloud {
     func joinedZones() async throws -> [String: GuestZoneIndex.Host]
     /// Whether that zone, or this person's place in it, is gone for certain.
     func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool
+    /// Takes this account out of that zone. Also done when it is out already.
+    func leaveZone(id: String, host: GuestZoneIndex.Host) async throws
 }
 
 /// The ledgers of this person's guest zones, on disk.
@@ -227,6 +229,10 @@ public final class GuestInvitations {
         public var ledgerChanged: @MainActor (String) -> Void
         /// Stops syncing this zone alone, keeping its queue and how far it got.
         public var stopSyncing: @MainActor (String) async -> Void = { _ in }
+        /// The same for a zone this person is a guest in.
+        public var stopSyncingHost: @MainActor (_ id: String, _ host: GuestZoneIndex.Host) async -> Void = { _, _ in }
+        /// Syncs such a zone again, and reads it at once: it may be gone.
+        public var syncHost: @MainActor (String) async -> Void = { _ in }
         /// Sends nothing more to this zone, or does again: its guest is out.
         public var holdSends: @MainActor (_ id: String, _ isHeld: Bool) async -> Void = { _, _ in }
         /// Whether a read of the zone that began after sends were held reached

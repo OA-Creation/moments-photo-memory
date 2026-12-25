@@ -60,6 +60,10 @@ final class GuestSharingControllerTests: XCTestCase {
             try ask()
             return joined[id] == nil
         }
+        func leaveZone(id: String, host: GuestZoneIndex.Host) async throws {
+            try ask()
+            joined[id] = nil
+        }
     }
 
     private let t0 = Date(timeIntervalSince1970: 1_770_000_000)
@@ -86,7 +90,7 @@ final class GuestSharingControllerTests: XCTestCase {
     }
 
     private func makeController(
-        _ settings: SyncStateStore.Settings, isPhone: Bool = false
+        _ settings: SyncStateStore.Settings, isPhone: Bool = false, sharedEngine: CloudSyncEngine? = nil
     ) throws -> (controller: SharingController, engine: CloudSyncEngine) {
         let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
         let own = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
@@ -106,7 +110,7 @@ final class GuestSharingControllerTests: XCTestCase {
         controller.testConfigureAccountSwitchState(
             container: container, accountID: "_synthetic-owner",
             settingsStore: try SyncStateStore(folder: folder.appending(path: "account")),
-            settings: settings, ownZoneKey: ownKey, privateEngine: engine)
+            settings: settings, ownZoneKey: ownKey, privateEngine: engine, sharedEngine: sharedEngine)
         return (controller, engine)
     }
 
@@ -604,6 +608,78 @@ final class GuestSharingControllerTests: XCTestCase {
         try state.flushBases()
         await controller.testForgetSyncing(removingReceived: true)
         XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.othersTrips, ["theirs"])
+        await engine.stop()
+    }
+
+    // MARK: Leaving
+
+    /// Also with the flag off, and offline first: then it syncs on.
+    func testLeavingOneShareLeavesTheOthersAndMakesTheEnginesAnew() async throws {
+        let id = GuestZone.newID(), other = GuestZone.newID()
+        var index = GuestZoneIndex()
+        index.hosts = [id: host, other: host]
+        try index.save(accountFolder: account)
+        cloud.joined = index.hosts
+        func zone(_ id: String) -> CKRecordZone.ID { CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: "_synthetic-host") }
+        let shared = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [id, other].map { (id: String) -> CloudSyncEngine.ZoneRegistration in
+                .init(kind: .guest(id: id), zoneID: zone(id),
+                      stateFolder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+            },
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-people")
+        let (controller, engine) = try makeController(ownerSettings, sharedEngine: shared)
+        controller.testGuestSharingEnabled = false
+        XCTAssertNotNil(controller.testPrepareGuestBoard(folder: account))
+        var rebuilt = 0
+        controller.testOnRebuildEngines = { _ in rebuilt += 1 }
+        let people = controller.peopleSharing
+
+        cloud.problem = .offline
+        await expect(.offline) { try await people.leave(.host(id), sendingFirst: false) }
+        var zones = await shared.registeredZoneIDs
+        XCTAssertEqual(Set(zones), [zone(id), zone(other)])
+        XCTAssertEqual(rebuilt, 0)
+
+        // Their zone was never read here, so what waits is not known, and
+        // sending first can't be promised.
+        cloud.problem = nil
+        let unsent = await people.unsentChanges(for: .host(id))
+        XCTAssertNil(unsent)
+        await expect(.notReady) { try await people.leave(.host(id), sendingFirst: true) }
+        XCTAssertNotNil(cloud.joined[id])
+        XCTAssertEqual(rebuilt, 0)
+
+        try await people.leave(.host(id), sendingFirst: false)
+        zones = await shared.registeredZoneIDs
+        XCTAssertEqual(Set(zones), [zone(other)])
+        XCTAssertEqual(Set(cloud.joined.keys), [other])
+        XCTAssertGreaterThan(rebuilt, 0, "What it brought goes then")
+        XCTAssertEqual(controller.testGuestRegistrations(folder: account).hosts, [zone(other)])
+        XCTAssertFalse(people.people.contains { $0.id == .host(id) })
+        XCTAssertTrue(people.people.contains { $0.id == .host(other) })
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings, "Today's share never notices")
+        await expect(.changed) { try await people.leave(.host(id), sendingFirst: false) }
+        // One's own shares are stopped, not left.
+        await expect(.changed) { try await people.leave(.first, sendingFirst: false) }
+        await expect(.changed) { try await people.leave(.guest(other), sendingFirst: false) }
+        await controller.testWaitForPendingSync()
+        await shared.stop()
+        await engine.stop()
+    }
+
+    /// Today's way out of today's share; without iCloud at hand they stay, and
+    /// the page is told why, once.
+    func testLeavingTodaysShareSaysWhatWentWrong() async throws {
+        var settings = ownerSettings
+        settings.role = .participant
+        let (controller, engine) = try makeController(settings)
+        await expect(.refused) { try await controller.peopleSharing.leave(.first, sendingFirst: false) }
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+        XCTAssertNil(controller.exitProblem)
+        XCTAssertNil(controller.lastError)
+        await controller.testWaitForPendingSync()
         await engine.stop()
     }
 
