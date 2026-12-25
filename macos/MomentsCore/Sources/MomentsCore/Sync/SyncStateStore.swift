@@ -766,6 +766,16 @@ public final class SyncStateStore {
 
     // MARK: Server versions (merge bases)
 
+    /// Told of each server version set or removed; without a key, that all are gone.
+    var onBaseChanged: ((SyncRecordKey?, SyncRecord?) -> Void)?
+
+    /// Looks at every server version once, without keeping it in memory.
+    func forEachBase(_ body: (SyncRecord) -> Void) {
+        for index in 0..<Self.shardCount {
+            for entry in (baseLRU.entries[index] ?? readBaseShardFromDisk(index)).values { body(entry.record) }
+        }
+    }
+
     public func base(for key: SyncRecordKey) -> SyncRecord? {
         baseEntry(for: key)?.record
     }
@@ -824,6 +834,7 @@ public final class SyncStateStore {
         contents[keyString] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        onBaseChanged?(record.key, record)
         if baseIndex != nil {
             let oldNonLocal = baseIndex?[record.key]?.isNonLocalMedia ?? false
             let newNonLocal = Self.isNonLocalMediaRecord(record)
@@ -847,6 +858,7 @@ public final class SyncStateStore {
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        onBaseChanged?(key, nil)
         if baseIndex?.removeValue(forKey: key)?.isNonLocalMedia == true {
             nonLocalMediaCount -= 1
         }
@@ -1189,6 +1201,7 @@ public final class SyncStateStore {
     /// not touched; they live in the app's own store.
     public func reset() throws {
         baseLRU.removeAll()
+        onBaseChanged?(nil, nil)
         baseIndex = nil
         nonLocalMediaCount = 0
         dirtyShards.removeAll()

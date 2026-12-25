@@ -375,6 +375,9 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    /// Joins the invited person's two engines: their own zone says where their
+    /// photos are. Made anew with the engines; nil when one engine has both zones.
+    @ObservationIgnored private var placeBoard: PlaceBoard?
     /// What the own zone dropped, for the shared zone's engine to tell a real
     /// deletion from this Mac's own.
     @ObservationIgnored private let ownZoneDrops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
@@ -2844,12 +2847,12 @@ final class SharingController {
             let task = Task { [weak self] in
                 await previous?.value
                 guard let self else { return }
-                await self.wireAndStartEngine(engine, isSharedDB: isSharedDatabase, startLive: true)
+                await self.wireAndStartEngine(engine, isSharedDB: isSharedDatabase, startLive: true, on: self.placeBoard)
             }
             runningSync = task
             await task.value
         } else {
-            await wireAndStartEngine(engine, isSharedDB: isSharedDatabase, startLive: false)
+            await wireAndStartEngine(engine, isSharedDB: isSharedDatabase, startLive: false, on: placeBoard)
         }
         observeSaves()
         observeActivation()
@@ -3667,6 +3670,8 @@ final class SharingController {
 
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
+        let runsBothZones = isPartnerRole && ownZoneKey != nil && newPrivate != nil && newShared != nil
+        placeBoard = runsBothZones && OwnZonePlaceFlag.isEnabled() ? PlaceBoard() : nil
         invalidateInboxVerification()
         requestInboxVerification()
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
@@ -3680,11 +3685,12 @@ final class SharingController {
         // Chain the first scheduled pass behind `start()` on every engine so
         // `syncNow` never races ahead of creating the inner `CKSyncEngine`.
         let previous = runningSync
+        let board = placeBoard
         runningSync = Task {
             await previous?.value
-            await self.registerZones(of: enginesToStart)
+            await self.registerZones(of: enginesToStart, on: board)
             for eng in enginesToStart {
-                await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true)
+                await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true, on: board)
             }
         }
         observeSaves()
@@ -3696,9 +3702,9 @@ final class SharingController {
     /// Lets every engine know what the others hold before any of them starts:
     /// on the invited person's devices the shared zone may fetch before the
     /// own zone's engine starts, and it asks what the own zone holds and
-    /// dropped. ``wireAndStartEngine(_:isSharedDB:startLive:)`` then sets the
+    /// dropped. ``wireAndStartEngine(_:isSharedDB:startLive:on:)`` then sets the
     /// full membership handler.
-    func registerZones(of engines: [CloudSyncEngine]) async {
+    func registerZones(of engines: [CloudSyncEngine], on board: PlaceBoard?) async {
         let membership = self.zoneMembership
         for eng in engines {
             await eng.setExternalZoneHold { space, key in
@@ -3707,11 +3713,12 @@ final class SharingController {
                 }
             }
             await eng.setOwnZoneDrops(ownZoneDrops)
+            if let board { await eng.setPlaceBoard(board) }
             await eng.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
         }
     }
 
-    private func wireAndStartEngine(_ eng: CloudSyncEngine, isSharedDB: Bool, startLive: Bool) async {
+    private func wireAndStartEngine(_ eng: CloudSyncEngine, isSharedDB: Bool, startLive: Bool, on board: PlaceBoard?) async {
         let membership = self.zoneMembership
         let sharedReadyLock = self.partnerSharedZoneReadyLock
         let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self, weak eng] space, keys in
@@ -3790,7 +3797,7 @@ final class SharingController {
             }
         }
         await eng.setSpaceStatusHandler(spaceStatusHandler)
-        await registerZones(of: [eng])
+        await registerZones(of: [eng], on: board)
         await eng.setZoneMembershipHandler(membershipUpdate)
         await eng.setShareEndedHandler(ended)
         await eng.setCircleZoneEndedHandler(circleZoneEnded)
@@ -4192,16 +4199,25 @@ final class SharingController {
             self.readZoneOnNextPass = false
             let previous = runningSync
             syncPassesStarted += 1
+            let board = self.placeBoard
             let pass = Task {
                 await previous?.value
                 var ranAny = false
-                if let shared = capturedShared {
+                // With a board, the own zone is read before the shared zone sends.
+                board?.beginPass()
+                if board == nil, let shared = capturedShared {
                     if await shared.syncNow(readZone: readZone) { ranAny = true }
                 }
                 let privateFetchedBefore = await capturedPrivate?.fetchedBatchCount ?? 0
                 let ownDeletionsBefore = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 if let priv = capturedPrivate {
                     if await priv.syncNow(readZone: readZone) { ranAny = true }
+                }
+                if let board {
+                    if let shared = capturedShared, await shared.syncNow(readZone: readZone) { ranAny = true }
+                    board.endPass()
+                    // What could not go asks for another pass.
+                    await capturedShared?.scheduleOwnZoneRead()
                 }
                 let privateFetchedAfter = await capturedPrivate?.fetchedBatchCount ?? 0
                 let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0
@@ -4869,10 +4885,10 @@ extension SharingController {
 
     func testWireConfiguredEngines() async {
         if let sharedEngine {
-            await wireAndStartEngine(sharedEngine, isSharedDB: true, startLive: false)
+            await wireAndStartEngine(sharedEngine, isSharedDB: true, startLive: false, on: placeBoard)
         }
         if let privateEngine {
-            await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false)
+            await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false, on: placeBoard)
         }
     }
 
