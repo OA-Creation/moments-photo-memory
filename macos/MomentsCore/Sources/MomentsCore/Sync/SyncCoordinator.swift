@@ -746,7 +746,9 @@ public final class SyncCoordinator {
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
         if !deleting, waitsForDroppedTrip(key) { return true }
-        guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key), !ownZone.isMissing() else { return false }
+        guard let ownZone, space == .shared, !ownZone.isMissing() else { return false }
+        if !deleting, waitsToKnowMyCopy(key, ownZone) { return true }
+        guard !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting {
             // The own zone put it back where the shared zone has it: the next
@@ -766,6 +768,15 @@ public final class SyncCoordinator {
         if key != photoKey, hasDropped(photoKey), !pending.hasPendingSave(photoKey) { return true }
         guard let photo = local.record(for: photoKey) ?? state.base(for: photoKey) else { return false }
         return ref(known, "tripID") != ref(photo, "tripID") || ownZone.knowsOnlyPart()
+    }
+
+    /// Whether this person's words on the other person's photo wait: they may
+    /// have the same file as a private photo of their own by now, which only
+    /// the own zone, read to its end, says.
+    private func waitsToKnowMyCopy(_ key: SyncRecordKey, _ ownZone: OwnZoneView) -> Bool {
+        guard ownPhotoKey(of: key) == nil, let row = local.record(for: key), key.type != .mediaItem, accounts.canEdit(row),
+              let photo = photoKey(of: row) else { return false }
+        return ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 || ownZone.knowsOnlyPart() || ownZone.isUnread(photo)
     }
 
     /// This zone was read to its end now, not merely found complete earlier: a
@@ -3798,6 +3809,26 @@ public final class SyncCoordinator {
         guard let trip = mine.string("tripID") else { return zoneCopy.string("tripID") != nil }
         return trip != zoneCopy.string("tripID")
             && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
+    }
+
+    /// On the phone: this person deleted their own copy of `photo` on another
+    /// device, and the shared zone has the other person's photo of the same
+    /// file. This phone shows that one again, with what it knew of the words
+    /// on it: what was written on the own copy was deleted with it. While
+    /// something here has not reached the own zone, nothing changes: it was
+    /// written on the private copy, and would go to the other person.
+    func showsTheirsAgain(_ photo: SyncRecordKey, among records: [SyncRecord]) -> Bool {
+        guard isPhoneMode, space == .shared, let ownZone, ownZone.version(photo) == nil, ownZoneDropped?(photo) == true,
+              let theirs = state.base(for: photo), accounts.role(of: theirs.fields["ownerAccountID"]?.stringValue) != .me else { return false }
+        var known: [SyncRecord] = [theirs]
+        for row in records where row.key != photo && accounts.canEdit(row) && photoKey(of: row) == photo {
+            let base = state.base(for: row.key)
+            if let base, Self.comparable(base).digest == Self.comparable(row).digest { continue }
+            guard let base, ownZoneDropped?(row.key) == true, pending.pending(row.key) == nil else { return false }
+            known.append(base)
+        }
+        known.forEach { local.apply($0) }
+        return true
     }
 
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``

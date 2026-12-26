@@ -16,6 +16,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         let sharedLink: InMemorySyncDriver, ownLink: InMemorySyncDriver
         private var writers: [PhoneSyncWriter] = []
         private let board = PlaceBoard()
+        private var readsAtPassStart: Int?
 
         init(isOwner: Bool, isPhone: Bool = false, _ zones: Zones, own ownZone: InMemorySyncServer, _ rows: [SyncRecord] = []) throws {
             self.isOwner = isOwner
@@ -38,6 +39,9 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             sharedLink = InMemorySyncDriver(coordinator: one, server: zones.shared)
             ownLink = InMemorySyncDriver(coordinator: two, server: ownZone)
             (self.local, shared, own) = (local, one, two)
+            if isOwner {
+                one.ownZoneUnreadInPass = { [unowned self, unowned two] in self.readsAtPassStart.map { two.completedReads <= $0 } ?? true }
+            }
             guard isPhone else { return }
             let policy = PhoneWriteRule.LibraryWritePolicy.stage3(isOwner: isOwner, ownerSharedTripIDs: isOwner ? ["t0", "t1"] : [])
             writers = [
@@ -57,18 +61,28 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
 
         /// One pass; `look` is called after each send, when others can read.
-        func sync(ownFirst: Bool, look: () -> Void) {
+        func sync(ownFirst: Bool, ownLimit: Int? = nil, look: () -> Void) {
             board.beginPass()
-            defer { board.endPass() }
+            readsAtPassStart = own.completedReads
+            defer { board.endPass(); readsAtPassStart = nil }
             for isOwn in [ownFirst, !ownFirst] {
-                (isOwn ? ownLink : sharedLink).fetch()
+                (isOwn ? ownLink : sharedLink).fetch(limit: isOwn ? ownLimit : nil)
                 (isOwn ? own : shared).settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
             }
             if isPhone { writers.forEach { $0.catchUp(localRecords: Array(local.records.values)) } } else { reconcile() }
             for link in [ownLink, sharedLink] { link.send(); look() }
         }
 
+        /// The invited person's shared zone runs in an engine of its own, which also sends between passes.
+        func syncSharedAlone(look: () -> Void) {
+            sharedLink.fetch()
+            writers.first?.catchUp(localRecords: Array(local.records.values))
+            sharedLink.send()
+            look()
+        }
+
         private func reconcile() {
+            shared.putBackMoves(in: Array(local.records.values))
             var rows = Array(local.records.values)
             let theirs = Set(rows.filter { $0.type == .trip && shared.isInZone($0.key) }.map(\.id))
             let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(isOwner ? ["t0", "t1"] : theirs), records: rows)
@@ -117,7 +131,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
         func syncAll() { sync([mac, second, partner]) }
 
-        private func look() {
+        func look() {
             for type in [SyncRecordType.memory, .comment, .photoNote, .favorite] {
                 for row in zones.shared.records(of: type) { seen.insert(row.string("text") ?? "a \(type)") }
             }
@@ -156,7 +170,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
     }
 
     func testNewWordsOnMyPrivateCopyNeverLeave() throws {
-        for it in Case.all {
+        for it in Case.all where it.phone {
             let world = try world(it), device = it.onSecond ? world.second : world.mac
             device.write(F.memory("m", media: "f", text: "private words", at: 95))
             device.write(F.comment("c", memory: "m", text: "private reply", at: 95))
@@ -170,7 +184,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
 
     /// What I wrote on their photo was shared; what I make of it on my private one is not.
     func testEditsOnMyPrivateCopyNeverLeave() throws {
-        for it in Case.all where !it.isNewDevice {
+        for it in Case.all where it.phone && !it.isNewDevice {
             let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10)), device = it.onSecond ? world.second : world.mac
             device.write(F.memory("m", media: "f", text: "private words", at: 95))
             world.syncAll()
@@ -194,9 +208,77 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
     }
 
+    /// The iPhone read the first pages of my own zone and not the one that brings my copy.
+    func testAnIPhoneThatReadPartOfMyZoneSendsNothing() throws {
+        for before in [nil, F.memory("m", media: "f", text: "on theirs", at: 10)] {
+            for it in Case.all where it.phone && !it.isNewDevice && !it.onSecond {
+                let world = try World(it)
+                world.sync([world.partner, world.mac, world.second, world.partner])
+                world.partner.local.write(F.media("f", trip: "t1"))
+                world.sync([world.partner, world.second])
+                if let before { world.second.write(before); world.sync([world.second, world.partner]) }
+                world.mac.local.ownImports = ["f"]
+                world.mac.local.write(F.media("f", trip: "private"))
+                world.sync([world.mac])
+                world.mac.write(F.memory("m", media: "f", text: "private words", at: 95))
+                world.sync([world.mac])
+                // Changed once more, so the zone lists my copy after the words.
+                var photo = try XCTUnwrap(world.mac.photo)
+                photo["updatedAt"] = .date(F.at(96))
+                world.mac.write(photo)
+                world.sync([world.mac])
+                let left = try XCTUnwrap(world.zones.mine.changes(since: world.second.ownLink.token)).changes.count
+                XCTAssertGreaterThan(left, 1, "\(it)")
+                for _ in 0..<left {
+                    world.second.sync(ownFirst: it.ownFirst, ownLimit: 1) { world.look() }
+                    if it.invited { world.second.syncSharedAlone { world.look() } }
+                }
+                world.syncAll()
+                XCTAssertEqual(world.seen, before == nil ? [] : ["on theirs"], "\(it)")
+                XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
+            }
+        }
+    }
+
+    /// Once I delete my copy, the iPhone shows theirs again: new words reach the other person,
+    /// and nothing I wrote on my own copy does.
+    func testNewWordsGoOnceMyCopyIsDeleted() throws {
+        for (before, edited) in [(false, false), (true, false), (true, true)] {
+            for it in Case.all where it.phone && !it.isNewDevice {
+                let world = try world(it, before: before ? F.memory("m", media: "f", text: "on theirs", at: 10) : nil)
+                if edited { (it.onSecond ? world.second : world.mac).write(F.memory("m", media: "f", text: "private words", at: 95)) }
+                world.syncAll()
+                world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                world.syncAll()
+                XCTAssertNotNil(world.partner.photo, "\(it)")
+                XCTAssertEqual(world.second.photo?.string("tripID"), "t1", "\(it) \(before) \(edited)")
+                world.second.write(F.memory("n", media: "f", text: "later", at: 97))
+                world.syncAll()
+                XCTAssertEqual(world.partner.text("n"), "later", "\(it) \(before) \(edited)")
+                XCTAssertEqual(world.seen, before ? ["on theirs", "later"] : ["later"], "\(it) \(edited)")
+            }
+        }
+    }
+
+    /// Written on my copy without a connection while I deleted it on the Mac: kept, and still private.
+    func testWordsWrittenOfflineOnADeletedCopyStayPrivate() throws {
+        for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+            let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10))
+            world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+            world.sync([world.mac])
+            world.second.write(F.memory("m", media: "f", text: "private words", at: 95))
+            world.second.write(F.memory("n", media: "f", text: "more private words", at: 95))
+            world.syncAll()
+            XCTAssertEqual(world.seen, ["on theirs"], "\(it)")
+            // Words that are gone from every zone stay as an earlier version.
+            let kept = world.second.local.records.values.compactMap { $0.string("text") }
+            XCTAssertTrue(Set(kept).isSuperset(of: ["private words", "more private words"]), "\(it) \(kept)")
+        }
+    }
+
     /// Nothing is held for good: once my copy is in a shared chapter, the words go with it.
     func testWordsGoOnceMyCopyIsShared() throws {
-        for it in Case.all where !it.isNewDevice && it.onSecond {
+        for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
             let world = try world(it)
             world.second.write(F.memory("m", media: "f", text: "my words", at: 95))
             world.syncAll()

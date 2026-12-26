@@ -800,7 +800,7 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
-        let localRecords = localRecords.map(showingOwnCopy)
+        let localRecords = showingTheirsAgain(localRecords.map(showingOwnCopy))
         coordinator.holdWhatMayHaveBeenDropped(whatIsShared(in: localRecords))
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
@@ -841,6 +841,14 @@ public final class PhoneSyncWriter {
               let own = coordinator.state.base(for: record.key), rule.isOwnMediaItem(own) else { return record }
         coordinator.local.apply(own)
         return coordinator.local.record(for: record.key) ?? record
+    }
+
+    /// The other way round: this person deleted their own copy elsewhere.
+    private func showingTheirsAgain(_ records: [SyncRecord]) -> [SyncRecord] {
+        guard case .shared = rule.zone, !coordinator.state.isCatchingUpAfterRestore else { return records }
+        let mine = records.filter { (record: SyncRecord) -> Bool in rule.isOwnMediaItem(record) && coordinator.pending.pending(record.key) == nil }
+        let changed = mine.filter { (record: SyncRecord) -> Bool in coordinator.showsTheirsAgain(record.key, among: records) }
+        return changed.isEmpty ? records : records.compactMap { coordinator.local.record(for: $0.key) }
     }
 
     /// At launch, before anything is fetched or read: words on a photo whose
