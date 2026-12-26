@@ -23,6 +23,10 @@ settings:
     SWIFT_VERSION: "5.0"
     PRODUCT_BUNDLE_IDENTIFIER: "org.example.MomentsTests"
     GENERATE_INFOPLIST_FILE: "YES"
+    # The Mac app's shown name, and only that: the identifier and the library's
+    # folder never follow it. Every build is a test build unless the release
+    # path passes MOMENTS_APP_NAME=Moments (scripts/build_name.py).
+    MOMENTS_APP_NAME: Moments 测试版
     CODE_SIGNING_ALLOWED: "NO"
     CODE_SIGNING_REQUIRED: "NO"
     CODE_SIGN_IDENTITY: ""
@@ -76,6 +80,9 @@ targets:
         DebugUnitTests:
           PRODUCT_BUNDLE_IDENTIFIER: com.momentsphotomemory.Moments.unittests
       base:
+        # Stays plain: Finder and Spotlight show the translated name, where
+        # "Name the test build" below puts "Moments 测试版 …", only while this
+        # one matches the file name.
         INFOPLIST_KEY_CFBundleDisplayName: Moments
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
         # the rules in AGENTS.md (Releases); scripts/release_mac.sh sets the
@@ -106,6 +113,13 @@ targets:
             mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
             cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
           fi
+      # After Info.plist is made, before signing. Changes nothing in a release.
+      - name: Name the test build
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        script: |
+          MOMENTS_BUILD_NAME="$MOMENTS_APP_NAME" python3 "${SRCROOT}/../scripts/build_name.py" stamp
   MomentsTests:
     type: bundle.unit-test
     platform: macOS
@@ -212,6 +226,13 @@ targets:
             mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
             cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
           fi
+      # After Info.plist is made, before signing. Changes nothing in a release.
+      - name: Name the test build
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        script: |
+          MOMENTS_BUILD_NAME="$MOMENTS_PHONE_DISPLAY_NAME" python3 "${SRCROOT}/../scripts/build_name.py" stamp
     scheme:
       testTargets:
         - MomentsPhoneTests

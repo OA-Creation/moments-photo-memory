@@ -24,7 +24,7 @@ final class PhoneShellTests: XCTestCase {
     func testCommittedBuildIsTheTestApp() {
         let identifier = Bundle.main.bundleIdentifier ?? ""
         XCTAssertTrue(identifier.hasSuffix(".dev"), "committed builds use the test app's identifier, got \(identifier)")
-        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "Moments 测试")
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "Moments 测试版")
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool, false)
     }
 

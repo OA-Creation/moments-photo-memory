@@ -11,7 +11,7 @@ set -euo pipefail
 #   scripts/iphone_selfcheck.sh STEP --out DIR [--device ID] [--dry-run]
 #
 #   devices   list the iPhones this Mac can reach
-#   install   build the test app ("Moments 测试") for the phone, signed with
+#   install   build the test app ("Moments 测试版") for the phone, signed with
 #             the team in macos/Config/Local.xcconfig, install and open it
 #   sample    pick 20 photos of this Mac's Photos library (DIR/mac-sample.json)
 #             and put the list into the test app; the app then opens on its

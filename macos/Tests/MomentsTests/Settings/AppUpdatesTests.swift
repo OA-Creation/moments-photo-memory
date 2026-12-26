@@ -143,6 +143,16 @@ final class AppUpdatesTests: XCTestCase {
                                                 signedWithDeveloperID: { XCTFail("signature checked"); return true }()))
     }
 
+    /// The commit count goes into the name and a key of its own: with it in
+    /// CFBundleVersion only the signature would hold the updater back.
+    func testATestBuildSaysSoInItsNameAndKeepsBuildNumberOne() throws {
+        let info: [String: Any] = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["CFBundleVersion"] as? String, "1")
+        let version: String = try XCTUnwrap(info["CFBundleShortVersionString"] as? String)
+        let shown: String = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+        XCTAssertTrue(shown.hasPrefix("Moments 测试版 \(version) ("), shown)
+    }
+
     func testThisTestBuildIsNotSignedWithDeveloperID() {
         // The test host is built without signing (or ad hoc), like every
         // build that is not a release; the real check must say so.

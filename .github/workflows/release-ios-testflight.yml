@@ -508,6 +508,8 @@ jobs:
             || { echo "::error::CFBundleIdentifier is '$(plist_val CFBundleIdentifier)', expected '$bundle_id'."; exit 1; }
           [[ "$(plist_val CFBundleDisplayName)" == "$display_name" ]] \
             || { echo "::error::CFBundleDisplayName is '$(plist_val CFBundleDisplayName)', expected '$display_name'."; exit 1; }
+          # Test builds are called "Moments 测试版 …"; that name never ships.
+          python3 scripts/build_name.py check-release "$app"
           [[ "$(plist_val CFBundleShortVersionString)" == "$VERSION" && "$(plist_val CFBundleVersion)" == "$BUILD_NUMBER" ]] \
             || { echo "::error::Built version is $(plist_val CFBundleShortVersionString) ($(plist_val CFBundleVersion)), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
           [[ "$(plist_val ITSAppUsesNonExemptEncryption)" == "false" ]] \

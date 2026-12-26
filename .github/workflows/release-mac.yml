@@ -505,7 +505,8 @@ jobs:
             -archivePath "$archive" \
             -derivedDataPath "$out/DerivedData" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
+            MOMENTS_APP_NAME=Moments
 
           # Stamp hardened runtime and expanded entitlements inside-out: first
           # any embedded Mac widget extension, then the main app, so
@@ -698,6 +699,9 @@ jobs:
             || { echo "::error::Built version is $built_ver ($built_build), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
           [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null || true)" ]] \
             || { echo "::error::Info.plist has no NSMicrophoneUsageDescription."; exit 1; }
+
+          # Test builds are called "Moments 测试版 …"; that name never ships.
+          python3 scripts/build_name.py check-release "$app"
 
           # Verify embedded Mac app extensions (MomentsMacWidgets.appex and any future .appex).
           mac_widget_appex="$app/Contents/PlugIns/MomentsMacWidgets.appex"

@@ -25,9 +25,9 @@ RECORDED = [
     # Expected, not yet seen in an export: the name was added after them.
     (MAC_WIDGETS, 'CFBundleDisplayName', 'Moments'),
     (MAC_WIDGETS, 'CFBundleName', 'MomentsMacWidgets'),
-    (PHONE_WIDGETS, 'CFBundleDisplayName', 'Moments 测试'),
+    (PHONE_WIDGETS, 'CFBundleDisplayName', 'Moments 测试版'),
     (PHONE_WIDGETS, 'CFBundleName', 'MomentsPhoneWidgets'),
-    (SHARE_EXTENSION, 'CFBundleDisplayName', 'Moments 测试'),
+    (SHARE_EXTENSION, 'CFBundleDisplayName', 'Moments 测试版'),
     (SHARE_EXTENSION, 'CFBundleName', 'MomentsShareExtension'),
     *((RESOURCES + file, key, key) for file, key in (
         ('Localizable.xcstrings', '%@ photos'),

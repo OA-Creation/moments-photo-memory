@@ -4,7 +4,7 @@
 <dict>
 	<!-- high-risk: what the development iPhone app may use: iCloud, push and weather without App Group -->
 	<!-- Development-signed .dev iPhone builds (LocalPhone.xcconfig) omit
-	     com.apple.security.application-groups so the test app ("Moments 测试")
+	     com.apple.security.application-groups so the test app ("Moments 测试版")
 	     never claims an empty or production App Group. -->
 	<key>com.apple.developer.icloud-services</key>
 	<array>

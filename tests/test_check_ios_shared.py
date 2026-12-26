@@ -1,4 +1,5 @@
 """Exercise the iPhone check without requiring Xcode."""
+import re
 import shutil
 import subprocess
 import tempfile
@@ -118,9 +119,10 @@ class LinkTests(ScriptFixture, unittest.TestCase):
         (self.root / 'scripts/ios_shared_sources.py').write_text('raise SystemExit(42)\n')
         self.output = self.root / 'macos/DerivedData/MomentsPhone-Debug.noindex'
         self.links = ((self.output / 'project/Config', self.root / 'macos/Config'),
-                      (self.output / 'demo', self.root / 'demo'))
+                      (self.output / 'demo', self.root / 'demo'),
+                      (self.output / 'scripts', self.root / 'scripts'))
         for _, target in self.links:
-            target.mkdir()
+            target.mkdir(exist_ok=True)
 
     def test_create_reuse_and_repair(self):
         for step in ('create', 'reuse', 'repair'):
@@ -135,10 +137,19 @@ class LinkTests(ScriptFixture, unittest.TestCase):
                     self.assertTrue(link.is_symlink())
                     self.assertEqual(link.resolve(), target)
 
+    def test_every_folder_a_build_phase_uses_is_reachable(self):
+        # The phases run from a project generated in the output folder, not in macos/.
+        project = (SCRIPT.parents[1] / 'macos/project.yml').read_text(encoding='utf-8')
+        folders = set(re.findall(r'\$\{?SRCROOT\}?/\.\./([^/"]+)', project))
+        self.assertLessEqual({'demo', 'scripts'}, folders)
+        self.assertEqual(self.check('--build').returncode, 42)
+        for folder in folders:
+            self.assertTrue((self.output / 'project' / '..' / folder).samefile(self.root / folder), folder)
+
     def test_wrong_links_are_rejected(self):
         (self.output / 'project').mkdir(parents=True)
         for link, _ in self.links:
-            for wrong in (self.root.parent, self.root / 'scripts'):
+            for wrong in (self.root.parent, self.root / 'macos'):
                 with self.subTest(link=link, wrong=wrong):
                     link.symlink_to(wrong)
                     result = self.check('--build')

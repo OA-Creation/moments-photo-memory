@@ -494,7 +494,11 @@ The rules are in `AGENTS.md` (CI, Pull requests and merging), `.claude/rules/ci.
   Tags and explicit `upload_testflight` runs sign and upload, while `verify_signing` alone signs and verifies without installing the ASC key or assigning testers.
   Signing requires `APPLE_TEAM_ID`, `IOS_DISTRIBUTION_CERTIFICATE`, `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`, `IOS_PROFILE_MOMENTS`, `IOS_PROFILE_MOMENTS_SHARE` and `IOS_PROFILE_MOMENTS_WIDGET`.
   Only upload and optional internal group assignment use `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8`.
-  Default builds are the test app (`.dev`, "Moments 测试", no iCloud).
+  Default builds are the test app (`.dev`, "Moments 测试版", no iCloud).
+- Names: every build is a test build unless the release path sets `MOMENTS_APP_NAME=Moments` (Mac) or `MOMENTS_PHONE_DISPLAY_NAME=Moments` (iPhone).
+  A build phase of both apps runs `scripts/build_name.py stamp`: the Mac app is shown as "Moments 测试版 <version> (<commit count>)" while its file stays `Moments.app`, and both apps show the commit count in Settings through `ShownBuildNumber`.
+  `CFBundleVersion` stays 1 in a test build, because `AppUpdates.startsUpdater` reads it to keep the updater off; identifiers, containers and library folders do not depend on the name.
+  `scripts/build_name.py check-release` stops a release that carries the test name.
 - Code reads the iCloud container from the Info.plist key `MomentsCloudKitContainerIdentifier`.
 - The CloudKit schema the code needs is `macos/Config/CloudKitSchema.ckdb`, generated from `SyncSchema.swift` by `scripts/cloudkit_schema.py`; what the container's Production environment holds is `macos/Config/CloudKitSchema.deployed.ckdb`.
   Production only grows: a type or field can be added, never removed or retyped, and `linux.yml` fails when the needed schema drops or retypes anything deployed.
