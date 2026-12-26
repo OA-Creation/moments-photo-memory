@@ -83,8 +83,10 @@ final class PhoneWriteRuleTests: XCTestCase {
 
     func testWordsOnWordsQueuedToSaveMayFollowThem() {
         let photo: SyncRecord = SyncFixtures.media("m1", trip: "t1")
-        let queued = FakeZoneCopy([photo], queued: [SyncRecordKey(.memory, "pm"), SyncRecordKey(.photoNote, "pn")])
-        let notQueued = FakeZoneCopy([photo])
+        let library: [SyncRecord] = [photo, PhoneRuleFixtures.photoNote("pn", media: "m1")]
+        let zoneHas: [SyncRecord] = [SyncFixtures.trip("t1"), photo]
+        let queued = FakeZoneCopy(zoneHas, queued: [SyncRecordKey(.memory, "pm"), SyncRecordKey(.photoNote, "pn")], library: library)
+        let notQueued = FakeZoneCopy(zoneHas, library: library)
         let following: [SyncRecord] = [
             SyncFixtures.comment("pc", memory: "pm", text: "on a memory on its way up"),
             PhoneRuleFixtures.revision("pr", of: "pm", by: SyncAccountMap.localAlias),
@@ -155,7 +157,7 @@ final class PhoneWriteRuleTests: XCTestCase {
             // The zone as the Mac fills it before this record is written.
             let others: [SyncRecord] = library.filter { $0.key != record.key }
             let before: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: scope, records: others)
-            let zone = FakeZoneCopy(others.filter { before.contains($0.key) })
+            let zone = FakeZoneCopy(others.filter { before.contains($0.key) }, library: library)
             XCTAssertEqual(
                 sharedRule.maySend(record, in: zone), placed.contains(record.key),
                 "\(record.type) \(record.id): the phone and the sharing rules disagree"
@@ -238,8 +240,10 @@ final class PhoneWriteRuleTests: XCTestCase {
 final class FakeZoneCopy: SyncZoneCopy {
     private let records: [SyncRecordKey: SyncRecord]
     private let queued: Set<SyncRecordKey>
+    private let library: [SyncRecordKey: SyncRecord]
 
-    init(_ records: [SyncRecord], queued: Set<SyncRecordKey> = []) {
+    init(_ records: [SyncRecord], queued: Set<SyncRecordKey> = [], library: [SyncRecord] = []) {
+        self.library = Dictionary(uniqueKeysWithValues: library.map { ($0.key, $0) })
         self.records = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { (first: SyncRecord, _: SyncRecord) -> SyncRecord in first })
         self.queued = queued
     }
@@ -247,6 +251,7 @@ final class FakeZoneCopy: SyncZoneCopy {
     func isInZone(_ key: SyncRecordKey) -> Bool { records[key] != nil }
     func zoneRecord(for key: SyncRecordKey) -> SyncRecord? { records[key] }
     func isQueuedToSave(_ key: SyncRecordKey) -> Bool { queued.contains(key) }
+    func localRecord(for key: SyncRecordKey) -> SyncRecord? { library[key] }
 
     func zoneDayKeys() -> Set<String> {
         Set(records.values.filter { $0.type == .mediaItem }.compactMap { $0["localDayKey"]?.stringValue })

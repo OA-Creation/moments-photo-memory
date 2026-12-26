@@ -567,6 +567,11 @@ public final class SyncCoordinator {
             guard resolvedLinks[key] != nil, let live = liveRow(key), accounts.canEdit(live),
                   matchesResolvedScope(live) else { return }
         }
+        // Looked at again on the next scope update, when its photo may be shared.
+        if Self.mayHaveASource(key), let row = liveRow(key), waitsForItsSource(row) {
+            deferred.insert(key)
+            return
+        }
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         photosWithPrivateWords.remove(key)
         removalWriter?.noteRemovalInput(key)
@@ -577,6 +582,35 @@ public final class SyncCoordinator {
         pending.enqueueSave(key)
         pendingDirty = true
         pendingMustFlushImmediately = true
+    }
+
+    /// Only these can wait for a source: no other record is read for it.
+    private static func mayHaveASource(_ key: SyncRecordKey) -> Bool {
+        key.type == .placeNote || key.type == .collectionMemory || key.type == .memoryRevision
+    }
+
+    /// On the Mac: ``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)``
+    /// against what the last scope update shared and where the photo is now.
+    /// The iPhone asks the same in ``PhoneWriteRule``.
+    private func waitsForItsSource(_ record: SyncRecord) -> Bool {
+        guard space == .shared, !isPhoneMode, Self.mayHaveASource(record.key) else { return false }
+        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) { key in
+            guard let photo = liveRow(key) else { return false }
+            let trip = photo.string("tripID").map { SyncRecordKey(.trip, $0) }
+            guard let shared = scopeKeys ?? sharedKeys else {
+                return state.hasBase(for: key) && trip.map { state.hasBase(for: $0) } == true
+            }
+            return shared.contains(key) && trip.map { shared.contains($0) } == true
+        }
+    }
+
+    /// Whether the photo behind a text's source still waits for the own zone,
+    /// which may know that it is private: the text waits with it.
+    private func sourceWaitsForOwnZone(_ key: SyncRecordKey) -> Bool {
+        guard space == .shared, ownZone != nil, Self.mayHaveASource(key), let record = liveRow(key) else { return false }
+        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) {
+            !waitsForOwnZone($0, deleting: false)
+        }
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
@@ -3240,6 +3274,7 @@ public final class SyncCoordinator {
         for change in queued {
             if result.count >= limit { break }
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
+            if change.operation == .save, sourceWaitsForOwnZone(change.key) { continue }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !isHeld(change.key))
             guard valid else { discardPending(change.key); continue }
@@ -3300,6 +3335,7 @@ public final class SyncCoordinator {
         for change in queued {
             if batch.count >= limit { break }
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
+            if change.operation == .save, sourceWaitsForOwnZone(change.key) { continue }
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !isHeld(change.key), !isIgnored(change.key) else {
@@ -3339,8 +3375,9 @@ public final class SyncCoordinator {
                         record = kept
                     }
                 }
-                // Queued while its photo was in a shared trip, which it left.
-                if isOnPartnersPrivatePhoto(record) {
+                // Queued while its photo, or its source's, was in a shared
+                // trip, which it left.
+                if isOnPartnersPrivatePhoto(record) || waitsForItsSource(record) {
                     // An upload may have landed: keep where it put the photo.
                     let sent = firstSaves[change.key]
                     discardPending(change.key)
