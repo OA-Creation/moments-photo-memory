@@ -23,6 +23,18 @@ public final class GuestZoneView: SharedZoneView {
     ) throws {
         self.side = side
         try super.init(library: library, currentAccountID: currentAccountID, otherAccountID: otherAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything)
+        brought.guestsBegan()
+    }
+
+    // MARK: What goes to no guest
+
+    /// Descriptions of places and chapters, and their earlier versions, go
+    /// into no guest's zone, by their type and whatever they say: such a text
+    /// grows from notes on several people's photos. Letting them in takes
+    /// more than this line: ``WordMark`` keeps for them only what today's
+    /// partner's zone needs.
+    static func isForNoGuest(_ record: SyncRecord, _ lookup: Lookup) -> Bool {
+        WordMark.grows(record.type) || record.type == .memoryRevision && restsOn(record).contains { WordMark.grows($0.type) && lookup($0) != nil }
     }
 
     // MARK: Reading
@@ -43,6 +55,8 @@ public final class GuestZoneView: SharedZoneView {
     /// is no difference to send and the two sides never overwrite each other
     /// in turns.
     override func shownHere(_ record: SyncRecord) -> SyncRecord? {
+        // Of an earlier version whose words are gone nobody knows what it is one of.
+        if Self.isForNoGuest(record, here) || record.type == .memoryRevision && !Self.restsOn(record).contains(where: { here($0) != nil }) { return nil }
         let zone = zone(record.key)
         // What the zone lacks after a restore, the other person took back: the
         // coordinator lets go of it, if it sees it.
@@ -193,7 +207,7 @@ public final class GuestZoneView: SharedZoneView {
         guard isTaken(incoming) else { return library.record(for: incoming.key) != nil }
         // Before the library has it. Whatever else has the photo here, in this
         // zone the words are on this person's or the other's.
-        noteArrival(incoming)
+        noteArrival(incoming, from: .guest)
         if comesThroughHere(incoming) { brought.note([incoming.key], by: otherAccountID) }
         return library.applyCheckingPresence(incoming)
     }
@@ -220,6 +234,7 @@ public final class GuestZoneView: SharedZoneView {
     /// Whether the library takes a record. If not, it stays as it is.
     private func isTaken(_ incoming: SyncRecord) -> Bool {
         if incoming.type == .previewAsset { return comesThroughHere(incoming) }
+        if Self.isForNoGuest(incoming, library.record(for:)) { return false }
         let maker = maker(of: incoming)
         guard maker == .me || maker == .other, mayLieHere(incoming) else { return false }
         // An edit of this person's words by the other is not theirs to make.
@@ -251,7 +266,6 @@ public final class GuestZoneView: SharedZoneView {
             }
             var rests = record.anchorKeys(includingTrip: false)
             if let parent = record.string("parentCommentID") { rests.append(SyncRecordKey(.comment, parent)) }
-            if record.type == .collectionMemory { rests += record.tripIDs.map { SyncRecordKey(.trip, $0) } }
             let there = rests.compactMap(library.record(for:))
             // Not here yet: the own zone would have brought it, or it is the other's.
             if there.isEmpty && !rests.isEmpty || record.type == .comment && there.count < rests.count { return true }

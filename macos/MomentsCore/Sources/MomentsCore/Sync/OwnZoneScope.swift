@@ -109,14 +109,20 @@ public struct OwnZoneScope: Sendable {
     /// Defaults to `false` so zero V14 records enter `.own` while the flag is off.
     public let voiceMemoriesEnabled: Bool
 
+    /// This person's words about chapters of people whose guest they are
+    /// (``BroughtByOthers/wordsAboutHosts``). No other zone has them.
+    public let wordsAboutHosts: Set<String>
+
     public init(
         accounts: SyncAccountMap,
         othersTrips: Set<String> = [],
+        wordsAboutHosts: Set<String> = [],
         coupleRitualsEnabled: Bool = false,
         voiceMemoriesEnabled: Bool = false
     ) {
         self.accounts = accounts
         self.othersTrips = othersTrips
+        self.wordsAboutHosts = wordsAboutHosts
         self.coupleRitualsEnabled = coupleRitualsEnabled
         self.voiceMemoriesEnabled = voiceMemoriesEnabled
     }
@@ -349,7 +355,7 @@ public struct OwnZoneScope: Sendable {
         case .collectionMemory:
             // Words about a whole trip rest on the trip; words about a day
             // rest on nothing.
-            guard ref("scopeRaw") == "trip" else { return [] }
+            guard ref("scopeRaw") == "trip", !wordsAboutHosts.contains(record.id) else { return [] }
             return one(.trip, "scopeKey")
         case .memoryRevision:
             guard let id = ref("memoryID") else { return nil }

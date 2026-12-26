@@ -13,9 +13,9 @@ paths:
 # Stored data, sharing and sync
 
 - Every schema change ships a migration and a test that opens a store from the previous schema with data in it.
-- Devices of different app versions sync the same zone for days.
-  A new synced field or record type needs nothing more, but don't rely on it surviving a save by an older version until the sharing lab has confirmed that.
-  A change in what a synced field means, or in who may write it, raises the sync format: follow "Raising the sync format" in `docs/architecture.md`.
+- Until the owner says that others than the two of them have begun to use the app, no change needs old and new versions to work side by side: don't build, test or review for it.
+  An old device that stops and asks for the update is enough. Everything the two already have survives each update; a change that can't keep something is asked first.
+- A change in what a synced field means, or in who may write it, raises the sync format: follow "Raising the sync format" in `docs/architecture.md`.
 - A change to `SyncSchema.swift` regenerates `macos/Config/CloudKitSchema.ckdb` (`scripts/cloudkit_schema.py`); Production only grows, and deploying to it needs the owner's go-ahead, before any build that writes it ships.
 - A store that cannot be opened is never deleted or overwritten.
   Copy it to a timestamped backup path, start a usable store, and tell the user where the backup is.

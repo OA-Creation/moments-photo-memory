@@ -204,14 +204,19 @@ public final class SyncCoordinator {
     public var ownZone: OwnZoneView?
     /// For the own zone: whom this person's words rest on (``WordMark``). It
     /// goes with them there, and is noted as they come.
-    public var marks: BroughtByOthers?
+    public var marks: BroughtByOthers? { didSet { setOwnFormat() } }
+    private func setOwnFormat() {
+        guard space == .own else { return }
+        formats?.neededFormat = { [weak marks] in marks?.hasGuests == true ? SyncFormat.guests : SyncFormat.current }
+    }
     /// Whether the transport has to read the whole own zone once, apart from
     /// its token, and hand each record to ``noteMark(_:)``. A read that stops
     /// partway begins again. ``wholeOwnZoneWasRead()`` ends it.
     public var needsMarks: Bool { space == .own && marks?.isOwnZoneRead == false }
     public func noteMark(_ serverRecord: SyncRecord) {
         guard space == .own, let marks, serverRecord.type.spaces.contains(space), formats?.admits(serverRecord) ?? true else { return }
-        marks.arrived(accounts.fromWire(decodeID(serverRecord)), mark: serverRecord.string(SyncSchema.restsOnField), fromOwnZone: true)
+        marks.arrived(accounts.fromWire(decodeID(serverRecord)), mark: serverRecord.string(SyncSchema.restsOnField),
+                      from: .ownZone(format: SyncFormat.format(of: serverRecord)), here: local.stored(accounts.fromWire(decodeID(serverRecord)).key))
     }
     public func wholeOwnZoneWasRead() { if space == .own { marks?.ownZoneWasRead() } }
 
@@ -584,7 +589,7 @@ public final class SyncCoordinator {
     /// ``saveConflicted(_:serverRecord:recordName:systemFields:)`` return
     /// nil, and ``SyncDeviceRegistry/needsUpdate`` is then set). The device
     /// entries themselves go to the registry, not through here.
-    public var formats: SyncDeviceRegistry?
+    public var formats: SyncDeviceRegistry? { didSet { setOwnFormat() } }
 
     /// The trips the saved settings share, for the time before the first
     /// scope after launch and while catching up after a restore (no scope is

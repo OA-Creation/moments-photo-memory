@@ -187,6 +187,9 @@ public final class SyncDeviceRegistry {
     public var ownRecordName: String { SyncDeviceRegistration.recordNamePrefix + deviceID }
     /// The oldest format this build can still write.
     public let oldestWritable: Int
+    /// The format this device writes, where that does not go by what the others
+    /// read (``SyncFormat/guests``). Set by the zone's coordinator.
+    var neededFormat: (() -> Int)?
     private let file: URL
     private var saved: Saved
     private var dirty = false
@@ -365,6 +368,7 @@ public final class SyncDeviceRegistry {
     public func decision(now: Date) -> SyncFormatDecision {
         SyncFormatGate.decide(
             reads: reads,
+            needed: neededFormat?(),
             oldestWritable: oldestWritable,
             ownDeviceID: deviceID,
             devices: devices,

@@ -87,6 +87,7 @@ public final class PartnerZoneView: SharedZoneView {
     ) throws {
         // Today's partner alone never waits for the list.
         try super.init(library: library, currentAccountID: currentAccountID, otherAccountID: partnerAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything, isAlone: guests.accountIDs.isEmpty)
+        if !guests.accountIDs.isEmpty { brought.guestsBegan() }
     }
 
     /// Whether another device of this person deleted a record, by the own zone
@@ -94,6 +95,9 @@ public final class PartnerZoneView: SharedZoneView {
     /// another's chapter too.
     public var ownZoneDropped: (SyncRecordKey) -> Bool = { _ in false }
     private var othersPlaces = Set<String>()
+    public override var guests: KnownGuests {
+        didSet { if !guests.accountIDs.isEmpty { brought.guestsBegan() } }
+    }
     private var hidesNothing: Bool { guests.accountIDs.isEmpty }
 
     public override var keepsLaterWords: Bool { !hidesNothing }
@@ -214,7 +218,7 @@ public final class PartnerZoneView: SharedZoneView {
     /// True for a record that is kept as it is here: the zone's copy stays
     /// known as the zone's (``record(for:)``).
     public override func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
-        noteArrival(incoming)
+        noteArrival(incoming, from: .partner)
         if hidesNothing { return library.applyCheckingPresence(incoming) }
         if isSecondCopy(incoming) || isKept(incoming.key) { return true }
         if isMe(incoming.maker), GuestZoneView.restsOn(incoming).contains(where: { isOther(zone($0)?.maker) }) { brought.note([incoming.key], by: otherAccountID) }

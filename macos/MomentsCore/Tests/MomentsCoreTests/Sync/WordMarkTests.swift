@@ -48,7 +48,7 @@ final class WordMarkTests: XCTestCase {
     }
 
     /// A chapter's text made from a note on a guest's photo. The note is
-    /// deleted, and my other device never knew it.
+    /// deleted, and my other device never knew it. Today's partner does not get it, and a guest gets no such text at all.
     func testTextFromADeletedNoteOnTheirPhotoStaysWithThem() throws {
         for keeps in [false, true] {
             let world = W(), device = world.mine[1]
@@ -61,8 +61,7 @@ final class WordMarkTests: XCTestCase {
             world.delete(SyncRecordKey(.photoNote, "n"), on: device, clearsPointers: true)
             try round(world, 4)
             XCTAssertNotNil(world.mine[0].library.record(for: SyncRecordKey(.collectionMemory, "c")))
-            for person in [W.partner, W.guests[1]] { XCTAssertEqual(world.zones[person]!.server.records(of: .collectionMemory).count, 0, person) }
-            XCTAssertEqual(world.zones[x]!.server.records(of: .collectionMemory).count, 1)
+            for person in [W.partner] + W.guests { XCTAssertEqual(world.zones[person]!.server.records(of: .collectionMemory).filter { $0.id != "text-before" }.count, 0, person) }
             XCTAssertEqual(world.leaks, [])
         }
     }
@@ -118,30 +117,135 @@ final class WordMarkTests: XCTestCase {
         SyncRecord(type: .collectionMemory, id: "c", fields: ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "text": .string("a day"), "authorAccountID": .string(me), "createdAt": .date(F.at(1)), "updatedAt": .date(F.at(at))])
     }
 
-    /// Version 1.2.x changes a text and leaves the old mark on the server. Only
-    /// the very edit a mark was made for is known, also by a clock that is behind.
-    func testAMarkHoldsOnlyForTheEditItWasMadeFor() throws {
-        for later in [90.0, 10] {
-            let (writer, library) = list([]), (reader, _) = list([])
-            let first = chapterText(at: 50), edited = chapterText(at: later)
-            writer.wrote(first, me: me, lookup: library.record(for:))
-            let mark = try XCTUnwrap(writer.wire(for: first))
-            reader.arrived(first, mark: mark, fromOwnZone: true)
-            XCTAssertEqual(people(reader, first, library), [])
-            reader.arrived(edited, mark: mark, fromOwnZone: true)
-            XCTAssertEqual(people(reader, edited, library), [BroughtByOthers.doubt])
-            XCTAssertNil(reader.wire(for: edited), "the old mark is not passed on for it")
-            // What I change here now may still hold what that edit put there.
-            let mine = chapterText(at: 100)
-            reader.wrote(mine, me: me, lookup: library.record(for:))
-            XCTAssertEqual(people(reader, mine, library), [BroughtByOthers.doubt])
+    private let clean = #"{"on":[]}"#
+
+    /// Version 1.2.x never has anything of a guest's, so what it writes is free of
+    /// them, whether the server keeps the mark that was there or not. In the
+    /// newer format it can't have been written by it.
+    func testATextWithoutAMarkIsFreeOfGuestsOnlyInTheOldFormat() {
+        for (format, mark, expected) in [(1, nil, [BroughtByOthers.old]), (1, clean, []), (2, nil, [BroughtByOthers.doubt])] as [(Int, String?, Set<String>)] {
+            let (list, library) = list([]), text = chapterText(at: 50)
+            list.arrived(text, mark: mark, from: .ownZone(format: format), here: nil)
+            XCTAssertEqual(people(list, text, library), expected, "format \(format)")
         }
+    }
+
+    /// Once a guest is under a text, no edit, no other device's mark and no
+    /// unmarked version takes that back; doubt is passed on as doubt.
+    func testWhatIsUnderATextIsNeverTakenBack() throws {
+        let (list, library) = list([]), text = chapterText(at: 50), later = chapterText(at: 90)
+        list.arrived(text, mark: #"{"on":["acct-xena"]}"#, from: .ownZone(format: 2), here: nil)
+        list.arrived(later, mark: clean, from: .ownZone(format: 2), here: text)
+        list.arrived(later, mark: nil, from: .ownZone(format: 1), here: later)
+        list.wrote(chapterText(at: 99), me: me, lookup: library.record(for:))
+        XCTAssertTrue(people(list, later, library).contains(x))
+        let (doubtful, _) = self.list([]), (reader, _) = self.list([])
+        doubtful.arrived(text, mark: nil, from: .ownZone(format: 2), here: nil)
+        reader.arrived(text, mark: clean, from: .ownZone(format: 2), here: nil)
+        reader.arrived(text, mark: try XCTUnwrap(doubtful.wire(for: text)), from: .ownZone(format: 2), here: text)
+        XCTAssertEqual(people(reader, text, library), [BroughtByOthers.doubt])
+    }
+
+    /// A device that can't read its list adds a guest's note to a text the own zone knows as
+    /// clean. Neither my other device nor this one, once it can read it again, takes the new words for clean.
+    func testATextChangedWhileTheListWasUnreadableIsInDoubt() throws {
+        for keepsUnnamedMarks in [true, false] {
+            let world = W(), device = world.mine[0], day = SyncRecordKey(.collectionMemory, "day")
+            world.own.server.keepsUnnamedMarks = keepsUnnamedMarks
+            func round(_ times: Int) throws { for _ in 0..<times { world.clock += 5; for device in world.devices { try world.pass(device) } } }
+            try round(2)
+            world.addPhoto("g", trip: "t0", on: world.device(of: x))
+            world.write(world.chapterText(id: "day", scope: "day", key: "2023-11-14", source: nil, by: device), on: device)
+            try round(3)
+            XCTAssertEqual(world.mine[1].list.mark(of: day)?.isKnown, true)
+
+            XCTAssertTrue(try world.breakOrMendList(device))
+            world.write(world.note(id: "gn", on: "g", by: device), on: device)
+            for (text, source) in [("with a guest's words", SyncValue.reference("gn")), ("changed once more", nil)] as [(String, SyncValue?)] {
+                world.clock += 1
+                var row = device.library.record(for: day)!
+                row["text"] = .string(text); row.fields["sourceNoteID"] = source; row["updatedAt"] = .date(F.at(world.clock))
+                world.write(row, on: device)
+            }
+            try world.pass(device)
+            try world.pass(world.mine[1])
+            XCTAssertEqual(world.mine[1].library.record(for: day)?.string("text"), "changed once more")
+            _ = try world.breakOrMendList(device)
+            try round(4)
+            for mine in world.mine { XCTAssertEqual(mine.list.mark(of: day)?.isKnown, false) }
+            XCTAssertFalse(world.zones[W.partner]!.server.records(of: .collectionMemory).contains { $0.string("text") == "changed once more" })
+            XCTAssertEqual(world.leaks, [])
+        }
+    }
+
+    /// Syncing makes a version of the words that lose, and sends it before anybody looks. It is as sure as its text.
+    func testAVersionMadeBySyncingIsAsSureAsItsText() {
+        for wire in [clean, #"{"on":["acct-xena"]}"#, #"{"on":[],"unsure":true}"#] {
+            let (list, _) = list([]), text = chapterText(at: 50)
+            list.guestsBegan()
+            list.arrived(text, mark: wire, from: .ownZone(format: 2), here: nil)
+            let version = SyncRecord(type: .memoryRevision, id: "v", fields: ["memoryID": .reference("c"), "text": .string("lost"), "editedBy": .string(me)])
+            _ = list.wire(for: version)
+            XCTAssertEqual(list.mark(of: version.key)?.on, list.mark(of: text.key)?.on)
+            XCTAssertEqual(list.mark(of: version.key)?.isKnown, list.mark(of: text.key)?.isKnown)
+        }
+    }
+
+    /// After a restore only the own zone can say what is under a text, and
+    /// only if it has the very same words. An earlier version made meanwhile stays in doubt.
+    func testARestoredTextIsKnownOnlyIfTheOwnZoneHasTheSameWords() {
+        for isSame in [true, false] {
+            var there = chapterText(at: 50)
+            let here = there, (list, library) = list([here])
+            if !isSame { there["text"] = .string("other words") }
+            list.guestsBegan()
+            list.libraryWasReplaced([here], me: me)
+            let version = SyncRecord(type: .memoryRevision, id: "v", fields: ["memoryID": .reference("c"), "text": here["text"]!, "editedBy": .string(me), "editedAt": .date(F.at(50)), "baseRevision": .int(1), "reason": .string("edit")])
+            list.wrote(version, me: me, lookup: library.record(for:))
+            list.arrived(there, mark: clean, from: .ownZone(format: 2), here: here)
+            // It has them now, and says so once more.
+            list.arrived(there, mark: clean, from: .ownZone(format: 2), here: there)
+            XCTAssertEqual(people(list, there, library), isSame ? [] : [BroughtByOthers.doubt])
+            XCTAssertEqual(people(list, version, library), [BroughtByOthers.doubt], "a later version of the text does not settle it")
+        }
+    }
+
+    /// The version that comes back brings what is under it, also before the text's own mark came.
+    func testAVersionBroughtBackBringsWhatIsUnderIt() {
+        let text = chapterText(at: 50), (list, library) = list([text])
+        list.arrived(text, mark: clean, from: .ownZone(format: 2), here: text)
+        list.arrived(SyncRecord(type: .memoryRevision, id: "v", fields: ["memoryID": .reference("c"), "text": .string("from a note"), "editedBy": .string(me)]), mark: #"{"on":["acct-xena"]}"#, from: .ownZone(format: 2), here: nil)
+        var restored = chapterText(at: 60); restored["text"] = .string("from a note")
+        library.write(restored)
+        list.wrote(restored, me: me, lookup: library.record(for:))
+        XCTAssertEqual(people(list, restored, library), [x])
+    }
+
+    /// A heart put on anew counts for the copy it is on now. The mark of the one before, arriving later, changes nothing.
+    func testAHeartPutOnAnewOutlivesTheOlderMark() throws {
+        var theirs = F.media("f", trip: "t"); theirs["ownerAccountID"] = .string(x)
+        let (list, library) = list([theirs]), first = F.favorite(media: "f", on: true, at: 10), second = F.favorite(media: "f", on: true, at: 20)
+        list.wrote(first, me: me, lookup: library.record(for:))
+        let old = try XCTUnwrap(list.wire(for: first))
+        XCTAssertEqual(people(list, first, library), [x])
+        library.write(F.media("f", trip: "t"))
+        list.wrote(second, me: me, lookup: library.record(for:))
+        XCTAssertEqual(people(list, second, library), [])
+        list.arrived(first, mark: old, from: .ownZone(format: 2), here: second)
+        XCTAssertEqual(people(list, second, library), [])
+        // A device that has the old one takes the new one over, and a stale mark left on a newer heart counts for nothing.
+        let (other, _) = self.list([])
+        other.arrived(first, mark: old, from: .ownZone(format: 2), here: nil)
+        other.arrived(second, mark: old, from: .ownZone(format: 1), here: first)
+        XCTAssertEqual(people(other, second, library), [BroughtByOthers.old])
+        other.arrived(second, mark: try XCTUnwrap(list.wire(for: second)), from: .ownZone(format: 2), here: second)
+        XCTAssertEqual(people(other, second, library), [])
     }
 
     /// Of all types, only descriptions of places and chapters can get
     /// something new to rest on by an edit, so only those need the edit's time.
     func testNothingElseCanRestOnSomethingNewByAnEdit() {
-        for type in SyncRecordType.allCases where WordMark.isMarked(type) && !WordMark.followsEdits(type) {
+        for type in SyncRecordType.allCases where WordMark.isMarked(type) && !WordMark.grows(type) {
             var row = SyncRecord(type: type, id: "r")
             for field in type.spec.fields where field.kind == .reference || field.kind == .string { row.fields[field.name] = field.kind == .reference ? .reference("a") : .string("a") }
             let before = Set(GuestZoneView.restsOn(row))
@@ -160,13 +264,13 @@ final class WordMarkTests: XCTestCase {
     /// The mark comes with the record, before the library has the words.
     func testAMarkCountsBeforeItsTextIsTakenIn() {
         let (list, library) = list([F.media("p", trip: "t")]), words = F.memory("m", media: "p", text: "x")
-        list.arrived(words, mark: #"{"on":["acct-xena"]}"#, fromOwnZone: true)
+        list.arrived(words, mark: #"{"on":["acct-xena"]}"#, from: .ownZone(format: 2), here: nil)
         _ = list.look(library.records.values.map { $0 }, me: me)
         library.write(words)
         XCTAssertEqual(people(list, words, library), [x])
         // One without a mark through another zone takes nothing back, and a shorter one neither.
-        list.arrived(words, mark: nil, fromOwnZone: false)
-        list.arrived(words, mark: #"{"on":[]}"#, fromOwnZone: true)
+        list.arrived(words, mark: nil, from: .guest, here: words)
+        list.arrived(words, mark: #"{"on":[]}"#, from: .ownZone(format: 1), here: words)
         XCTAssertEqual(people(list, words, library), [x])
         XCTAssertTrue(list.isOwed(words), "the own zone has less than is known here")
     }
@@ -206,14 +310,12 @@ final class WordMarkTests: XCTestCase {
     }
 
     /// From before this person ever had a guest: the partner goes on getting
-    /// it, a new guest does not. Nor is it said to be sure before the own zone was read.
+    /// it, a new guest does not.
     func testWhatWasWrittenBeforeGoesToThePartnerAndToNoGuest() {
         let words = F.memory("m", media: "p", text: "x"), library = InMemorySyncLocalStore([F.media("p", trip: "t"), words]), folder = F.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let list = BroughtByOthers(file: folder.appendingPathComponent(BroughtByOthers.fileName))
         list.begin(library.records.values.map { $0 }, me: me, everHadGuests: false)
-        XCTAssertEqual(people(list, words, library), [BroughtByOthers.doubt])
-        list.ownZoneWasRead()
         XCTAssertEqual(people(list, words, library), [BroughtByOthers.old])
         let known = KnownGuests(ledgers: [.joined(x)], ownZone: .readToItsEnd, isFlagOn: true)
         let partner = PartnerZoneView(library: library, currentAccountID: me, partnerAccountID: F.partnerAccount, guests: known, brought: list)
@@ -230,7 +332,7 @@ final class WordMarkTests: XCTestCase {
     }
 
     /// The list is lost and made anew: words written about a host's chapter
-    /// after that go to that host. The zone that holds the chapter says whose it is.
+    /// after that reach my other device, and not that host.
     func testWordsAboutAHostsChapterAfterTheListWasLost() throws {
         let world = W(), device = world.mine[0]
         try round(world, 2)
@@ -240,7 +342,8 @@ final class WordMarkTests: XCTestCase {
         try world.pass(device)
         world.write(world.chapterText(id: "c", scope: "trip", key: "h", source: nil, by: device), on: device)
         try round(world, 2)
-        XCTAssertEqual(world.zones[W.host]!.server.records(of: .collectionMemory).count, 1)
+        XCTAssertEqual(world.zones[W.host]!.server.records(of: .collectionMemory).count, 0)
+        for mine in world.mine { XCTAssertNotNil(mine.library.record(for: SyncRecordKey(.collectionMemory, "c"))) }
         XCTAssertEqual(world.leaks, [])
     }
 
@@ -262,8 +365,10 @@ final class WordMarkTests: XCTestCase {
     func testTheMarkIsNoFieldOfARecord() {
         for type in SyncRecordType.allCases {
             XCTAssertFalse(type.spec.fields.contains { $0.name == SyncSchema.restsOnField }, "\(type)")
-            for space in [SyncSpace.shared, .circle, .ownPreviews] { XCTAssertFalse(SyncWireNames.hasRestsOn(type, in: space), "\(type)") }
+            for space in [SyncSpace.shared, .circle, .ownPreviews] { XCTAssertFalse(SyncWireNames.hasRestsOn(type, in: space, isDeployed: true), "\(type)") }
+            XCTAssertEqual(SyncWireNames.hasRestsOn(type, in: .own), SyncSchema.hasRestsOnField && WordMark.isMarked(type), "\(type)")
         }
+        XCTAssertTrue(SyncSchema.hasRestsOnField || GuestSharingFlag.unfinished.contains(.restsOnField), "without the field no guest can be let in")
         var words = F.memory("m", media: "p", text: "x")
         let plain = SyncSchema.sanitized(words)
         words.fields[SyncSchema.restsOnField] = .string("{}")
