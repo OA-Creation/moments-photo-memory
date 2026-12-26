@@ -35,6 +35,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             two.otherZonesHold = { [unowned one] (key: SyncRecordKey) -> Bool in one.isInZone(key) }
             one.ownZoneVersion = { [unowned two] (key: SyncRecordKey) -> SyncRecord? in two.state.base(for: key) }
             one.ownZoneDropped = { [unowned two] (key: SyncRecordKey) -> Bool in two.hasDropped(key) }
+            for zone in [one, two] { zone.coupleRitualsEnabled = { true }; zone.voiceMemoriesEnabled = { true } }
             if isOwner { SyncCoordinator.join(shared: one, own: two) } else { [one, two].forEach(board.attach) }
             sharedLink = InMemorySyncDriver(coordinator: one, server: zones.shared)
             ownLink = InMemorySyncDriver(coordinator: two, server: ownZone)
@@ -45,10 +46,10 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             guard isPhone else { return }
             let policy = PhoneWriteRule.LibraryWritePolicy.stage3(isOwner: isOwner, ownerSharedTripIDs: isOwner ? ["t0", "t1"] : [])
             writers = [
-                PhoneSyncWriter(coordinator: one, zone: .shared, libraryWritePolicy: policy),
+                PhoneSyncWriter(coordinator: one, zone: .shared, coupleRitualsEnabled: { true }, voiceMemoriesEnabled: { true }, libraryWritePolicy: policy),
                 PhoneSyncWriter(coordinator: two, zone: .own(belongs: { [unowned local] (record: SyncRecord) -> Bool in
-                    OwnZoneScope(accounts: accounts, othersTrips: []).verdict(for: record) { local.record(for: $0) } == .belongs
-                }), libraryWritePolicy: policy)
+                    OwnZoneScope(accounts: accounts, othersTrips: [], coupleRitualsEnabled: true, voiceMemoriesEnabled: true).verdict(for: record) { local.record(for: $0) } == .belongs
+                }), coupleRitualsEnabled: { true }, voiceMemoriesEnabled: { true }, libraryWritePolicy: policy)
             ]
         }
 
@@ -93,11 +94,13 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             shared.putBackMoves(in: Array(local.records.values))
             var rows = Array(local.records.values)
             let theirs = Set(rows.filter { $0.type == .trip && shared.isInZone($0.key) }.map(\.id))
-            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(isOwner ? ["t0", "t1"] : theirs), records: rows)
+            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(isOwner ? ["t0", "t1"] : theirs), records: rows,
+                                                         coupleRitualsEnabled: true, voiceMemoriesEnabled: true)
             shared.releaseHolds(outside: keys)
             shared.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
             rows = Array(local.records.values)
-            let ownKeys = OwnZoneScope(accounts: own.accounts, othersTrips: isOwner ? [] : theirs).includedKeys(records: rows)
+            let ownKeys = OwnZoneScope(accounts: own.accounts, othersTrips: isOwner ? [] : theirs, coupleRitualsEnabled: true,
+                                       voiceMemoriesEnabled: true).includedKeys(records: rows)
             own.releaseHolds(outside: ownKeys)
             own.updateSharedKeys(ownKeys)
             own.reconcile(localRecords: rows.filter { ownKeys.contains($0.key) })
@@ -125,6 +128,8 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         var mac: Device, second: Device
         /// Every text and choice of this person's that was in the shared zone at some time.
         private(set) var seen = Set<String>()
+        /// Every type that had a record in the shared zone at some time.
+        private(set) var types = Set<SyncRecordType>()
 
         init(_ it: Case) throws {
             ownFirst = it.ownFirst
@@ -140,6 +145,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         func syncAll() { sync([mac, second, partner]) }
 
         func look() {
+            types.formUnion(SyncRecordType.allCases.filter { !zones.shared.records(of: $0).isEmpty })
             for type in [SyncRecordType.memory, .memoryRevision, .comment, .photoNote, .favorite] {
                 for row in zones.shared.records(of: type) { seen.insert(row.string("text") ?? "a \(type)") }
             }
@@ -244,6 +250,117 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
                 world.syncAll()
                 XCTAssertEqual(world.seen, before == nil ? [] : ["on theirs"], "\(it)")
                 XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
+            }
+        }
+    }
+
+    // MARK: Every type of record
+
+    /// One of each type written on f, or taken from what was: a new type does
+    /// not compile here until someone says how it can carry private words.
+    /// Nil: nothing written on a photo gets into it by itself.
+    private func written(_ type: SyncRecordType) -> SyncRecord? {
+        let me = SyncAccountMap.localAlias
+        func record(_ id: String, _ fields: [String: SyncValue]) -> SyncRecord {
+            var all = fields
+            for name in ["updatedAt", "createdAt", "changedAt"] where type.spec.fields.contains(where: { $0.name == name }) { all[name] = .date(F.at(95)) }
+            return SyncRecord(type: type, id: id, fields: all)
+        }
+        switch type {
+        case .memory: return F.memory("m", media: "f", text: "private", at: 95)
+        case .favorite: return F.favorite(media: "f", on: true, at: 95)
+        case .photoNote: return PhoneRuleFixtures.photoNote("pn", media: "f")
+        case .comment: return F.comment("c", memory: "m", text: "private", at: 95)
+        case .memoryRevision: return PhoneRuleFixtures.revision("r", of: "pl", by: me)
+        case .placeNote: return PhoneRuleFixtures.placeNote("pl", placeKey: "elsewhere", source: "pn")
+        case .collectionMemory: return PhoneRuleFixtures.collectionMemory("cm", scope: "event", key: "e", source: "pn")
+        case .placeOverride: return PhoneRuleFixtures.placeName(media: "f", place: "p")
+        case .memoryStamp: return record("m:" + me, ["memoryID": .reference("m"), "accountID": .string(me), "stampKindRaw": .string("heart")])
+        case .timeCapsule: return record("tc", ["mediaID": .reference("f"), "authorAccountID": .string(me), "text": .string("private")])
+        case .voiceMemory: return record("v", ["mediaID": .reference("f"), "authorAccountID": .string(me), "transcript": .string("private")])
+        case .mediaTag: return F.mediaTag(media: "f", tag: "tag")
+        case .userGroupItem: return F.groupItem(group: "g", media: "f")
+        case .previewAsset: return record("f:preview", ["mediaID": .reference("f")])
+        case .faceObservation: return record("face", ["mediaID": .reference("f")])
+        case .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction, .person, .peopleGroup, .knownPlaceBook: return nil
+        }
+    }
+    private var everything: [SyncRecord] { SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }.compactMap(written) }
+
+    func testEveryTypeIsTracedToItsPhotoOrHeld() throws {
+        let phone = try Device(isOwner: true, isPhone: true, Zones(), own: InMemorySyncServer(), everything)
+        for type in SyncRecordType.allCases {
+            let expected: SyncCoordinator.About
+            switch type {
+            case .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
+                 .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: expected = .noPhoto
+            case .person, .peopleGroup, .knownPlaceBook: expected = .unknown
+            default: expected = .photo(SyncRecordKey(.mediaItem, "f"))
+            }
+            XCTAssertEqual(phone.shared.whatItIsAbout(written(type) ?? SyncRecord(type: type, id: "x")), expected, "\(type)")
+        }
+        // With nothing that says which photo, or with a parent that is not here: held.
+        for row in [PhoneRuleFixtures.placeNote("x", placeKey: "k"), PhoneRuleFixtures.placeNote("x", placeKey: "k", source: "gone"),
+                    PhoneRuleFixtures.dayNote("x", day: "2023-11-14"), PhoneRuleFixtures.revision("x", of: "gone", by: SyncAccountMap.localAlias),
+                    PhoneRuleFixtures.placeName(media: nil, place: "p"), F.comment("x", memory: "gone", text: "t")] {
+            XCTAssertEqual(phone.shared.whatItIsAbout(row), .unknown, "\(row.key)")
+        }
+    }
+
+    /// Written on the Mac on my private copy, while the iPhone read only part of my zone, or cannot read my copy.
+    func testNoTypeLeavesBeforeTheIPhoneKnowsMyCopy() throws {
+        for unreadable in [false, true] {
+            for it in Case.all where it.phone && !it.isNewDevice && !it.onSecond {
+                let world = try World(it)
+                world.sync([world.partner, world.mac, world.second, world.partner])
+                world.partner.local.write(F.media("f", trip: "t1"))
+                world.sync([world.partner, world.second])
+                let before = world.types
+                world.mac.local.ownImports = ["f"]
+                world.mac.local.write(F.media("f", trip: "private"))
+                everything.forEach { world.mac.write($0) }
+                world.sync([world.mac])
+                var photo = try XCTUnwrap(world.mac.photo)
+                photo["updatedAt"] = .date(F.at(96))
+                world.mac.write(photo)
+                world.sync([world.mac])
+                XCTAssertEqual(world.types, before, "the Mac, \(it)")
+                if unreadable {
+                    world.zones.mine.unreadablePhotos = ["f"]
+                    world.second.own.unreadNames = [SyncRecordName.make(type: .mediaItem, id: "f")]
+                }
+                let left = try XCTUnwrap(world.zones.mine.changes(since: world.second.ownLink.token)).changes.count
+                XCTAssertGreaterThan(left, 6, "\(it)")
+                for _ in 0..<left {
+                    world.second.sync(ownFirst: it.ownFirst, ownLimit: 1) { world.look() }
+                    if it.invited { world.second.syncSharedAlone { world.look() } }
+                }
+                world.syncAll()
+                XCTAssertEqual(world.types, before, "unreadable \(unreadable), \(it)")
+            }
+        }
+    }
+
+    /// Without a copy of my own, everything I write on their photo goes out as soon as my own zone was read.
+    func testEveryTypeGoesOnceMyZoneWasRead() throws {
+        for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+            let world = try World(it)
+            world.partner.local.write(F.place("p", name: "Synthetic Spot"))
+            world.partner.local.write(F.media("f", trip: "t1", place: "p"))
+            world.syncAll()
+            let before = world.types
+            let untraced = [PhoneRuleFixtures.placeNote("x", placeKey: "synthetic spot"), PhoneRuleFixtures.dayNote("y", day: "2023-11-14"),
+                            PhoneRuleFixtures.placeName(media: nil, place: "p")]
+            let mine = (everything + untraced).filter { ![.mediaTag, .userGroupItem, .previewAsset].contains($0.type) }
+            mine.forEach { world.second.write($0) }
+            world.zones.mine.isReachable = false
+            world.sync([world.second])
+            XCTAssertEqual(world.types, before, "\(it)")
+            world.zones.mine.isReachable = true
+            world.sync([world.second])
+            for row in mine {
+                XCTAssertTrue(world.second.shared.isInZone(row.key), "\(row.key) \(it)")
             }
         }
     }

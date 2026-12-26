@@ -71,6 +71,8 @@ public final class SyncCoordinator {
         public let knowsOnlyPart: () -> Bool
         /// Whether the own zone's record of a photo could not be read.
         public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
+        /// Whether any record of the own zone could not be read.
+        public var hasUnread: () -> Bool = { false }
         /// Whether iCloud just answered that there is no own zone to wait for.
         public var isMissing: () -> Bool = { false }
 
@@ -91,6 +93,7 @@ public final class SyncCoordinator {
             knowsOnlyPart: { [weak own] in own?.knowsOnlyPart == true }
         )
         shared.ownZone?.isUnread = { [weak own] in own?.isUnread($0) == true }
+        shared.ownZone?.hasUnread = { [weak own] in own.map { !$0.unreadNames.isEmpty || !$0.unreadPhotos.isEmpty } ?? false }
         own.sharedZoneVersion = { [weak shared] in shared?.state.base(for: $0) }
     }
 
@@ -775,13 +778,55 @@ public final class SyncCoordinator {
         return ref(known, "tripID") != ref(photo, "tripID") || ownZone.knowsOnlyPart()
     }
 
-    /// Whether this person's words on the other person's photo wait: they may
-    /// have the same file as a private photo of their own by now, which only
-    /// the own zone, read to its end, says.
+    /// Whether this person's words wait because they may be about a private
+    /// photo of their own that the shared zone has as the other person's: the
+    /// same file at both. Only the own zone, read to its end, says so. What
+    /// cannot be traced to its photo waits as well, for every record of the
+    /// own zone.
     private func waitsToKnowMyCopy(_ key: SyncRecordKey, _ ownZone: OwnZoneView) -> Bool {
-        guard ownPhotoKey(of: key) == nil, let row = local.record(for: key), key.type != .mediaItem, accounts.canEdit(row),
-              let photo = photoKey(of: row) else { return false }
-        return ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 || ownZone.knowsOnlyPart() || ownZone.isUnread(photo)
+        guard ownPhotoKey(of: key) == nil, let row = local.record(for: key), accounts.canEdit(row) else { return false }
+        let about = whatItIsAbout(row)
+        if about == .noPhoto { return false }
+        if ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 || ownZone.knowsOnlyPart() { return true }
+        if case .photo(let photo) = about { return ownZone.isUnread(photo) }
+        return ownZone.hasUnread()
+    }
+
+    enum About: Equatable {
+        case noPhoto
+        case photo(SyncRecordKey)
+        case unknown
+    }
+
+    /// The photo a record says something about. Unlike ``photoKey(of:)`` it
+    /// also follows a note about a place or a day to the photo note it was
+    /// taken from. A type is `noPhoto` only when nothing written on a photo
+    /// gets into it by itself; a new type has to say so here.
+    func whatItIsAbout(_ record: SyncRecord, depth: Int = 0) -> About {
+        guard depth < 8 else { return .unknown }
+        func follow(_ keys: [SyncRecordKey]) -> About {
+            guard let next = keys.lazy.compactMap({ self.local.record(for: $0) ?? self.state.base(for: $0) }).first else { return .unknown }
+            return whatItIsAbout(next, depth: depth + 1)
+        }
+        switch record.type {
+        case .memory, .favorite, .photoNote, .previewAsset, .mediaTag, .userGroupItem, .faceObservation, .voiceMemory:
+            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .unknown
+        case .comment, .memoryStamp, .memoryRevision:
+            return follow(record.anchorKeys(includingTrip: false))
+        case .placeOverride:
+            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .unknown
+        case .placeNote, .collectionMemory:
+            if let note = ref(record, "sourceNoteID") { return follow([SyncRecordKey(.photoNote, note)]) }
+            return record.type == .collectionMemory && ref(record, "scopeRaw") == "trip" ? .noPhoto : .unknown
+        case .timeCapsule:
+            // A letter of its own when it is on no photo.
+            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .noPhoto
+        case .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+            return .noPhoto
+        case .person, .peopleGroup, .knownPlaceBook:
+            return .unknown
+        }
     }
 
     /// This zone was read to its end now, not merely found complete earlier: a

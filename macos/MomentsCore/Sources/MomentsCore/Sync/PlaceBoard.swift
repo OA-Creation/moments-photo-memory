@@ -45,6 +45,7 @@ public final class PlaceBoard: @unchecked Sendable {
                 knowsOnlyPart: { [weak self] in self?.lock.withLock { self?.knowsOnlyPart } ?? false }
             )
             coordinator.ownZone?.isUnread = { [weak self] key in self?.isUnread(key) ?? false }
+            coordinator.ownZone?.hasUnread = { [weak self] in self?.lock.withLock { self.map { !$0.unread.isEmpty || !$0.unreadNames.isEmpty } } ?? false }
             coordinator.ownZone?.isMissing = { [weak self] in self?.isMissing ?? false }
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
         }
