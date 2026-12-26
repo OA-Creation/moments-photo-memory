@@ -274,7 +274,6 @@ public final class SyncStateStore {
     private static let droppedFileName = "dropped.json"
     private static let keptWordsFileName = "kept-words.json"
     private static let sameFileFileName = "same-file-as-theirs.json"
-    private static let theirCopiesFileName = "their-copies.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
 
@@ -377,7 +376,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, droppedFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName, sameFileFileName, theirCopiesFileName
+        firstSavesFileName, sameFileFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -392,9 +391,8 @@ public final class SyncStateStore {
         if mark?.forgotten == true { return }
         let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
             // No cursor: what a restore must not let go of.
-            $0 != restoredFileName && $0 != keptWordsFileName && $0 != theirCopiesFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+            $0 != restoredFileName && $0 != keptWordsFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
         }.sorted()
-        try keepHeldWords(in: folder)
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
             try fileManager.removeItem(at: folder.appendingPathComponent(item))
@@ -403,20 +401,6 @@ public final class SyncStateStore {
             restoredAt: mark?.restoredAt ?? Date(), forgotten: true,
             rebuildingEmptyLibrary: mark == nil || mark?.rebuildingEmptyLibrary == true
         ), in: folder)
-    }
-
-    /// The restored library can hold the words that are kept back
-    /// (``TheirCopy/takenAt``). What else is remembered of the zone comes
-    /// again as it is read.
-    private static func keepHeldWords(in folder: URL) throws {
-        let url = folder.appendingPathComponent(theirCopiesFileName)
-        guard let data = try? Data(contentsOf: url), let copies = try? decoder.decode([SyncRecordKey: TheirCopy].self, from: data) else { return }
-        let held = copies.filter { $0.value.takenAt != nil }.mapValues { (copy: TheirCopy) -> TheirCopy in
-            var copy = copy
-            copy.isLanding = false
-            return copy
-        }
-        if held != copies { try encoder.encode(held).write(to: url, options: .atomic) }
     }
 
     private static func writeMark(_ mark: RestoreMark, in folder: URL) throws {
@@ -712,30 +696,6 @@ public final class SyncStateStore {
     /// Keys of the partner's photos that this person has here as their own.
     func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
     func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
-
-    /// The other person's record of a photo that this person has here as their
-    /// own, private one, left out of the library for that
-    /// (``SyncCoordinator/landsOnOwnUnsharedPhoto(_:)``).
-    struct TheirCopy: Codable, Equatable {
-        var record: SyncRecord
-        var recordName: String
-        var systemFields: Data?
-        var changeTag: String?
-        /// The zone does not have it any more.
-        var isGone = false
-        /// When it became the photo here: what this person had written on
-        /// their private one before stays here.
-        var takenAt: Date?
-        /// Of that, what was in the zone itself: it is no private word.
-        var shared = Set<SyncRecordKey>()
-        /// The library may have it already, the zone's version is not saved.
-        var isLanding = false
-    }
-
-    func loadTheirCopies() -> [SyncRecordKey: TheirCopy] { load([SyncRecordKey: TheirCopy].self, from: Self.theirCopiesFileName) ?? [:] }
-    func saveTheirCopies(_ copies: [SyncRecordKey: TheirCopy]) throws {
-        if copies.isEmpty { try removeIfPresent(folder.appendingPathComponent(Self.theirCopiesFileName)) } else { try save(copies, to: Self.theirCopiesFileName) }
-    }
 
     private func saveKeys(_ keys: Set<SyncRecordKey>, to file: String) throws {
         if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(file)) } else { try save(keys.sorted(), to: file) }

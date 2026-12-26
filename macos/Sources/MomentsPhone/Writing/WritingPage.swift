@@ -343,6 +343,9 @@ struct WritingPage: View {
     /// meanwhile; the page follows only once the box is left, so the open text
     /// field keeps its words.
     @State private var localSittingPhotoID: String?
+    @State private var boxSittings = BoxSittings()
+    /// The page photo last shown from the library (`showRecentWordsIfPhotoLeft`).
+    @State private var libraryShownPhotoID: String?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -907,6 +910,7 @@ struct WritingPage: View {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
@@ -918,6 +922,7 @@ struct WritingPage: View {
         }
         .onChange(of: activeLibraryPhoto?.id) {
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: isEditorFocused) { (wasFocused: Bool, focused: Bool) in
@@ -931,14 +936,14 @@ struct WritingPage: View {
                     zoomResetToken += 1
                 }
             } else if wasFocused && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
-                commitWritingIfNeeded(settleToReading: true)
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
         .modifier(pageStateChanges)
         .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
             if wasShowing && !isShowing {
-                commitWritingIfNeeded(settleToReading: true)
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
@@ -1033,13 +1038,14 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 },
                 onClose: { isShowingRecipientPicker = false }
             )
             .presentationDetents([.medium, .large])
+            .onAppear { boxSittings.sheetOpened(on: isLocalOnlyPhoto ? nil : ownWritingTargetID) }
         }
         .sheet(item: $circleSheet) { presentation in
             CircleManageSheet(
@@ -1074,7 +1080,7 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 }
@@ -1448,7 +1454,7 @@ struct WritingPage: View {
                         quickSendManualFlag.setManual(true)
                         quickSendState = updated
                     },
-                    onSend: triggerQuickSend
+                    onSend: { triggerQuickSend() }
                 )
                 .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                 .opacity(trailingShown ? 1 : 0)
@@ -1788,6 +1794,7 @@ struct WritingPage: View {
                 guard newText != localDraftText else { return }
                 localDraftText = newText
                 localSittingPhotoID = deckPhoto.id
+                boxSittings.startAnew()
                 draftHasUnsavedEdits = true
                 localDeck?.typingContinued(for: deckPhoto)
                 scheduleLocalAutosave(for: deckPhoto)
@@ -1808,6 +1815,7 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != actions.memoryText(for: targetID) else { return }
                 draftHasUnsavedEdits = true
+                boxSittings.typed(on: targetID)
                 actions.updateDraft(newText, for: targetID, deferAutosave: isCurrentlyAnsweringBlindBox)
             }
         )
@@ -2596,6 +2604,7 @@ struct WritingPage: View {
             )
             mode = initial
             if initial == .typing {
+                boxSittings.begin(on: writingTargetID)
                 actions.beginWriting(for: writingTargetID)
                 giveBackUnsentWords()
                 hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
@@ -2666,6 +2675,8 @@ struct WritingPage: View {
             let previousWritingTargetID: String = ownWritingTargetID
             actions.leaveWriting(for: previousWritingTargetID)
         }
+        finishOtherSittings()
+        boxSittings.begin(on: nil)
         photoBrightness = nil
         pendingFocusOnTypingAppear = false
         if consumeInitialWriteEntry, opensForWriting {
@@ -2686,7 +2697,9 @@ struct WritingPage: View {
         zoomSession?.isZoomed = false
         zoomSession?.isEditorFocused = false
         configuredPhotoID = nil
+        libraryShownPhotoID = nil
         configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+        showRecentWordsIfPhotoLeft()
         syncZoomSessionState()
     }
 
@@ -2728,6 +2741,12 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
+        if boxLostItsPhoto {
+            boxSittings.startAnew()
+        } else {
+            finishOtherSittings()
+            boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
+        }
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
         }
@@ -2832,7 +2851,47 @@ struct WritingPage: View {
         activeLibraryPhotoID ?? activePhotoID
     }
 
-    private func commitWritingIfNeeded(settleToReading: Bool) {
+    private var boxLostItsPhoto: Bool {
+        boxSittings.lostItsPhoto(
+            isLocalOnly: isLocalOnlyPhoto,
+            isTypedUnderRecent: localSittingPhotoID != nil,
+            isOpen: { actions.isWriting(photoID: $0) }
+        )
+    }
+
+    /// A Recent photo's library copy left while the page is open: the Recent
+    /// field starts with this photo's own words, not those of a photo shown
+    /// earlier. Words of the open box stay with the box.
+    private func showRecentWordsIfPhotoLeft() {
+        guard isLocalOnlyPhoto, let localDeck, let deckPhoto = activeDeckPhoto else {
+            if activeLibraryPhoto != nil { libraryShownPhotoID = activePhotoID }
+            return
+        }
+        guard libraryShownPhotoID == activePhotoID, localSittingPhotoID == nil else { return }
+        libraryShownPhotoID = nil
+        localAutosaveTask?.cancel()
+        localAutosaveTask = nil
+        let words: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        let isOpenBox: Bool = boxSittings.photoIDs.contains { actions.memoryText(for: $0) == words }
+        localDraftText = isOpenBox ? "" : words
+        localDraftBaseline = localDraftText
+        localUnsentWords = nil
+        draftHasUnsavedEdits = false
+    }
+
+    /// The box was left: words typed in it before the page turned to another
+    /// photo are finished too.
+    private func finishOtherSittings() {
+        let current: String? = isLocalOnlyPhoto ? nil : ownWritingTargetID
+        for photoID in boxSittings.photoIDs where photoID != current { actions.leaveWriting(for: photoID) }
+        boxSittings.begin(on: current.flatMap { actions.isWriting(photoID: $0) ? $0 : nil })
+    }
+
+    /// `fieldClosed`: only the field went away, which a photo that leaves can
+    /// cause too. The box then stays open until the person finishes or leaves.
+    private func commitWritingIfNeeded(settleToReading: Bool, fieldClosed: Bool = false) {
+        let staysOpen: Bool = fieldClosed && boxLostItsPhoto
+        defer { if !staysOpen { finishOtherSittings() } }
         pendingFocusOnTypingAppear = false
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             if let words = untouchedLocalUnsentWords {
@@ -2920,6 +2979,7 @@ struct WritingPage: View {
                 return
             }
             _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .finished, markSavedIndicator: false)
+            finishOtherSittings()
             localDraftBaseline = localDraftText
             localSittingPhotoID = nil
             if mode == .typing {
@@ -2934,6 +2994,8 @@ struct WritingPage: View {
         let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let saved: Bool = actions.commitForBackground(for: writingTargetID)
         guard saved else { return }
+        // An empty box is still open, with all that was typed in it.
+        if !actions.isWriting(photoID: writingTargetID) { finishOtherSittings() }
         draftHasUnsavedEdits = false
         let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
         let didCommitChangedText: Bool = finishedNow > lastFinishedCount
@@ -3320,7 +3382,16 @@ struct WritingPage: View {
         quickSendState = state
     }
 
-    private func triggerQuickSend() {
+    /// The library photo whose words are sent; nil for a Recent photo's own.
+    private func sendingPhotoID(fromSheet: Bool) -> String? {
+        boxSittings.sending(
+            shown: isLocalOnlyPhoto ? nil : ownWritingTargetID,
+            fromSheet: fromSheet,
+            isOpen: { actions.isWriting(photoID: $0) }
+        )
+    }
+
+    private func triggerQuickSend(fromSheet: Bool = false) {
         let state = resolvedQuickSendState
         if state.showsCheckmark {
             isEditorFocused = false
@@ -3335,7 +3406,8 @@ struct WritingPage: View {
         }
         guard let quickSend = daily?.quickSend else { return }
         quickSendErrorMessage = nil
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let writtenID: String? = sendingPhotoID(fromSheet: fromSheet)
+        let remark = writtenID.map { actions.memoryText(for: $0) } ?? localDraftText
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
         let capturedID = activePhotoID
@@ -3361,13 +3433,13 @@ struct WritingPage: View {
             didSendDailyQuickSend = true
             // The new draft carries the words given back, edited or not.
             quickSend.discardUnsentWords(
-                draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
+                draftIDs: writtenID.map { actions.unsentDraftIDs(for: $0) } ?? localUnsentWords?.draftIDs ?? []
             )
             let ownTextBefore: String = localUnsentWords?.previous ?? localDraftBaseline
             localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
-            if isLocalOnlyPhoto {
+            if writtenID == nil {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
                 // A pause in typing already saved the words with the photo.
@@ -3379,15 +3451,21 @@ struct WritingPage: View {
                         ownTextBefore, for: deckPhoto, stage: .takenBack, openedWith: ownTextBefore, actions: actions
                     )
                 }
-                if let localDeck {
-                    router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
-                }
-            } else {
-                actions.discardWritingForDailyQuickSend(for: ownWritingTargetID)
+            }
+            // All of this box goes, also from a photo that left meanwhile.
+            actions.takeBackAfterDailySend(
+                of: remark, photoIDs: Set(boxSittings.photoIDs + [writtenID].compactMap { $0 })
+            ) { (words: String, photoID: String) in
+                quickSend.keepWordsLeftOut(words, photoID: photoID, otherPhotoIDs: samePhotoIDs)
+            }
+            boxSittings.begin(on: nil)
+            if isLocalOnlyPhoto, let localDeck {
+                router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
             }
             sentPlaneTrigger += 1
             dismiss()
         case .failure(let error):
+            boxSittings.sendFailed(on: writtenID)
             quickSendErrorMessage = WritingQuickSendActions.failureMessage(for: error)
             if error == .invalidRecipients {
                 isShowingRecipientPicker = true
@@ -3474,7 +3552,7 @@ struct WritingPage: View {
     private func presentExternalShareCard() {
         guard let quickSend = daily?.quickSend,
               let image = currentDisplayUIImage(for: activePhotoID) else { return }
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let remark = sendingPhotoID(fromSheet: true).map { actions.memoryText(for: $0) } ?? localDraftText
         let content = DailyShareCardContent(
             remarkText: remark,
             placeName: activeLibraryPhoto?.placeHint,

@@ -485,7 +485,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var handlingOwnZoneRemoteDeletion = false
     private var ownZoneDeletedInCurrentFetch = false
     private var reconciles = 0
-    var libraryOwesASave = false
+    private var libraryOwesASave = false
     private var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and
@@ -1558,7 +1558,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var phase1SharedPlan: (sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source])?
         do {
             previewOverflowMidReconcile = false
-            takeOverTheirCopies()
             var records = try allRecords()
 
             if let sharedSlot, !sharedSlot.phonePushOnly {
@@ -1725,7 +1724,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         guard !forgotten, !phoneSlots.isEmpty else { return }
         do {
-            takeOverTheirCopies()
             var allSaved = saved
             var allDeleted = deleted
             var needsCatchUp = phoneSlots.contains { !$0.didPhoneLaunchCatchUp && !isOwnerSharedSlotAwaitingInitialFetch($0) }
@@ -1927,7 +1925,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else {
             epochBeforeRead = 0
         }
-        takeOverTheirCopies()
         let records = try store.allRecordsWithoutPreviews()
         return (records, epochBeforeRead)
     }
