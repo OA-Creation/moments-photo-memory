@@ -42,6 +42,15 @@ struct PhoneFocusedFill: View {
 /// so title-translation lookups stay inside tiny leaf views instead of subscribing
 /// `ChapterReadPage.body` to global translation state.
 enum ChapterReadTranslationSupport {
+    /// What goes with a chapter's title to be translated: no place, and
+    /// never the title again as one.
+    static let titleContext = TranslationContext(authorRoleDescription: "partner chapter title")
+
+    /// The place that may go with the partner's words to be translated: a
+    /// town of the chapter, or none. Never the chapter's name in its stead:
+    /// somebody may have typed it, and one the app made can hold the spot.
+    static func place(of chapter: TimelineTrip) -> String? { chapter.cityNames.first }
+
     static func chapterTitleItemID(for chapterID: String, fallbackTitle: String) -> String {
         chapterID.isEmpty ? "trip.title.\(fallbackTitle)" : "trip.title.\(chapterID)"
     }
@@ -226,10 +235,7 @@ private struct ChapterReadCoverTitleLeaf: View {
                     foregroundStyle: .white,
                     lineSpacing: 0,
                     translationContext: {
-                        TranslationContext(
-                            authorRoleDescription: "partner chapter title",
-                            coarsePlaceName: title
-                        )
+                        ChapterReadTranslationSupport.titleContext
                     },
                     accessibilityIDPrefix: "chapter.cover.title"
                 )
@@ -659,10 +665,7 @@ struct ChapterReadTopBar: View {
                             foregroundStyle: Paper.ink,
                             lineSpacing: 0,
                             translationContext: {
-                                TranslationContext(
-                                    authorRoleDescription: "partner chapter title",
-                                    coarsePlaceName: title
-                                )
+                                ChapterReadTranslationSupport.titleContext
                             }
                         )
                         .multilineTextAlignment(titlePlacement.isCentered ? .center : .leading)
