@@ -138,6 +138,7 @@ struct CheckForUpdatesCommand: Commands {
     }
 }
 
+/// In the app menu, and in Settings › About beside the version.
 struct CheckForUpdatesButton: View {
     let updates: AppUpdates
 
