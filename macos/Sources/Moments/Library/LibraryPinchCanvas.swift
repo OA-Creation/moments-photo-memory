@@ -568,7 +568,7 @@ final class LibraryPinchTextRenderer {
             if index > 0 { total += 4 } // VStack(spacing: 4)
             let scopeText = "— \(Self.collectionMemoryLabel(for: memory, myName: myName, partnerName: partnerName))"
             let scopeW = ceil(NSAttributedString(string: scopeText, attributes: [.font: captionFont]).size().width)
-            let hasAIMark = memory.sourceNoteID != nil && AuthorNames.isLocal(memory.authorAccountID)
+            let hasAIMark = memory.aiNoteID != nil && AuthorNames.isLocal(memory.authorAccountID)
             let aiMarkW: CGFloat = hasAIMark ? (measureAIAddedMarkWidth(text: nil) + 8) : 0
             let textAvailW = max(80, fullW - scopeW - 8 - aiMarkW)
             let h = measuredWrappedHeight(
@@ -692,7 +692,7 @@ final class LibraryPinchTextRenderer {
                         .foregroundColor: isOwnAuthor ? accentColor : partnerColor
                     ])
                     let scopeW = ceil(scopeAttr.size().width)
-                    let hasAIMark = memory.sourceNoteID != nil && AuthorNames.isLocal(memory.authorAccountID)
+                    let hasAIMark = memory.aiNoteID != nil && AuthorNames.isLocal(memory.authorAccountID)
                     let aiMarkW: CGFloat = hasAIMark ? (measureAIAddedMarkWidth(text: nil) + 8) : 0
                     let textAvailW = max(80, w - scopeW - 8 - aiMarkW)
                     let textH = measuredWrappedHeight(text: memory.text, font: serifBodyFont, width: textAvailW, maxLines: nil)

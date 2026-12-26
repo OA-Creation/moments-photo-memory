@@ -902,7 +902,7 @@ final class PhoneActions {
     }
 
     /// Place description written for `placeName` (`PlaceNote`), joined across
-    /// matching rows with the newest local AI `sourceNoteID` for Undo.
+    /// matching rows with the newest local AI note for Undo.
     func placeDescription(forPlace placeName: String?) -> WritingPlaceDescription? {
         _ = store.writtenTextRevision
         _ = aiRevision
@@ -920,7 +920,7 @@ final class PhoneActions {
         let joined: String = matching.map(\.text).joined(separator: "\n")
         let undoNoteID: String? = matching
             .filter { (note: PlaceNote) -> Bool in AuthorNames.isLocal(note.authorAccountID) }
-            .compactMap(\.sourceNoteID)
+            .compactMap(\.aiNoteID)
             .last
         return WritingPlaceDescription(text: joined, undoNoteID: undoNoteID)
     }
@@ -1866,7 +1866,8 @@ final class PhoneActions {
                         scope: .trip,
                         scopeKey: row.scopeKey,
                         text: trimmed,
-                        isOwn: AuthorNames.isLocal(row.authorAccountID)
+                        isOwn: AuthorNames.isLocal(row.authorAccountID),
+                        sourceNoteID: row.sourceNoteID
                     )
                 case .day:
                     return ChapterReadCollectionMemory(
@@ -1874,7 +1875,8 @@ final class PhoneActions {
                         scope: .day,
                         scopeKey: row.scopeKey,
                         text: trimmed,
-                        isOwn: AuthorNames.isLocal(row.authorAccountID)
+                        isOwn: AuthorNames.isLocal(row.authorAccountID),
+                        sourceNoteID: row.sourceNoteID
                     )
                 default:
                     return nil
@@ -2457,54 +2459,69 @@ final class PhoneActions {
         return map
     }
 
-    /// Persists a `Recent` "Write about this day…" memory as a real synced
+    /// This person's texts of a day, the one the page shows
+    /// (``recentDayMemories()``) first.
+    private func ownDayMemories(for dayKey: String) -> [CollectionMemory] {
+        let dayScope: String = NoteMemoryScope.day.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope && $0.scopeKey == dayKey },
+            sortBy: [SortDescriptor(\CollectionMemory.updatedAt, order: .reverse), SortDescriptor(\CollectionMemory.id, order: .reverse)]
+        )
+        return ((try? context.fetch(descriptor)) ?? []).filter { (row: CollectionMemory) -> Bool in
+            AuthorNames.isLocal(row.authorAccountID) && !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// ``recentDayMemories()`` once nothing waits for a save that failed.
+    func savedRecentDayMemories() -> [String: String] {
+        context.hasChanges ? [:] : recentDayMemories()
+    }
+
+    /// What an editor of this day's words opens on.
+    func editedDayMemory(for dayKey: String) -> EditedCollectionMemory {
+        let shown: CollectionMemory? = ownDayMemories(for: dayKey).first
+        return EditedCollectionMemory(id: shown?.id, sourceNoteID: shown?.sourceNoteID)
+    }
+
+    /// Creates, updates, or deletes the user's day-level memory in SwiftData as
     /// `CollectionMemory(scope: .day, scopeKey: dayKey)` so words never stay
-    /// trapped in device-only `UserDefaults`.
+    /// only on this phone. Only the text the editor was opened on changes:
+    /// another of the day may be shared when this one is not.
     @discardableResult
-    func saveRecentDayMemory(_ text: String, for dayKey: String) -> Bool {
+    func saveRecentDayMemory(_ text: String, for dayKey: String, edited: EditedCollectionMemory? = nil) -> Bool {
         let trimmedKey: String = dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return false }
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dayScope: String = NoteMemoryScope.day.rawValue
-        let descriptor = FetchDescriptor<CollectionMemory>(
-            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope && $0.scopeKey == trimmedKey },
-            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
-        )
-        let existingOwn: [CollectionMemory] = ((try? context.fetch(descriptor)) ?? []).filter {
-            AuthorNames.isLocal($0.authorAccountID)
-        }
+        let edited: EditedCollectionMemory = edited ?? editedDayMemory(for: trimmedKey)
+        let existing: CollectionMemory? = edited.find(in: ownDayMemories(for: trimmedKey))
 
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
 
         if trimmed.isEmpty {
-            guard !existingOwn.isEmpty else { return true }
-            for row in existingOwn {
-                deletedKeys.insert(SyncRecordKey(.collectionMemory, row.id))
-                context.delete(row)
-            }
-        } else if let primary = existingOwn.first {
-            if primary.text != trimmed {
-                primary.text = trimmed
-                primary.updatedAt = .now
-                savedKeys.insert(SyncRecordKey(.collectionMemory, primary.id))
-            }
-            for extra in existingOwn.dropFirst() {
-                deletedKeys.insert(SyncRecordKey(.collectionMemory, extra.id))
-                context.delete(extra)
+            guard let existing else { return true }
+            deletedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
+            context.delete(existing)
+        } else if let existing {
+            if existing.text != trimmed {
+                existing.rewrite(trimmed)
+                savedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
             }
         } else {
             let created = CollectionMemory(
+                id: edited.newID,
                 scope: .day,
                 scopeKey: trimmedKey,
                 text: trimmed,
-                authorAccountID: MomentsAccount.localID
+                authorAccountID: MomentsAccount.localID,
+                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited.sourceNoteID))
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))
         }
 
-        guard !savedKeys.isEmpty || !deletedKeys.isEmpty else { return true }
+        // Unchanged words may still wait for a save that failed before.
+        guard !savedKeys.isEmpty || !deletedKeys.isEmpty else { return !context.hasChanges || saveNonMediaLocally() }
         guard saveNonMediaLocally() else { return false }
         onLocalSave(savedKeys, deletedKeys)
         recentSyncRevision &+= 1

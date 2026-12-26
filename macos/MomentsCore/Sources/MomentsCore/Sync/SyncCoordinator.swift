@@ -319,10 +319,10 @@ public final class SyncCoordinator {
                 case "day":
                     guard let day = row.string("scopeKey") else { return false }
                     return witnessed(.day(day)) { $0.string("localDayKey") == day }
-                default: return follows(.photoNote, row.string("sourceNoteID"))
+                default: return SourceNotes.keys(of: row).contains { follows(.photoNote, $0.id) }
                 }
             case .placeNote:
-                if follows(.photoNote, row.string("sourceNoteID")) { return true }
+                if SourceNotes.keys(of: row).contains(where: { follows(.photoNote, $0.id) }) { return true }
                 guard let name = row.string("placeKey") else { return false }
                 return witnessed(.placeName(name)) { $0.string("name").map(SharingScopeResolver.placeNoteKey) == name }
             case .person, .peopleGroup, .knownPlaceBook, .faceObservation, .circleMeta:
@@ -1776,7 +1776,10 @@ public final class SyncCoordinator {
             return up([.memory, .photoNote, .placeNote, .collectionMemory, .comment], "memoryID")
         case .placeNote, .collectionMemory:
             if accounts.canEdit(record) { return nil }
-            return up([.photoNote], "sourceNoteID")
+            // Words of several photos hang off none of them.
+            let sources = SourceNotes.keys(of: record)
+            guard sources.count == 1, let note = state.base(for: sources[0]) ?? local.record(for: sources[0]) else { return nil }
+            return photoKey(of: note, depth: depth + 1)
         case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
              .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
              .milestoneDate, .wishlistPlace:
@@ -3169,7 +3172,8 @@ public final class SyncCoordinator {
                 keys += [SyncRecordType.memory, .photoNote, .placeNote, .collectionMemory, .comment].map { SyncRecordKey($0, id) }
             }
         case .placeNote, .collectionMemory:
-            if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
+            let sources = SourceNotes.keys(of: record)
+            if !accounts.canEdit(record), sources.count == 1 { keys += sources }
         case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
              .circleMeta, .dailyMoment,
              .milestoneDate, .wishlistPlace:
@@ -4147,7 +4151,10 @@ public final class SyncCoordinator {
             return nil
         }
         var taken = server
-        if let mine = local.record(for: key), keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
+        if let mine = local.record(for: key) {
+            if keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
+            if accounts.canEdit(mine) { taken = SourceNotes.keeping(mine, in: taken) }
+        }
         if !local.applyCheckingPresence(taken) {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
