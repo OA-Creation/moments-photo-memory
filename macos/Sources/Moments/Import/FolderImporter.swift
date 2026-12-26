@@ -122,6 +122,16 @@ enum FolderImportError: LocalizedError {
     }
 }
 
+/// Whose photos a folder import makes, and when their library is here.
+struct FolderImportOwner: Sendable {
+    /// Whether to go on, given how many photos have come from iCloud so far
+    /// (`OwnLibraryWait`). Asked again until it says so.
+    let mayStart: @MainActor @Sendable (_ photosFromICloud: Int) -> Bool
+    /// `OwnLibrary.person(root:)`; asked once the import goes on.
+    let person: @MainActor @Sendable () -> String?
+    var pause: Duration = .seconds(1)
+}
+
 struct FolderImporter {
     /// Reads one file's metadata and content hash: the slow part of an import.
     let readMetadata: @Sendable (URL) async throws -> ImportedMediaMetadata
@@ -146,6 +156,8 @@ struct FolderImporter {
     /// chapter of the import its own; the import controller sets it while
     /// the switch is on.
     var sameTrip: SameTripImport.Setting?
+    /// Nil for tests that are about something else: no wait, random photo IDs.
+    var owner: FolderImportOwner?
 
     static let defaultReadConcurrency = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8))
     static let parallelReadThreshold = 16
@@ -291,6 +303,21 @@ struct FolderImporter {
         let organizedMetadata = coalesceDuplicatesAndLivePairs(resolvedMetadata)
         let sourceFileCount = organizedMetadata.reduce(into: 0) { $0 += $1.sourceReferences.count }
 
+        // What is there already is looked up below: on a new Mac the person's
+        // library comes first. Nothing is in the store yet, so a cancel here
+        // leaves nothing behind, and Resume goes on from what was read.
+        if let owner {
+            let sharedRaw: String = SyncModelCoding.sharedSourceRaw
+            let fromICloud = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == sharedRaw })
+            while true {
+                let count: Int = try ModelContext(container).fetchCount(fromICloud)
+                if await owner.mayStart(count) { break }
+                progress(ImportProgress(phase: .organizing, completed: 0, total: 0, message: String(localized: "Syncing your library with iCloud again")))
+                try await Task.sleep(for: owner.pause)
+            }
+        }
+        let person: String? = await owner?.person()
+
         let context = ModelContext(container)
         let relocated = relocatingSourceID.flatMap { ImportSources.relocate(sourceID: $0, to: folderURL, context: context) }
         let source = relocated ?? ImportSources.folderSource(for: folderURL, context: context)
@@ -306,10 +333,12 @@ struct FolderImporter {
         }
         let existingHashes = Set(orderedOwnExisting.compactMap(\.originalContentHash))
         let existingIDs = Set(existing.map(\.id))
+        let ownIDs = Set(ownExisting.map(\.id))
         let existingByHash = Dictionary(orderedOwnExisting.compactMap { item in
             item.originalContentHash.map { ($0, item) }
         }, uniquingKeysWith: { first, _ in first })
-        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Photos from before `FolderPhotoID` are named by their checksum.
+        let existingByID = Dictionary(ownExisting.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let jsonEncoder = JSONEncoder()
         let jsonDecoder = JSONDecoder()
         // The source is new or touched (last import date) on every run.
@@ -345,7 +374,7 @@ struct FolderImporter {
             }
         }
 
-        for item in organizedMetadata where existingHashes.contains(item.contentHash) || existingIDs.contains(item.id) {
+        for item in organizedMetadata where existingHashes.contains(item.contentHash) || ownIDs.contains(item.id) {
             guard let existingItem = existingByHash[item.contentHash] ?? existingByID[item.id] else { continue }
             matchedIncomingIDs.insert(item.id)
             claimedExistingIDs.insert(existingItem.id)
@@ -379,7 +408,14 @@ struct FolderImporter {
             item.deletedBy = nil
             item.updatedAt = .now
         }
-        let fresh = organizedMetadata.filter { !matchedIncomingIDs.contains($0.id) }
+        // Up to here a file goes by its checksum; from here on it is this
+        // person's photo. An ID some other photo has is never used again.
+        let fresh: [ImportedMediaMetadata] = organizedMetadata
+            .filter { !matchedIncomingIDs.contains($0.id) }
+            .map { (item: ImportedMediaMetadata) -> ImportedMediaMetadata in
+                let id: String = FolderPhotoID.make(checksum: item.contentHash, person: person)
+                return item.replacing(id: existingIDs.contains(id) ? FolderPhotoID.make(checksum: item.contentHash, person: nil) : id)
+            }
         let freshSourceCount = fresh.reduce(into: 0) { $0 += $1.sourceReferences.count }
         let skippedCount = max(0, sourceFileCount - freshSourceCount - recoveredSourceCount)
         if fresh.isEmpty {

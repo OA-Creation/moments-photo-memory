@@ -3765,9 +3765,10 @@ public final class SyncCoordinator {
 
     // MARK: Receiving
 
-    /// A photo imported from a folder is named by its file's checksum, so
-    /// two people who imported the same file (one sent it to the other)
-    /// hold two records with one ID.
+    /// Before ``FolderPhotoID``, a photo imported from a folder was named by
+    /// its file's checksum, and those photos keep that ID: two people who
+    /// imported the same file then (one sent it to the other) hold two
+    /// records with one ID.
     /// The other person's record never overwrites this person's own copy
     /// that was never shared: it would become theirs, leave its trip and
     /// take what was written on it into the share. The incoming record is

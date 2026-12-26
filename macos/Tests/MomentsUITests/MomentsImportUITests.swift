@@ -230,6 +230,34 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertEqual(waitForPhotoCount(bigCount, in: app), bigCount, "Not every photo of the folder came in")
     }
 
+    /// A new Mac whose library is still coming from iCloud: the import says
+    /// so and can be stopped, and then nothing came in. In Chinese and German.
+    func testAnImportWaitsForTheLibraryFromICloudAndCanBeStopped() throws {
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let small: URL = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("small", isDirectory: true)
+        let lines: [(language: String, words: String)] = [
+            ("zh-Hans", "正在与 iCloud 重新同步你的资料库"), ("de", "Deine Mediathek wird wieder mit iCloud synchronisiert")
+        ]
+        for line in lines {
+            let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                .appendingPathComponent("moments-ui-import-wait-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: storeDirectory) }
+            let app = launch(storeDirectory: storeDirectory, language: line.language, extra: ["-MomentsUITestLibraryComing"])
+            XCTAssertTrue(openImportPanel(small, in: app), "The folder panel did not open")
+            XCTAssertTrue(text(in: app, containing: line.words).waitForExistence(timeout: timeout), "The import does not say what it waits for")
+            capture(app, named: "import-wait-\(line.language)-evidence")
+            element(in: app, identifier: "import.cancel").click()
+            XCTAssertTrue(element(in: app, identifier: "import.resume").waitForExistence(timeout: timeout), "Cancel did not stop the wait")
+            capture(app, named: "import-wait-\(line.language)-stopped-evidence")
+            XCTAssertEqual(photoCount(in: app), 0, "Photos came in although the import was stopped")
+            app.terminate()
+        }
+    }
+
     /// Review item 3, after photos are in: a folder of only screenshots
     /// brings nothing in and says why, with no spinner and no 0/0; a folder
     /// of 30 photos and 10 files that aren't pictures brings in the 30 and

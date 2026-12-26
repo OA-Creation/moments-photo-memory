@@ -221,7 +221,7 @@ final class ImportFollowUpTests: XCTestCase {
         reads: ReadLog? = nil,
         cancelAfter: Int? = nil
     ) -> FolderImporter {
-        FolderImporter(
+        var importer = FolderImporter(
             geocoder: FollowUpGeocoder(),
             geocodeCache: ImportGeocodeCache(),
             geocodeDelay: { true },
@@ -240,6 +240,9 @@ final class ImportFollowUpTests: XCTestCase {
                 return metadata
             }
         )
+        // One person's, so that two libraries of the same files are alike.
+        importer.owner = FolderImportOwner(mayStart: { _ in true }, person: { "account-synthetic" })
+        return importer
     }
 
     private struct ItemSnapshot: Equatable {

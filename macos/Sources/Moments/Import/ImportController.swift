@@ -91,6 +91,8 @@ final class ImportController {
     @ObservationIgnored private var endedOnItsOwn = false
     @ObservationIgnored private var relocated = false
     private var modelContainer: ModelContainer?
+    /// Whose photos the imports make; the app sets it, tests that need it too.
+    @ObservationIgnored var owner: FolderImportOwner?
     private let userDefaults: UserDefaults
     private let makeImporter: () -> FolderImporter
     /// How long "Imported N photos" stays.
@@ -337,6 +339,7 @@ final class ImportController {
         if made.sameTrip == nil, SameTripImport.isOn {
             made.sameTrip = SameTripImport.setting(context: modelContainer.mainContext)
         }
+        if made.owner == nil { made.owner = owner }
         let importer: FolderImporter = made
         let id = entry.id
         runningEntryID = id

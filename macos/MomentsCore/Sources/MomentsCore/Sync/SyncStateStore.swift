@@ -38,6 +38,8 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///     (``loadDeletedHereSinceRestore()``), and
 ///     `restored-copies.json`, the restored copies of records changed since
 ///     then (``loadRestoredCopies()``).
+///   - `own-library-read`, in the own zone's folder: that zone was read to its
+///     end (``OwnLibrary``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -376,7 +378,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, droppedFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName, sameFileFileName
+        firstSavesFileName, sameFileFileName, OwnLibrary.readFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore

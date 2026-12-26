@@ -383,6 +383,7 @@ final class SharingController {
 
     /// Per-account 32-byte HMAC key for `moments-own` and `moments-own-previews`.
     @ObservationIgnored private var ownZoneKey: Data?
+    @ObservationIgnored private var ownLibraryWait = OwnLibraryWait()
     /// Latest background preview upload/cleanup task on ``OwnPreviewTransport``.
     @ObservationIgnored private var ownPreviewSyncTask: Task<Void, Never>?
     /// Thread-safe mirror of zone keys held by each engine so cross-database
@@ -843,6 +844,54 @@ final class SharingController {
     }
     #endif
 
+    /// What folder imports ask about this person's own library.
+    var folderImportOwner: FolderImportOwner {
+        #if DEBUG
+        // UI tests: the library is still coming from iCloud, for good.
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLibraryComing") {
+            return FolderImportOwner(mayStart: { _ in false }, person: { nil })
+        }
+        #endif
+        return FolderImportOwner(
+            mayStart: { [weak self] photosFromICloud in
+                guard let self, self.cloud != nil, let root = Self.stateRoot else { return true }
+                return self.mayImportFolder(photosFromICloud: photosFromICloud, root: root, now: ProcessInfo.processInfo.systemUptime)
+            },
+            person: { [weak self] in
+                guard self?.cloud != nil else { return nil }
+                return Self.stateRoot.flatMap { OwnLibrary.person(root: $0) }
+            }
+        )
+    }
+
+    func mayImportFolder(photosFromICloud: Int, root: URL, now: TimeInterval) -> Bool {
+        let nothingToWaitFor: Bool
+        switch phase {
+        case .unavailable, .signedOut:
+            nothingToWaitFor = true
+        case .checking where accountProblem == nil:
+            // The account in use may have changed: the answer comes in a moment.
+            nothingToWaitFor = false
+        default:
+            nothingToWaitFor = OwnLibrary.wasRead(root: root)
+        }
+        return ownLibraryWait.isOver(wasRead: nothingToWaitFor, photos: photosFromICloud, now: now)
+    }
+
+    /// Keeps whose photos this device imports for when iCloud can't be asked;
+    /// nil once the person signed out.
+    private func noteOwnPerson(_ accountID: String?, root: URL) {
+        do {
+            if let accountID {
+                try OwnLibrary.setPerson(accountID: accountID, root: root)
+            } else {
+                try OwnLibrary.forgetPerson(root: root)
+            }
+        } catch {
+            MomentsLog.error(.sharing, "own-person-not-kept", error: error)
+        }
+    }
+
     /// Opaque SHA-256 prefix matching `PhoneAccount.mark(of:)`.
     nonisolated static func accountMark(of recordName: String) -> String {
         SHA256.hash(data: Data(recordName.utf8))
@@ -1024,6 +1073,7 @@ final class SharingController {
             return false
         }
 
+        if answer == .signedOut { noteOwnPerson(nil, root: root) }
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
         let liveEngineRunning = activeShareEngine != nil
@@ -1132,6 +1182,7 @@ final class SharingController {
             settingsStore = store
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
+            noteOwnPerson(accountID, root: root)
             if case .selectedTrips(let ids) = settings.scope {
                 sharedTripIDs = ids
             } else {
