@@ -5,7 +5,8 @@ Two files:
 
 - macos/Config/CloudKitSchema.ckdb: the schema the code needs, generated
   from SyncSchema.swift (every library record type, the "mid" and "fmt"
-  fields every record carries, "restsOn" where the own zone has it, and
+  fields every record carries, "restsOn" where the own zone has it once
+  SyncSchema.hasRestsOnField says so, and
   the device list's record type).
 - macos/Config/CloudKitSchema.deployed.ckdb: what the container's
   Production environment holds now. It changes only when the owner has
@@ -100,7 +101,8 @@ def encrypted_kind(ck_type: str) -> str:
     return ck_type if ck_type == "ASSET" else f"ENCRYPTED {ck_type}"
 
 
-def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | None = None) -> dict:
+def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | None = None,
+                 rests_on: bool | None = None) -> dict:
     if scope_swift is None:
         scope_swift = OWN_SCOPE.read_text()
     if wire_swift is None:
@@ -109,7 +111,9 @@ def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | N
     id_field = constant(swift, "idField")
     format_field = constant(swift, "formatField")
     rests_on_field = constant(swift, "restsOnField")
-    marked = marked_types(WORD_MARK.read_text())
+    if rests_on is None:
+        rests_on = found(r"static let hasRestsOnField = (true|false)", swift, "SyncSchema.hasRestsOnField") == "true"
+    marked = marked_types(WORD_MARK.read_text()) if rests_on else set()
     prefix = own_prefix(wire_swift)
     spaces = record_spaces(scope_swift)
 

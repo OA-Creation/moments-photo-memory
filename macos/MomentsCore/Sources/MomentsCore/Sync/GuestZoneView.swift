@@ -266,7 +266,6 @@ public final class GuestZoneView: SharedZoneView {
             }
             var rests = record.anchorKeys(includingTrip: false)
             if let parent = record.string("parentCommentID") { rests.append(SyncRecordKey(.comment, parent)) }
-            if record.type == .collectionMemory { rests += record.tripIDs.map { SyncRecordKey(.trip, $0) } }
             let there = rests.compactMap(library.record(for:))
             // Not here yet: the own zone would have brought it, or it is the other's.
             if there.isEmpty && !rests.isEmpty || record.type == .comment && there.count < rests.count { return true }

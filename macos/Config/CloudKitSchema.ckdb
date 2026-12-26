@@ -710,7 +710,6 @@ RECORD TYPE OwnMemory (
     "updatedBy" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -731,7 +730,6 @@ RECORD TYPE OwnMemoryRevision (
     "reason" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -750,7 +748,6 @@ RECORD TYPE OwnMediaTag (
     "updatedBy" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -769,7 +766,6 @@ RECORD TYPE OwnFavorite (
     "changedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -793,7 +789,6 @@ RECORD TYPE OwnPlaceOverride (
     "updatedBy" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -833,7 +828,6 @@ RECORD TYPE OwnUserGroupItem (
     "addedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -853,7 +847,6 @@ RECORD TYPE OwnPhotoNote (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -874,7 +867,6 @@ RECORD TYPE OwnPlaceNote (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -896,7 +888,6 @@ RECORD TYPE OwnCollectionMemory (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -917,7 +908,6 @@ RECORD TYPE OwnComment (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -1022,7 +1012,6 @@ RECORD TYPE OwnMemoryStamp (
     "changedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -1047,7 +1036,6 @@ RECORD TYPE OwnTimeCapsule (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -1124,7 +1112,6 @@ RECORD TYPE OwnVoiceMemory (
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
-    "restsOn" ENCRYPTED STRING,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"

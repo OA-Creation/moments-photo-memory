@@ -94,8 +94,8 @@ public enum SyncWireNames {
     /// Whether a record can carry ``SyncSchema/restsOnField``, always an
     /// encrypted one. It is not in ``encryptedFields(_:in:)``, which every
     /// record has: a save without it must not clear what is there.
-    public static func hasRestsOn(_ type: SyncRecordType, in space: SyncSpace) -> Bool {
-        space == .own && isPermitted(type, in: space) && WordMark.isMarked(type)
+    public static func hasRestsOn(_ type: SyncRecordType, in space: SyncSpace, isDeployed: Bool = SyncSchema.hasRestsOnField) -> Bool {
+        isDeployed && space == .own && isPermitted(type, in: space) && WordMark.isMarked(type)
     }
 
     /// The fields CloudKit encrypts on the device for `type` in `space`

@@ -248,7 +248,8 @@ final class CloudKitRecordCodingTests: XCTestCase {
     }
 
     /// Whom words rest on is written in the own zone alone, encrypted, and a
-    /// save that does not know it leaves the server's alone.
+    /// save that does not know it leaves the server's alone. Until Production
+    /// has the field, no zone gets it.
     func testWhomWordsRestOnGoesInTheOwnZoneAlone() throws {
         let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
         let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
@@ -257,7 +258,7 @@ final class CloudKitRecordCodingTests: XCTestCase {
             var record = fullRecord(type, id: "marked")
             record.fields[field] = mark
             let own = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .own, recordName: "n", zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }))
-            let isMarked = type != .place
+            let isMarked = SyncSchema.hasRestsOnField && type != .place
             XCTAssertEqual(own.encryptedValues[field] as? String, isMarked ? #"{"on":["acct-one"]}"# : nil, "\(type)")
             XCTAssertNil(own[field])
             let back = CloudKitRecordCoding.syncRecord(from: own, expectedSpace: .own, storeAsset: { _, _, _ in nil })

@@ -265,7 +265,7 @@ final class WordMarkTests: XCTestCase {
     }
 
     /// From before this person ever had a guest: the partner goes on getting
-    /// it, a new guest does not. 
+    /// it, a new guest does not.
     func testWhatWasWrittenBeforeGoesToThePartnerAndToNoGuest() {
         let words = F.memory("m", media: "p", text: "x"), library = InMemorySyncLocalStore([F.media("p", trip: "t"), words]), folder = F.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -320,8 +320,10 @@ final class WordMarkTests: XCTestCase {
     func testTheMarkIsNoFieldOfARecord() {
         for type in SyncRecordType.allCases {
             XCTAssertFalse(type.spec.fields.contains { $0.name == SyncSchema.restsOnField }, "\(type)")
-            for space in [SyncSpace.shared, .circle, .ownPreviews] { XCTAssertFalse(SyncWireNames.hasRestsOn(type, in: space), "\(type)") }
+            for space in [SyncSpace.shared, .circle, .ownPreviews] { XCTAssertFalse(SyncWireNames.hasRestsOn(type, in: space, isDeployed: true), "\(type)") }
+            XCTAssertEqual(SyncWireNames.hasRestsOn(type, in: .own), SyncSchema.hasRestsOnField && WordMark.isMarked(type), "\(type)")
         }
+        XCTAssertTrue(SyncSchema.hasRestsOnField || GuestSharingFlag.unfinished.contains(.restsOnField), "without the field no guest can be let in")
         var words = F.memory("m", media: "p", text: "x")
         let plain = SyncSchema.sanitized(words)
         words.fields[SyncSchema.restsOnField] = .string("{}")

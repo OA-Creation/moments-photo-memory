@@ -68,7 +68,7 @@ class CloudKitSchemaTests(unittest.TestCase):
                     self.assertTrue(kind.startswith("ENCRYPTED "), f"{name}.{field} was {kind}")
 
     def test_whom_words_rest_on_is_in_the_own_zone_alone(self):
-        types = MODULE.record_types(MODULE.SWIFT.read_text())
+        types = MODULE.record_types(MODULE.SWIFT.read_text(), rests_on=True)
         having = {name for name, fields in types.items() if "restsOn" in dict(fields)}
         self.assertEqual(having, {"Own" + name for name in (
             "Memory", "MemoryRevision", "MediaTag", "Favorite", "PlaceOverride", "UserGroupItem", "PhotoNote", "PlaceNote",
