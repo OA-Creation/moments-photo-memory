@@ -14,6 +14,7 @@ final class SharedPeopleModelTests: XCTestCase {
         world.own.server.keepsUnnamedMarks = seed % 4 < 2
         // TRACE=Memory=s12 follows one record through the log.
         if let parts = ProcessInfo.processInfo.environment["TRACE"]?.components(separatedBy: "="), let type = SyncRecordType(rawValue: parts[0]) { world.followed = SyncRecordKey(type, parts[1]) }
+        if seed / 4 % 2 == 0 { world.oldDevice(isUpdated: false) }
         for _ in 0..<2 { for device in world.devices { try world.pass(device) } }
         for step in 0..<steps {
             world.clock += 1
@@ -30,7 +31,7 @@ final class SharedPeopleModelTests: XCTestCase {
                 ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30, 31, 33, 34, 34, 35, 39, 42, 42].randomElement(using: &random)!
                 // And every fourth about texts that grow.
                 : seed % 4 == 1 && Int.random(in: 0..<4, using: &random) > 0 ? [4, 4, 7, 12, 12, 13, 13, 21, 22, 23, 25, 26, 27, 28, 36, 37, 37, 37, 38, 38, 38, 40, 41].randomElement(using: &random)!
-                : Int.random(in: 0..<43, using: &random)
+                : Int.random(in: 0..<44, using: &random)
             world.crashes = isMine && Int.random(in: 0..<8, using: &random) == 0
             if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
@@ -266,6 +267,7 @@ final class SharedPeopleModelTests: XCTestCase {
                     try world.pass(other); try world.pass(device)
                     did = choice == 40 ? "\(key) changed on both devices after version 1.2.x" : "\(key) of version 1.2.x brought back on a new device"
                 }
+            case 43: if world.isOldAround, Bool.random(using: &random) { world.oldDevice(isUpdated: true); did = "the old device is updated" }
             case 42:
                 // A heart and a tag on somebody's file, which they take back. I share my own copy, and put both on anew.
                 if isMine, device.isOnline {

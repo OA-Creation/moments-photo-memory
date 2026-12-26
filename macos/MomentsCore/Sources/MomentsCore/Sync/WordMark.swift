@@ -5,45 +5,36 @@ import Foundation
 /// the photo, whose words it answers, whose photo the note it was made from
 /// was on. The device it is written on notes that when it is saved. Others are
 /// told through this person's own zone alone (``SyncSchema/restsOnField``) and
-/// never work it out: without a mark it is in doubt, and goes to nobody new.
+/// never work it out.
+///
+/// Most things name what they are on once and for good. Two kinds do not:
+/// - **Texts that grow** (``grows(_:)``). Theirs is one state for the record,
+///   whatever it says now: joined, never lowered by an edit, a new name or an
+///   earlier version. They go to no guest at all (``GuestZoneView``); it only
+///   says whether today's partner may have them.
+/// - **What comes off and is put on anew** (``isPutOn(_:)``). The copy it was
+///   put on last counts.
 struct WordMark: Codable, Equatable {
     var on = Set<String>()
-    /// False while in doubt: it came without a mark, or was here before marks were.
+    /// False while in doubt.
     var isSure = true
-    /// Of what an edit can put on something new: the edits this holds for, and
-    /// those that came without a mark. A version of the app that knows no
-    /// marks can edit words, and leave a mark that is too short.
-    var edits = Set<Int64>(), unknownEdits = Set<Int64>()
-    /// Edits made here to words that may hold one of ``unknownEdits``: what
-    /// they add is known. And by person the edits their zone has had: those
-    /// are no news to them, whatever they rest on.
-    var written = Set<Int64>(), had: [String: Set<Int64>] = [:]
+    /// The words of a text that grows were not those of the own zone while
+    /// they were in doubt. Nothing there can say any more what is under them.
+    var isStuck: Bool?
     /// This person's own things in doubt that it rests on: it is no more in
     /// doubt than they are.
     var over = Set<SyncRecordKey>()
-    /// What the own zone's record says, nil for none.
-    var inOwnZone: Set<String>?
+    /// Of a text that grows, the note it was last made from; of an earlier
+    /// version, what it is a version of.
+    var source: String?
+    /// When a heart or a tag was put on: the record's own date.
+    var put: Int64?
+    /// What the own zone's record says, nil for nothing.
+    var inOwnZone: String?
 
-    /// The own zone has less than is known here.
-    func isOwed(for record: SyncRecord) -> Bool { holds(for: record) && inOwnZone != on }
+    var isKnown: Bool { isSure && over.isEmpty }
 
-    func holds(for record: SyncRecord) -> Bool {
-        isSure && over.isEmpty && (!Self.followsEdits(record.type) || edits.contains(Self.edit(record)))
-    }
-
-    /// In doubt, and yet nothing in it is new to a person whose zone has `there`.
-    func isKnown(_ record: SyncRecord, to person: String, whoHas there: SyncRecord) -> Bool {
-        guard Self.followsEdits(record.type) else { return true }
-        let edit = Self.edit(record), theirs = had[person, default: []].union([Self.edit(there)])
-        return (written.contains(edit) || edits.contains(edit) || theirs.contains(edit)) && unknownEdits.isSubset(of: theirs)
-    }
-
-    /// Words are on what they were first written on, whatever is there when
-    /// they are changed. A heart or a tag can be taken off and put on anew.
-    static func isWrittenOnce(_ type: SyncRecordType) -> Bool { !followsEdits(type) && ![.favorite, .mediaTag, .userGroupItem].contains(type) }
-
-    /// Types whose records rest on something. Of places, tags and albums,
-    /// dates and wishes only the maker counts.
+    /// Of places, tags and albums, dates and wishes only the maker counts.
     static func isMarked(_ type: SyncRecordType) -> Bool {
         switch type {
         case .memory, .memoryRevision, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .placeNote,
@@ -55,41 +46,72 @@ struct WordMark: Codable, Equatable {
 
     /// A description of a place or a chapter grows from note to note. All else
     /// names what it is on once and for good (a test walks the schema).
-    static func followsEdits(_ type: SyncRecordType) -> Bool { type == .placeNote || type == .collectionMemory }
+    static func grows(_ type: SyncRecordType) -> Bool { type == .placeNote || type == .collectionMemory }
+    static func isPutOn(_ type: SyncRecordType) -> Bool { [.favorite, .mediaTag, .userGroupItem].contains(type) }
 
-    /// Only ever compared for being the same: clocks differ.
-    static func edit(_ record: SyncRecord) -> Int64 {
-        record.stamp.map { Int64((SyncRecord.normalizedDate($0).timeIntervalSince1970 * 1000).rounded()) } ?? 0
+    static func stamp(_ record: SyncRecord) -> Int64? {
+        isPutOn(record.type) ? record.stamp.map { Int64((SyncRecord.normalizedDate($0).timeIntervalSince1970 * 1000).rounded()) } ?? 0 : nil
+    }
+
+    static func source(_ record: SyncRecord) -> String? {
+        record.type == .memoryRevision ? record.string("memoryID") : grows(record.type) ? record.string("sourceNoteID") : nil
     }
 
     // MARK: In the own zone
 
     private struct Wire: Codable {
-        var on: [String], edit: Int64?
+        var on: [String], put: Int64?, unsure: Bool?
     }
 
-    private static func read(_ wire: String?) -> Wire? { wire.flatMap { try? JSONDecoder().decode(Wire.self, from: Data($0.utf8)) } }
-    static func people(in wire: String?) -> Set<String>? { read(wire).map { Set($0.on) } }
-
+    /// In doubt, a text that grows says so. Of all else any mark that is there is right.
     func wire(for record: SyncRecord) -> String? {
-        guard holds(for: record) else { return nil }
+        guard isKnown || Self.grows(record.type) else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return (try? encoder.encode(Wire(on: on.sorted(), edit: Self.followsEdits(record.type) ? Self.edit(record) : nil))).map { String(decoding: $0, as: UTF8.self) }
+        return (try? encoder.encode(Wire(on: on.sorted(), put: put, unsure: isKnown ? nil : true))).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    /// Takes in a version of the record that this device did not write, with
-    /// the mark it came with. Marks are joined, never shortened.
-    mutating func take(_ record: SyncRecord, _ wire: String?, fromOwnZone: Bool, from person: String? = nil) {
-        let found = Self.read(wire)
-        if fromOwnZone { inOwnZone = found.map { Set($0.on) } }
-        if let found {
-            on.formUnion(found.on)
-            (isSure, over) = (true, [])
-            if let edit = found.edit { edits.insert(edit) }
+    /// Where a version of the record came from that this device did not write.
+    enum Origin { case ownZone(format: Int), partner, guest }
+
+    /// Takes it in, with the mark it came with. `here`: the library's record.
+    mutating func take(_ record: SyncRecord, _ wire: String?, from origin: Origin, here: SyncRecord?, isNew: Bool) {
+        var found = wire.flatMap { try? JSONDecoder().decode(Wire.self, from: Data($0.utf8)) }
+        if case .ownZone = origin { inOwnZone = found == nil ? nil : wire }
+        var isNew = isNew
+        if let stamp = Self.stamp(record) {
+            // A version that knows no marks put it on anew, and left the old mark.
+            if found?.put != stamp { found = nil }
+            if !isNew, let put, put > stamp { return }
+            // Put on anew elsewhere: what was known is of the one before.
+            if isNew || put != stamp { self = WordMark(inOwnZone: inOwnZone); isNew = true }
+            put = stamp
         }
-        if Self.followsEdits(record.type), !edits.contains(Self.edit(record)), !written.contains(Self.edit(record)) { unknownEdits.insert(Self.edit(record)) }
-        unknownEdits.subtract(edits)
-        if let person, Self.followsEdits(record.type) { had[person, default: []].insert(Self.edit(record)) }
+        if Self.grows(record.type) { source = record.string("sourceNoteID") } else if isNew { source = Self.source(record) }
+        let isSame = here.map { $0.string("text") == record.string("text") } ?? true
+        if let found {
+            on = on.subtracting([BroughtByOthers.old]).union(found.on)
+            if found.unsure == true { isSure = false } else { settle(record, isSame) }
+            return
+        }
+        // Without a mark: no version of the app that knows none ever had
+        // anything of a guest's. This one writes a newer format wherever there
+        // may be something (``SyncFormat/guests``).
+        var isFree = false
+        switch origin {
+        case .ownZone(let format): isFree = format < SyncFormat.guests
+        case .partner: isFree = isNew
+        case .guest: break
+        }
+        if isFree {
+            if isNew || !isKnown { on.insert(BroughtByOthers.old) }
+            settle(record, isSame)
+        } else if isNew { isSure = false }
+    }
+
+    private mutating func settle(_ record: SyncRecord, _ isSame: Bool) {
+        guard !isKnown else { return }
+        if Self.grows(record.type), !isSame { isStuck = true }
+        if isStuck != true { (isSure, over) = (true, []) }
     }
 }

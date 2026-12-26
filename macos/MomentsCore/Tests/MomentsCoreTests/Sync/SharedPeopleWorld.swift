@@ -79,7 +79,7 @@ final class SharedPeopleWorld {
     }
 
     final class Device {
-        let account: String, folder = SyncFixtures.temporaryFolder()
+        let account: String, folder = SyncFixtures.temporaryFolder(), id = UUID().uuidString
         var library = InMemorySyncLocalStore()
         var ends: [ObjectIdentifier: End] = [:], tokens: [ObjectIdentifier: Int] = [:]
         var list: BroughtByOthers
@@ -103,6 +103,7 @@ final class SharedPeopleWorld {
         var isOff = false
         /// What the list of makers was before it became unreadable.
         var readableList: Data?
+        var hadUnreadableList = false
 
         init(_ account: String) {
             self.account = account
@@ -182,7 +183,10 @@ final class SharedPeopleWorld {
         }
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: isOwner ? .privateDatabase : .sharedDatabase, space: isOwn ? .own : .shared, local: local)
         coordinator.coupleRitualsEnabled = { true }
-        if isOwn { coordinator.marks = device.list }
+        if isOwn {
+            coordinator.marks = device.list
+            coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: device.id, platform: "macOS", appVersion: "new", reads: SyncFormat.newest(in: .own), wants: SyncFormat.current)
+        }
         return End(zone, device.account, coordinator, token: device.tokens[id] ?? 0, guestView: guestView, partnerView: partnerView)
     }
 
@@ -271,7 +275,7 @@ final class SharedPeopleWorld {
             device.readableList = nil
             device.list.lookAtLaunch(device.rows, me: device.account)
         } else if let good = try? Data(contentsOf: file) {
-            device.readableList = good
+            (device.readableList, device.hadUnreadableList) = (good, true)
             try (good + Data("not a line\n".utf8)).write(to: file)
         }
         return device.readableList != nil
@@ -294,6 +298,7 @@ final class SharedPeopleWorld {
             wire(device)
             return end
         }
+        if isMine, !isAlone { device.list.guestsBegan() }
         // At launch, before anything can change.
         if isMine, device.ends.isEmpty { device.list.lookAtLaunch(device.rows, me: device.account) }
         // Zones that ended are not run any more; what they brought stays.
@@ -340,7 +345,7 @@ final class SharedPeopleWorld {
             if isMine, let own = device.ends[ObjectIdentifier(own)] {
                 func scoped() -> ([SyncRecord], Set<SyncRecordKey>) {
                     let rows = device.rows
-                    return (rows, OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: Set(rows.filter { $0.type == .trip && $0.id.hasPrefix("h") }.map(\.id)), coupleRitualsEnabled: true).includedKeys(records: rows))
+                    return (rows, OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: Set(rows.filter { $0.type == .trip && $0.id.hasPrefix("h") }.map(\.id)), wordsAboutHosts: device.list.wordsAboutHosts, coupleRitualsEnabled: true).includedKeys(records: rows))
                 }
                 var (rows, keys) = scoped()
                 if own.coordinator.state.isCatchingUpAfterRestore, try own.coordinator.finishCatchingUpAfterRestore(localRecords: rows, sharedKeys: keys) { (rows, keys) = scoped() }
@@ -348,6 +353,7 @@ final class SharedPeopleWorld {
                 own.coordinator.updateSharedKeys(keys)
                 own.coordinator.reconcile(localRecords: rows.filter { keys.contains($0.key) })
                 own.driver.send(now: F.at(clock))
+                checkOwnZone(from: device)
                 if closesAfterOwnZone { device.look(); return try quit(device) }
             }
             for end in working {
@@ -432,6 +438,7 @@ final class SharedPeopleWorld {
         return found
     }
 
+    private func isTextThatGrows(_ row: SyncRecord) -> Bool { Self.grows(row.type) || row.type == .memoryRevision && revised(row).contains { Self.grows($0.type) } }
     static func grows(_ type: SyncRecordType) -> Bool { type == .placeNote || type == .collectionMemory }
     /// The new text of a place or chapter rests on all that the one before it did.
     private func grew(_ key: SyncRecordKey, to text: String, from old: String?) {
@@ -463,6 +470,35 @@ final class SharedPeopleWorld {
         return "sent by a device set up anew, \(key.type)"
     }
 
+    /// Another device of mine, with version 1.2.x, is in use: it reads format 1
+    /// alone, and hands today's partner whatever the own zone gives it.
+    func oldDevice(isUpdated: Bool) {
+        let reads = isUpdated ? SyncFormat.guests : SyncFormat.current
+        let entry = SyncDeviceRegistration(deviceID: Self.oldID, platform: "iOS", appVersion: isUpdated ? "new" : "1.2.1", reads: reads, writes: 1, lastSeen: F.at(clock))
+        _ = own.server.saveDevice(entry, systemFields: own.server.deviceEntries(since: 0)?.first { $0.recordName == entry.recordName }?.systemFields, now: F.at(clock))
+        isOldAround = !isUpdated
+    }
+    private static let oldID = UUID().uuidString
+    private(set) var isOldAround = false
+    private var hasMovedOn: Bool { SyncRecordType.allCases.contains { own.server.records(of: $0).contains { SyncFormat.format(of: $0) > SyncFormat.current } } }
+
+    private func checkOwnZone(from device: Device) {
+        guard let (changes, token) = own.server.changes(since: own.checked) else { return }
+        own.checked = token
+        for case .saved(let wire, _, _) in changes {
+            var row = wire
+            if let id = wire.string(SyncSchema.idField) { row.id = id }
+            row = SyncAccountMap(currentAccountID: Self.me).fromWire(row)
+            let strangers = (row.type == .mediaItem ? [] : people(of: row)).subtracting([Self.me, Self.partner]), isNewer = SyncFormat.format(of: wire) > SyncFormat.current
+            // What a version that knows no guests can read, it hands to the partner.
+            if row.type != .place, row.type != .placeOverride, !isNewer, !strangers.isEmpty { leaks.append("version 1.2.x can read \(row.key), which rests on \(strangers.sorted()), by \(name(device))") }
+            if row.type == .trip, !isNewer, let cover = row.string("splitOverrideDayKeys") {
+                for (photo, people) in copies where cover.contains("\"\(photo)\"") && people.isDisjoint(with: [Self.me, Self.partner]) { leaks.append("version 1.2.x can read a cover that names \(photo)") }
+            }
+            if isNewer, isAlone || isOldAround { leaks.append("the own zone moved on though \(isAlone ? "there is no guest" : "an old device is in use")") }
+        }
+    }
+
     private func check(_ zone: Zone, from device: Device) {
         guard let (changes, token) = zone.server.changes(since: zone.checked) else { return }
         zone.checked = token
@@ -488,6 +524,7 @@ final class SharedPeopleWorld {
             }
             guard device.account == Self.me else { continue }
             let strangers = people(of: row).subtracting(allowed)
+            if person != Self.partner, isTextThatGrows(row) { leak("a text that grows") }
             switch row.type {
             case .place:
                 newPlaces.insert(row.id)
@@ -554,11 +591,10 @@ final class SharedPeopleWorld {
     /// Written while the list could not be read, or by a version that knows no marks: it is in doubt from then on, and so is what rests on it.
     private var writtenUnread = Set<SyncRecordKey>()
     private func isInDoubt(_ key: SyncRecordKey) -> Bool {
-        if mine.contains(where: { $0.library.record(for: key)?.string("text")?.contains("old version") == true }) { return true }
         var next = [key], seen = Set<SyncRecordKey>()
         while let key = next.popLast() {
             guard seen.insert(key).inserted else { continue }
-            if writtenUnread.contains(key) || key.id.hasPrefix("old-") { return true }
+            if writtenUnread.contains(key) { return true }
             next += about(key, nil)
         }
         return false
@@ -719,6 +755,8 @@ final class SharedPeopleWorld {
     /// a place, or to a chapter's text, from a note on a photo of the partner's, and knows no marks.
     func oldVersionEdits(_ type: SyncRecordType = .placeNote) -> SyncRecordKey? {
         guard let row = own.server.records(of: type).min(by: { $0.id < $1.id }), let photo = zones[Self.partner]!.server.records(of: .mediaItem).filter({ $0.string("ownerAccountID") == Self.partner }).min(by: { $0.id < $1.id }) else { return nil }
+        // It stops syncing once it met a newer format.
+        guard !hasMovedOn else { return nil }
         let key = SyncRecordKey(type, row.string(SyncSchema.idField) ?? row.id), note = SyncRecordKey(.photoNote, "old-\(Int(clock))")
         facts[note] = Fact(maker: Self.me, copyOf: Self.partner)
         photoOf[note] = SyncRecordKey(.mediaItem, photo.string(SyncSchema.idField) ?? photo.id)
@@ -795,6 +833,7 @@ final class SharedPeopleWorld {
         for device in devices { (device.isOnline, device.isOff) = (true, false) }
         for device in mine where device.readableList != nil { _ = try breakOrMendList(device) }
         for zone in zones.values { zone.server.isReachable = true }
+        if isOldAround { oldDevice(isUpdated: true) }
         // Twice nothing new: what a pass learned at its end goes in the next.
         var last = -1, quiet = 0
         for round in 0..<16 {
@@ -872,7 +911,10 @@ final class SharedPeopleWorld {
                 // Sent by a device that could not know: nothing more of it goes.
                 && people(key).isSubset(of: [Self.me, person]) {
                 for (index, device) in mine.enumerated() where text(device.library.record(for: key)) != text(row) {
-                    if isInDoubt(key) { excused("an edit never sent: made without a mark"); continue }
+                    if isInDoubt(key) { excused("an edit never sent: written while the list was unreadable"); continue }
+                    // What a guest is under stays as they have it.
+                    if Self.grows(key.type), !people(key, text: device.library.record(for: key)?.string("text")).isSubset(of: [Self.me, person]) { excused("an edit never sent: a guest is under it"); continue }
+                    if Self.grows(key.type), mine.contains(where: { $0.wasRestored || $0.hadUnreadableList }) { excused("an edit of a text not sent after a restore or an unreadable list"); continue }
                     // Deleted before this zone was read: only a device that knew them there can take them out.
                     if broughtBack.contains(key), device.library.record(for: key) == nil { excused("deleted before the zone was read"); continue }
                     lost("\(name(index)) has \(text(device.library.record(for: key))) for \(key), the zone with \(person) \(text(row))\(old(key, person))")
@@ -895,14 +937,13 @@ final class SharedPeopleWorld {
                     case .mediaItem:
                         belongs = facts[row.key].map { fact in there[root.key] != nil && (fact.copyOf ?? Self.me) == Self.me } == true && zone.owner == Self.me
                             && root.string("ownerAccountID") ?? Self.alias == Self.alias && scope[person]!.contains(root.string("tripID") ?? "")
-                    case .collectionMemory: belongs = root.string("scopeRaw") == "trip" && given(zone, device, device.rows).contains(root.string("scopeKey") ?? "")
+                    case .collectionMemory: belongs = person == Self.partner && root.string("scopeRaw") == "trip" && given(zone, device, device.rows).contains(root.string("scopeKey") ?? "")
                     default: belongs = false
                     }
                     // Back with a restore on a file somebody else has too: nobody knows any more whose copy it is on.
                     if broughtBack.contains(row.key), copies[root.id]?.count ?? 0 > 1 { excused("back with a restore on a file of two people"); continue }
-                    // Words about their chapter were in their zone alone, that ended, and the device that wrote them is gone.
-                    if belongs, everEnded.contains(person), mine.contains(where: \.wasReset), people(row.key).contains(person), root.type == .collectionMemory { excused("not in the new zone: the device that wrote it was set up anew"); continue }
-                    if belongs, isInDoubt(row.key) { excused("never sent: written without a mark"); continue }
+                    if belongs, isInDoubt(row.key) { excused("never sent: written while the list was unreadable"); continue }
+                    if belongs, Self.grows(row.type), mine.contains(where: { $0.wasRestored || $0.hadUnreadableList }) { excused("a text not sent after a restore or an unreadable list"); continue }
                     if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
                 }
             }

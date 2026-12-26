@@ -187,6 +187,8 @@ public final class SyncDeviceRegistry {
     public var ownRecordName: String { SyncDeviceRegistration.recordNamePrefix + deviceID }
     /// The oldest format this build can still write.
     public let oldestWritable: Int
+    /// The newest format anything here needs so far.
+    private(set) var wants: Int
     private let file: URL
     private var saved: Saved
     private var dirty = false
@@ -200,7 +202,8 @@ public final class SyncDeviceRegistry {
         platform: String = SyncDeviceRegistration.currentPlatform,
         appVersion: String,
         reads: Int = SyncFormat.current,
-        oldestWritable: Int = SyncFormat.oldestWritable
+        oldestWritable: Int = SyncFormat.oldestWritable,
+        wants: Int? = nil
     ) {
         self.file = file
         self.deviceID = deviceID
@@ -208,6 +211,7 @@ public final class SyncDeviceRegistry {
         self.appVersion = appVersion
         self.reads = reads
         self.oldestWritable = oldestWritable
+        self.wants = wants ?? reads
         // No file, or one that cannot be read, starts afresh: the device then
         // fetches the zone from its start before it sends anything, which
         // brings back the device list and any newer format.
@@ -365,6 +369,7 @@ public final class SyncDeviceRegistry {
     public func decision(now: Date) -> SyncFormatDecision {
         SyncFormatGate.decide(
             reads: reads,
+            wants: wants,
             oldestWritable: oldestWritable,
             ownDeviceID: deviceID,
             devices: devices,
@@ -398,6 +403,10 @@ public final class SyncDeviceRegistry {
     }
 
     // MARK: This device's entry
+
+    /// Something waits here that only `format` can carry. The zone moves on as
+    /// soon as every device in use reads it.
+    func want(_ format: Int) { wants = max(wants, min(format, reads)) }
 
     /// This device's entry to save in the zone now, and the server's
     /// bookkeeping to quote; nil when the zone's copy is current or nothing

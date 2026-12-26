@@ -354,7 +354,7 @@ final class SharedPeopleCaseTests: XCTestCase {
             partner.save(by(F.ownerAccount, F.memory("m", media: "f", text: "mine", at: 1)))
             partner.pass()
             if isMine { library.write(F.media("f", trip: "t")) } else { x.save(by(guest, F.media("f", trip: "t"))) }
-            if isMarked { list.arrived(F.memory("m", media: "f", text: "mine", at: 1), mark: #"{"on":[]}"#, fromOwnZone: true) }
+            if isMarked { list.arrived(F.memory("m", media: "f", text: "mine", at: 1), mark: #"{"on":[]}"#, from: .ownZone(format: 2), here: nil) }
             for _ in 0..<2 { x.pass() }
             XCTAssertNotNil(library.record(for: SyncRecordKey(.memory, "m")))
             XCTAssertEqual(x.server.records(of: .memory).count, isMarked ? 1 : 0)
@@ -362,7 +362,7 @@ final class SharedPeopleCaseTests: XCTestCase {
     }
 
     /// What this person wrote about a chapter from a note on a photo of
-    /// theirs goes on, also once that photo is gone.
+    /// theirs goes on to the partner, also once that photo is gone. No guest gets such a text.
     func testWordsFromANoteOnMyOwnDeletedPhotoStillGo() throws {
         let note = SyncRecord(type: .photoNote, id: "note", fields: ["mediaID": .reference("p"), "text": .string("n"), "authorAccountID": me, "createdAt": .date(F.at(1)), "updatedAt": .date(F.at(1))])
         let words = SyncRecord(type: .collectionMemory, id: "w", fields: ["scopeRaw": .string("trip"), "scopeKey": .string("t"), "text": .string("a good day"),
@@ -373,7 +373,7 @@ final class SharedPeopleCaseTests: XCTestCase {
             library.remove(SyncRecordKey(.mediaItem, "p"))
             let zone = try Zone(library, list, guests: known, guest: person)
             for _ in 0..<2 { zone.pass() }
-            XCTAssertEqual(zone.server.records(of: .collectionMemory).count, 1, person ?? "the partner")
+            XCTAssertEqual(zone.server.records(of: .collectionMemory).count, person == nil ? 1 : 0, person ?? "the partner")
         }
     }
 

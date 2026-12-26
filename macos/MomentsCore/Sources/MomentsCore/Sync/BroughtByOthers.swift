@@ -17,9 +17,9 @@ public final class BroughtByOthers: @unchecked Sendable {
     private struct Line: Codable {
         var key: String, accounts: [String] = []
         var mark: WordMark?
-        /// Lines of their own: from when on marks are kept, and that the own
-        /// zone was read whole since.
-        static let begun = "begun", ownZoneRead = "own zone read"
+        /// Lines of their own: from when on marks are kept, that the own zone
+        /// was read whole since, and that there is or was a guest.
+        static let begun = "begun", ownZoneRead = "own zone read", guests = "guests"
     }
     /// A file from before the marks, or with a line of a later version, reads as well.
     private struct Read: Decodable {
@@ -31,7 +31,9 @@ public final class BroughtByOthers: @unchecked Sendable {
     private var makers: [String: Set<String>] = [:]
     /// Of this person's own words, by the name of their key (``WordMark``).
     private var marks: [SyncRecordKey: WordMark] = [:]
-    private var hasBegun = false, wasOwnZoneRead = false, hasMissed = false
+    private var hasBegun = false, wasOwnZoneRead = false, hasMissed = false, hadGuests = false
+    /// Today's partner, as the view of their zone says.
+    private var partner: String?
     /// What sees the zones that are open on this device.
     private var views: [Weak] = []
     /// Lines not on disk yet, and where the last whole one there ends.
@@ -76,6 +78,7 @@ public final class BroughtByOthers: @unchecked Sendable {
             hasMissed = FileManager.default.fileExists(atPath: missedFile.path)
             hasBegun = !hasMissed && lines.contains { $0.key == Line.begun }
             wasOwnZoneRead = !hasMissed && lines.contains { $0.key == Line.ownZoneRead }
+            if lines.contains(where: { $0.key == Line.guests }) { hadGuests = true }
             end = UInt64(whole.count)
             return true
         } catch { return false }
@@ -122,7 +125,7 @@ public final class BroughtByOthers: @unchecked Sendable {
         if end > 0, ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0) < end {
             unsaved = Data(makers.sorted { $0.key < $1.key }.flatMap { line(Line(key: $0.key, accounts: $0.value.sorted())) })
             for (key, mark) in marks.sorted(by: { $0.key < $1.key }) { unsaved += line(Line(key: key.description, mark: mark)) }
-            for (name, isSo) in [(Line.begun, hasBegun), (Line.ownZoneRead, wasOwnZoneRead)] where isSo { unsaved += line(Line(key: name)) }
+            for (name, isSo) in [(Line.begun, hasBegun), (Line.ownZoneRead, wasOwnZoneRead), (Line.guests, hadGuests)] where isSo { unsaved += line(Line(key: name)) }
             end = 0
         }
         guard !unsaved.isEmpty else { return }
@@ -156,13 +159,13 @@ public final class BroughtByOthers: @unchecked Sendable {
 
     // MARK: Asking
 
-    /// Stand for somebody the library can't name: who made a tag, and whose
-    /// guest this person is, or anybody at all while the list can't be read.
+    /// Stand for somebody nobody needs to name: who made a tag, and whose
+    /// guest this person is.
     static let unknown = "?", aHost = "?host"
     /// Stands for whomever words without a mark may rest on.
     static let doubt = "?doubt"
-    /// The same for words from before this person ever shared with a guest:
-    /// that can only be today's partner.
+    /// Stands for words written where nothing is known of guests: whom they
+    /// rest on can only be today's partner.
     static let old = "?old"
 
     /// Whether one of these people was behind something that is gone.
@@ -191,7 +194,6 @@ public final class BroughtByOthers: @unchecked Sendable {
             if record.type == .place { continue }
             // This person's own words: what the device they were written on said.
             if isMarked(record, me), !(isWriting && record.key == first.key) {
-                let people = marked(record)
                 // What it was written on may be in less doubt by now, or for this person.
                 if !isWriting, let mark = marks[record.key], !mark.over.isEmpty, reader?.zone(record.key) == nil {
                     found.formUnion(mark.on)
@@ -199,23 +201,26 @@ public final class BroughtByOthers: @unchecked Sendable {
                     for key in mark.over where seen.insert(key).inserted { if let there = lookup(key) { next.append(there) } else { found.formUnion(known(gone: key) ?? [Self.doubt]) } }
                     continue
                 }
-                if people.contains(Self.doubt), let reader, let there = reader.zone(record.key), isMarked(there, me), marks[record.key]?.isKnown(record, to: reader.person, whoHas: there) == true {
+                let people = marked(record)
+                // Whoever has words in doubt already may have what became of them.
+                if people.contains(Self.doubt), !WordMark.grows(record.type), marks[record.key] != nil, let there = reader?.zone(record.key), isMarked(there, me) {
                     found.formUnion(people.subtracting([Self.doubt]))
-                } else if isWriting, people.contains(Self.doubt) {
+                } else if isWriting, people.contains(Self.doubt), !WordMark.grows(record.type) {
                     openWords.insert(record.key)
                     found.formUnion(people.subtracting([Self.doubt]))
                 } else { found.formUnion(people) }
                 continue
             }
-            let noted = makers[record.key.description], maker = record.maker, rests = GuestZoneView.restsOn(record)
+            // Put on anew, whose zone brought it before says nothing.
+            let noted = isWriting && record.key == first.key && WordMark.isPutOn(record.type) ? nil : makers[record.key.description], maker = record.maker, rests = GuestZoneView.restsOn(record)
             if let maker, maker != me, maker != SyncAccountMap.localAlias { found.insert(maker) }
             switch record.type {
             // A photo is whose copy it is now.
             case .mediaItem: continue
-            case .trip: found.formUnion(noted ?? (isOthersTrip(record.id) ? [host(of: record.key) ?? Self.aHost] : []))
+            case .trip: found.formUnion((noted ?? []).union(isOthersTrip(record.id) ? [Self.aHost] : []))
             // Whoever names one last has it.
             case .tag: if maker == nil { found.formUnion(noted ?? [Self.unknown]) }
-            case .mediaTag, .userGroupItem: found.formUnion(noted ?? (maker == nil ? [Self.unknown] : []))
+            case .mediaTag, .userGroupItem: found.formUnion(noted ?? (maker == nil && !isWriting ? [Self.unknown] : []))
             default: found.formUnion(noted ?? [])
             }
             // An earlier version names what it is a version of by its ID alone.
@@ -223,7 +228,7 @@ public final class BroughtByOthers: @unchecked Sendable {
             for key in rests where seen.insert(key).inserted {
                 if let there = lookup(key) { next.append(there); continue }
                 if isOfSome { continue }
-                found.formUnion(known(gone: key) ?? (isWriting ? [Self.doubt] : isRead ? [] : [Self.aHost]))
+                found.formUnion(known(gone: key) ?? (isWriting || !isRead ? [Self.doubt] : []))
             }
         }
         return found
@@ -234,11 +239,7 @@ public final class BroughtByOthers: @unchecked Sendable {
     private var openWords = Set<SyncRecordKey>()
 
     private func known(gone key: SyncRecordKey) -> Set<String>? {
-        marks[key].map { $0.on.union($0.isSure && $0.over.isEmpty && $0.unknownEdits.isEmpty ? [] : [Self.doubt]) } ?? makers[key.description]
-    }
-
-    private func host(of trip: SyncRecordKey) -> String? {
-        views.lazy.compactMap(\.view).first { $0.zone(trip) != nil }?.otherAccountID
+        marks[key].map { $0.on.union($0.isKnown ? [] : [Self.doubt]) } ?? makers[key.description]
     }
 
     // MARK: This person's own words
@@ -249,11 +250,10 @@ public final class BroughtByOthers: @unchecked Sendable {
         return maker == me || maker == SyncAccountMap.localAlias
     }
 
-    private func marked(_ record: SyncRecord) -> Set<String> {
-        // That there was no guest, another device may know better.
-        guard let mark = marks[record.key], wasOwnZoneRead || !mark.on.contains(Self.old) else { return [Self.doubt] }
-        return mark.holds(for: record) ? mark.on : mark.on.union([Self.doubt])
-    }
+    private func marked(_ record: SyncRecord) -> Set<String> { marks[record.key].map { $0.on.union($0.isKnown ? [] : [Self.doubt]) } ?? [Self.doubt] }
+
+    /// For tests.
+    func mark(of key: SyncRecordKey) -> WordMark? { lock.withLock { marks[key] } }
 
     private func set(_ mark: WordMark, _ key: SyncRecordKey) {
         guard marks[key] != mark else { return }
@@ -273,21 +273,31 @@ public final class BroughtByOthers: @unchecked Sendable {
         }
     }
 
+    /// Whether something was written that is not noted yet.
+    private func isNews(_ record: SyncRecord) -> Bool {
+        guard let mark = marks[record.key] else { return true }
+        return WordMark.grows(record.type) ? mark.source != record.string("sourceNoteID") : WordMark.stamp(record) != mark.put
+    }
+
     private func note(written record: SyncRecord, _ me: String, _ isOthersTrip: (String) -> Bool, _ lookup: (SyncRecordKey) -> SyncRecord?) {
-        let known = marks[record.key]
-        if known != nil, WordMark.isWrittenOnce(record.type) { return }
+        let grows = WordMark.grows(record.type), known = marks[record.key], isNews = isNews(record)
+        if !isNews, !grows { return }
+        var mark = known ?? WordMark(), on = Set<String>()
         openWords = []
-        var mark = known ?? WordMark(), on = find(record, me, isOthersTrip, true, isWriting: true, lookup)
-        if WordMark.followsEdits(record.type) { if !openWords.isEmpty { on.insert(Self.doubt) } } else { mark.over.formUnion(openWords) }
-        // Words that lost a conflict: of which edit, their date says.
-        if record.type == .memoryRevision, SyncMerger.isConflictReason(record.string("reason")),
-           let of = GuestZoneView.restsOn(record).first(where: { WordMark.followsEdits($0.type) && lookup($0) != nil }), marks[of]?.edits.contains(WordMark.edit(record)) != true { on.insert(Self.doubt) }
-        let isKnown = hasBegun && on.isDisjoint(with: [Self.doubt, Self.aHost]), edit = WordMark.edit(record)
-        mark.on.formUnion(on.subtracting([Self.doubt, Self.aHost]))
-        if WordMark.followsEdits(record.type) {
-            // It may still hold what an edit without a mark put there.
-            if !isKnown { if !mark.edits.contains(edit) { mark.unknownEdits.insert(edit) } } else if mark.unknownEdits.isEmpty { mark.edits.insert(edit) } else { mark.written.insert(edit) }
-        } else if !isKnown { mark.isSure = false }
+        if !grows {
+            // Put on anew, it is on what is there now.
+            mark = WordMark(over: [], source: WordMark.source(record), put: WordMark.stamp(record), inOwnZone: known?.inOwnZone)
+            on = find(record, me, isOthersTrip, true, isWriting: true, lookup)
+        } else {
+            mark.source = record.string("sourceNoteID")
+            if known == nil || isNews && mark.source != nil { on = find(record, me, isOthersTrip, true, isWriting: true, lookup) }
+            // It may be an earlier version that was brought back.
+            for (key, version) in marks where key.type == .memoryRevision && version.source == record.id { on.formUnion(version.on.union(version.isKnown ? [] : [Self.doubt])) }
+        }
+        mark.over = openWords
+        if grows, !openWords.isEmpty || on.contains(Self.doubt) { (mark.isSure, mark.over) = (false, []) }
+        if !hasBegun || on.contains(Self.doubt) { mark.isSure = false }
+        mark.on.formUnion(on.subtracting([Self.doubt]))
         set(mark, record.key)
     }
 
@@ -308,15 +318,61 @@ public final class BroughtByOthers: @unchecked Sendable {
     }
 
     /// Something of this person's came from a zone, before the library has it.
-    func arrived(_ record: SyncRecord, mark wire: String?, fromOwnZone: Bool, from person: String? = nil) {
+    /// `here`: what the library has.
+    func arrived(_ record: SyncRecord, mark wire: String?, from origin: WordMark.Origin, here: SyncRecord?) {
         lock.withLock {
             guard WordMark.isMarked(record.type) else { return }
             guard read() else { return miss() }
-            var mark = marks[record.key] ?? WordMark(isSure: WordMark.followsEdits(record.type))
-            mark.take(record, wire, fromOwnZone: fromOwnZone, from: person)
+            var mark = marks[record.key] ?? WordMark()
+            mark.take(record, wire, from: origin, here: here, isNew: marks[record.key] == nil)
             set(mark, record.key)
             try? write()
         }
+    }
+
+    /// There is a guest, or this person is one: from now on what this list
+    /// never saw may rest on them. Say it at each launch, also while the list
+    /// can't be read. A view of a guest's zone says it as well.
+    public func guestsBegan() {
+        lock.withLock {
+            guard !hadGuests else { return }
+            hadGuests = true
+            guard read() else { return }
+            unsaved += line(Line(key: Line.guests))
+            try? write()
+        }
+    }
+
+    func isShared(withPartner account: String?) { lock.withLock { partner = account } }
+
+    /// Whether a record may go only where every device knows of guests
+    /// (``SyncFormat/guests``): one that does not hands all it gets to today's partner.
+    func needsNewFormat(_ record: SyncRecord, me: String) -> Bool {
+        lock.withLock {
+            let isReadable = read()
+            guard hadGuests else { return false }
+            let plain: Set<String> = [me, SyncAccountMap.localAlias, Self.old, Self.unknown, partner ?? Self.old]
+            func isGuests(_ key: SyncRecordKey) -> Bool { makers[key.description].map { !$0.isSubset(of: plain) } ?? !isReadable }
+            // Somebody's tag, or one put on by them, on this person's photo, and what points at a photo or chapter of theirs.
+            if [.tag, .mediaTag, .userGroupItem].contains(record.type), !isMarked(record, me) { return record.maker.map { !plain.contains($0) } ?? isGuests(record.key) }
+            if record.type == .trip {
+                let days = record.string("splitOverrideDayKeys")
+                if GuestZoneView.cover(days, mayName: { !isGuests(SyncRecordKey(.mediaItem, $0)) }) != days { return true }
+                return record.string("mergeOverrideID").map { isGuests(SyncRecordKey(.trip, $0)) } == true
+            }
+            for field in record.type.spec.references where field.target == .trip && record.type != .mediaItem {
+                if let trip = record.string(field.name), isGuests(SyncRecordKey(.trip, trip)) { return true }
+            }
+            guard isMarked(record, me) else { return false }
+            guard isReadable, let mark = marks[record.key] else { return true }
+            return !mark.isKnown || !mark.on.isSubset(of: plain)
+        }
+    }
+
+    /// This person's words about chapters of people whose guest they are, by
+    /// ID. They go into no zone but the own one, which has not that chapter.
+    public var wordsAboutHosts: Set<String> {
+        lock.withLock { read() ? Set(marks.lazy.filter { $0.key.type == .collectionMemory && $0.value.on.contains(Self.aHost) }.map(\.key.id)) : [] }
     }
 
     /// The marks begin: what is in the library now was written before. All
@@ -328,7 +384,11 @@ public final class BroughtByOthers: @unchecked Sendable {
         lock.withLock {
             guard read() else { return miss() }
             guard !hasBegun else { return }
-            noteUnknown(records, me, on: everHadGuests || hasMissed ? nil : Self.old)
+            if everHadGuests, !hadGuests {
+                hadGuests = true
+                unsaved += line(Line(key: Line.guests))
+            }
+            noteUnknown(records, me)
             hasBegun = true
             unsaved += line(Line(key: Line.begun))
             do { try write() } catch { return }
@@ -343,17 +403,16 @@ public final class BroughtByOthers: @unchecked Sendable {
     public func libraryWasReplaced(_ records: [SyncRecord], me: String) {
         lock.withLock {
             guard read() else { return miss() }
-            noteUnknown(records, me, on: nil)
+            noteUnknown(records, me)
             try? write()
         }
     }
 
-    private func noteUnknown(_ records: [SyncRecord], _ me: String, on: String?) {
+    private func noteUnknown(_ records: [SyncRecord], _ me: String) {
         for record in records where isMarked(record, me) {
-            var mark = marks[record.key] ?? WordMark(on: Set([on].compactMap { $0 }), isSure: on != nil || WordMark.followsEdits(record.type))
-            if marks[record.key] == nil, on != nil, WordMark.followsEdits(record.type) { mark.edits = [WordMark.edit(record)] }
-            mark.take(record, nil, fromOwnZone: false)
-            set(mark, record.key)
+            if marks[record.key] == nil || WordMark.isPutOn(record.type) && isNews(record) {
+                set(WordMark(on: hadGuests ? [] : [Self.old], isSure: !hadGuests, source: WordMark.source(record), put: WordMark.stamp(record)), record.key)
+            } else if WordMark.grows(record.type) { marks[record.key]!.source = record.string("sourceNoteID") }
         }
     }
 
@@ -372,13 +431,17 @@ public final class BroughtByOthers: @unchecked Sendable {
     }
 
     /// Whether the own zone should be sent the record for its mark alone.
-    func isOwed(_ record: SyncRecord) -> Bool { WordMark.isMarked(record.type) && lock.withLock { read() && marks[record.key]?.isOwed(for: record) == true } }
+    func isOwed(_ record: SyncRecord) -> Bool { WordMark.isMarked(record.type) && lock.withLock {
+        // Words from before the marks say as much without one.
+        guard read(), let mark = marks[record.key], mark.on != [Self.old], let wire = mark.wire(for: record) else { return false }
+        return wire != mark.inOwnZone
+    } }
     func wire(for record: SyncRecord) -> String? { lock.withLock { read() ? marks[record.key]?.wire(for: record) : nil } }
     /// The own zone took a save, and has this mark now.
     func wasSent(_ key: SyncRecordKey, mark wire: String?) {
         lock.withLock {
             guard read(), var mark = marks[key] else { return }
-            mark.inOwnZone = WordMark.people(in: wire)
+            mark.inOwnZone = wire
             set(mark, key)
             try? write()
         }
@@ -396,12 +459,7 @@ public final class BroughtByOthers: @unchecked Sendable {
             let isRead = read()
             // Written here, and the app ended before it was noted.
             if isRead, hasBegun {
-                let written = records.filter { record in
-                    guard isMarked(record, me) else { return false }
-                    guard let mark = marks[record.key] else { return true }
-                    let edit = WordMark.edit(record)
-                    return WordMark.followsEdits(record.type) && !mark.edits.contains(edit) && !mark.unknownEdits.contains(edit) && !mark.written.contains(edit)
-                }
+                let written = records.filter { isMarked($0, me) && isNews($0) }
                 for record in written.sorted(by: { ($0.type.uploadRank, $0.key) < ($1.type.uploadRank, $1.key) }) { note(written: record, me, isOthersTrip) { byKey[$0] } }
             }
             if isRead { settle(byKey, me) }

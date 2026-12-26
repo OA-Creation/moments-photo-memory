@@ -136,8 +136,8 @@ public class SharedZoneView: SyncLocalStore {
 
     /// Words of this person from this zone say nothing of whom they rest on:
     /// their own zone does.
-    func noteArrival(_ incoming: SyncRecord) {
-        if isMe(incoming.maker) { brought.arrived(incoming, mark: nil, fromOwnZone: false, from: otherAccountID) }
+    func noteArrival(_ incoming: SyncRecord, from origin: WordMark.Origin) {
+        if isMe(incoming.maker) { brought.arrived(incoming, mark: nil, from: origin, here: library.record(for: incoming.key)) }
     }
 
     /// Whether the other person is behind a record. While that is in doubt,
@@ -168,7 +168,7 @@ public class SharedZoneView: SyncLocalStore {
     /// This person's words on their own copy of a file that is here as another
     /// person's. Whom that copy is shared with, only a device that has it knows.
     func isOnAbsentOwnCopy(_ row: SyncRecord) -> Bool {
-        guard WordMark.isMarked(row.type), WordMark.isWrittenOnce(row.type), isMe(row.maker), everybody(behind: row).isEmpty, let photo = photo(of: row, here) else { return false }
+        guard WordMark.isMarked(row.type), !WordMark.grows(row.type), !WordMark.isPutOn(row.type), isMe(row.maker), everybody(behind: row).isEmpty, let photo = photo(of: row, here) else { return false }
         return !isMe(photo.maker)
     }
 
