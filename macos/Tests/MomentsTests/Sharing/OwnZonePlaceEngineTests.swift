@@ -258,6 +258,9 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     func testAMoveThatAReadMissedHoldsThePhotoUntilItIsRead() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let engine = try await settledEngine(fake)
+        // Noted by the reads that settled it; from here on as on a new Mac.
+        let noted: URL = await engine.testOwnLibraryReadFile
+        XCTAssertNoThrow(try FileManager.default.removeItem(at: noted), "a read that missed nothing was not noted")
         let found = await engine.testCoordinator(for: .own)
         let own = try XCTUnwrap(found)
         let photo = SyncRecordKey(.mediaItem, "photo")
@@ -288,6 +291,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         try await read(1, missed: [name])
         XCTAssertEqual(own.completedReads, before + 1, "one broken record does not stop the rest")
         XCTAssertEqual(own.unreadPhotos, [photo])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: noted.path), "a folder import would take the missed photo for a new one")
         try await read(2)
         XCTAssertEqual(own.unreadPhotos, [photo], "a read that brought nothing new lets nothing go")
         await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
@@ -308,6 +312,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         fake.unreadable.withLock { $0 = [] }
         try await again.testEndIncrementalRead(for: .own)
         XCTAssertTrue(ownAgain.unreadPhotos.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: noted.path), "everything of the own zone is here")
         let trips = try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).map(\.tripID)
         XCTAssertEqual(trips, ["t-private"], "read by name")
         for _ in 0..<4 { await pass(again) }

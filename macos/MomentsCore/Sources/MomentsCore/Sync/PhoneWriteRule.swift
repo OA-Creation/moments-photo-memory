@@ -999,7 +999,7 @@ public final class PhoneSyncWriter {
         evidenceDirty = true
     }
 
-    // Same checksum, two libraries. The partner parent deliberately never
+    // One ID in two libraries (folder photos from before `FolderPhotoID`). The partner parent deliberately never
     // becomes a base here. Remember its references across pages and restarts.
     func recordPartnerPhoto(_ row: SyncRecord, recordName: String) {
         evidence.partnerPhotos[row.id] = .init(recordName: recordName, placeID: row.string("placeID"))
