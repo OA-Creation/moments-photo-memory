@@ -3463,8 +3463,10 @@ final class SharingController {
         }
 
         for memory in try context.fetch(FetchDescriptor<CollectionMemory>()) {
-            let fromRemovedNote = memory.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
             let isPartner = !AuthorNames.isLocal(memory.authorAccountID)
+            // This person's own line stays once they rewrote it.
+            let source = isPartner ? memory.sourceNoteID : memory.aiNoteID
+            let fromRemovedNote = source.map(removedPhotoNoteIDs.contains) == true
             let shouldRemove: Bool
             if fromRemovedNote {
                 shouldRemove = true
@@ -3486,7 +3488,7 @@ final class SharingController {
         }
 
         for note in try context.fetch(FetchDescriptor<PlaceNote>()) {
-            let fromRemovedNote = note.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
+            let fromRemovedNote = note.aiNoteID.map(removedPhotoNoteIDs.contains) == true
             let orphanPartner = !AuthorNames.isLocal(note.authorAccountID) && !survivingPlaceKeys.contains(note.placeKey)
             if fromRemovedNote || orphanPartner {
                 context.delete(note)

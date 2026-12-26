@@ -327,6 +327,32 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         )
     }
 
+    /// A text that must stay private shows on the page beside a typed one: its
+    /// words may not move into the typed one, which can be shared.
+    func testAnEditStaysInTheTextThatWasShown() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built = await waitUntil { await session.shelf.refresh() && session.shelf.isBuilt }
+        XCTAssertTrue(built)
+        let context = session.container.mainContext
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for day in ["2026-12-11", "2026-08-14"] {
+            context.insert(CollectionMemory(id: "typed-\(day)", scope: .day, scopeKey: day, text: "Typed", createdAt: start))
+            context.insert(CollectionMemory(id: "made-\(day)", scope: .day, scopeKey: day, text: "Made", createdAt: start.addingTimeInterval(60), sourceNoteID: "n1"))
+        }
+        try context.save()
+        func rows(_ day: String) throws -> [String: String] {
+            let all: [CollectionMemory] = try context.fetch(FetchDescriptor<CollectionMemory>()).filter { $0.scopeKey == day }
+            return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.text) })
+        }
+
+        XCTAssertEqual(session.actions.recentDayMemories()["2026-12-11"], "Made")
+        XCTAssertTrue(session.actions.saveRecentDayMemory("Made, changed", for: "2026-12-11"))
+        XCTAssertEqual(try rows("2026-12-11"), ["made-2026-12-11": "Made, changed"])
+
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: "2026-08-14", text: "Made, changed", memoryID: "made-2026-08-14"))
+        XCTAssertEqual(try rows("2026-08-14"), ["typed-2026-08-14": "Typed", "made-2026-08-14": "Made, changed"])
+    }
+
     func testRecentDayMemoryAndReadStateSyncViaSwiftData() async throws {
         var recordedSaves: [Set<SyncRecordKey>] = []
         let session = try PhoneSession.openInMemory(

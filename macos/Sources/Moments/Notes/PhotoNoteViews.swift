@@ -325,7 +325,7 @@ private struct PhotoPlaceDescriptionButton: View {
     @State private var showingDescription = false
 
     private var describedByNoteID: String? {
-        describing.filter { AuthorNames.isLocal($0.authorAccountID) }.compactMap(\.sourceNoteID).last
+        describing.filter { AuthorNames.isLocal($0.authorAccountID) }.sorted { $0.updatedAt < $1.updatedAt }.compactMap(\.aiNoteID).last
     }
 
     var body: some View {
@@ -408,7 +408,7 @@ struct CollectionMemoryLines: View {
                             .font(.caption)
                             .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
                         // Put here by AI from a photo's memory.
-                        if let noteID = memory.sourceNoteID, isOwn {
+                        if let noteID = memory.aiNoteID, isOwn {
                             AIAddedMark {
                                 notes.undo(noteID: noteID, context: modelContext)
                             }

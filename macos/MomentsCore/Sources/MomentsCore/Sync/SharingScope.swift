@@ -208,6 +208,34 @@ public enum SharingScopeResolver {
         return included
     }
 
+    /// Whether this person's text waits because the photo note it was made
+    /// from is not on a shared photo. A text about a day, a place or a chapter
+    /// that names its source is new to the partner only when that note's photo
+    /// is shared, whatever else is shared of the day or place; so is an earlier
+    /// version of it. A source this device does not know (not read yet, or
+    /// gone) counts as not shared. What the zone already has stays there: only
+    /// new words wait. A text without a source follows its day or place.
+    ///
+    /// The one rule for the Mac (`SyncCoordinator`) and the iPhone
+    /// (``PhoneWriteRule``); each says what it knows as shared.
+    static func waitsForItsSource(
+        _ record: SyncRecord, find: (SyncRecordKey) -> SyncRecord?, photoIsShared: (SyncRecordKey) -> Bool
+    ) -> Bool {
+        switch record.type {
+        case .placeNote, .collectionMemory:
+            guard let source = record.string("sourceNoteID") else { return false }
+            guard let photo = find(SyncRecordKey(.photoNote, source))?.string("mediaID") else { return true }
+            return !photoIsShared(SyncRecordKey(.mediaItem, photo))
+        case .memoryRevision:
+            return record.anchorKeys().contains { (key: SyncRecordKey) -> Bool in
+                guard key.type == .placeNote || key.type == .collectionMemory, let text = find(key) else { return false }
+                return waitsForItsSource(text, find: find, photoIsShared: photoIsShared)
+            }
+        default:
+            return false
+        }
+    }
+
     /// The same normalization as `PlaceNote.key(for:)` in the app.
     public static func placeNoteKey(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
