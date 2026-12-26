@@ -246,7 +246,7 @@ final class MomentsImportUITests: XCTestCase {
                 .appendingPathComponent("moments-ui-import-wait-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: storeDirectory) }
-            let app = launch(storeDirectory: storeDirectory, language: line.language, extra: ["-MomentsUITestLibraryComing"])
+            let app = launch(storeDirectory: storeDirectory, language: line.language, extra: ["-MomentsUITestLibraryComing", "YES"])
             XCTAssertTrue(openImportPanel(small, in: app), "The folder panel did not open")
             XCTAssertTrue(text(in: app, containing: line.words).waitForExistence(timeout: timeout), "The import does not say what it waits for")
             capture(app, named: "import-wait-\(line.language)-evidence")
@@ -614,8 +614,8 @@ final class MomentsImportUITests: XCTestCase {
         pathField.typeKey(.return, modifierFlags: [])
 
         guard panel.waitForExistence(timeout: timeout) else { return false }
-        // The app's own button title, in English or Chinese.
-        let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import", "导入"], ["Import", "导入"])
+        // The app's own button title, in English, Chinese or German.
+        let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import", "导入", "Importieren"], ["Import", "导入", "Importieren"])
         let chooseButton = panel.buttons.matching(titled).firstMatch
         guard chooseButton.waitForExistence(timeout: timeout) else { return false }
         beforeChoosing?(panel)
