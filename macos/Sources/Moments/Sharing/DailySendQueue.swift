@@ -25,6 +25,19 @@ enum DailySendError: Error, Equatable, Sendable {
         case .dispatchFailed(let code): return code
         }
     }
+
+    /// The failed send's line in the log: fixed names only, so nothing of the
+    /// photo or its words can get in.
+    var failureEvent: StaticString {
+        switch self {
+        case .featureDisabled: return "daily-send-failed:flag-off"
+        case .invalidDraftID, .duplicateDraftID, .invalidRecipients: return "daily-send-failed:draft"
+        case .previewRenderFailed: return "daily-send-failed:no-picture"
+        case .targetSlotUnavailable: return "daily-send-failed:no-slot"
+        case .persistenceFailed: return "daily-send-failed:not-saved"
+        case .dispatchFailed: return "daily-send-failed:dispatch"
+        }
+    }
 }
 
 /// Source image handed to ``DailySendQueue``; always redrawn via ``SharedPreview``
@@ -550,17 +563,17 @@ final class DailySendQueue {
     private func performCommit(draft: DailySendDraft, imageSource: DailySendImageSource?) async {
         guard !Task.isCancelled else { return }
         guard isDailyCirclesEnabled() else {
-            finishCommitFailure(draftID: draft.id, reason: DailySendError.featureDisabled.reasonCode)
+            finishCommitFailure(draftID: draft.id, error: .featureDisabled)
             return
         }
         guard let imageSource else {
-            finishCommitFailure(draftID: draft.id, reason: DailySendError.previewRenderFailed.reasonCode)
+            finishCommitFailure(draftID: draft.id, error: .previewRenderFailed)
             return
         }
         let rendered = await imageSource.renderScrubbedPreview()
         guard !Task.isCancelled else { return }
         guard let rendered else {
-            finishCommitFailure(draftID: draft.id, reason: DailySendError.previewRenderFailed.reasonCode)
+            finishCommitFailure(draftID: draft.id, error: .previewRenderFailed)
             return
         }
         do {
@@ -575,19 +588,20 @@ final class DailySendQueue {
             onCommitted?(draft, sentMap)
         } catch let error as DailySendError {
             guard !Task.isCancelled else { return }
-            finishCommitFailure(draftID: draft.id, reason: error.reasonCode)
+            finishCommitFailure(draftID: draft.id, error: error)
         } catch {
             guard !Task.isCancelled else { return }
-            finishCommitFailure(draftID: draft.id, reason: "dispatchFailed")
+            finishCommitFailure(draftID: draft.id, error: .dispatchFailed("dispatchFailed"))
         }
     }
 
-    private func finishCommitFailure(draftID: String, reason: String) {
+    private func finishCommitFailure(draftID: String, error: DailySendError) {
+        let reason: String = error.reasonCode
         _ = stateMachine.handle(.markFailed(draftID: draftID, reason: reason))
         updateStatus(draftID: draftID, to: .failed(reason: reason))
         syncObservableState(monotonicNow: clock.monotonicNow())
         persistUnsentCountdownStore()
-        MomentsLog.notice(.sharing, "daily-send-failed")
+        MomentsLog.notice(.sharing, error.failureEvent)
     }
 
     private func syncObservableState(monotonicNow: TimeInterval) {
