@@ -74,8 +74,8 @@ extension DrawnFilmPlayer.Reel {
     }
 }
 
-/// The photos a film shows, from images already on this device: nothing is
-/// downloaded for them. One that was deleted is an empty print.
+/// The photos a film shows: images on this device, or fetched small from the
+/// person's own iCloud. One that was deleted, or did not come, is an empty print.
 actor DrawnFilmPrints {
     static let pixels = 1280
 
@@ -83,9 +83,13 @@ actor DrawnFilmPrints {
     private let thumbnails: ThumbnailCache
     /// Of the film read last, which is read again with every new shot.
     private var made: [String: Data] = [:]
+    /// After a photo did not come, playing does not wait for iCloud again so soon.
+    private var fetchesAgain: ContinuousClock.Instant = .now
+    private let patience: Duration
 
-    init(container: ModelContainer, thumbnails: ThumbnailCache) {
+    init(container: ModelContainer, thumbnails: ThumbnailCache, patience: Duration = .seconds(10)) {
         self.container = container
+        self.patience = patience
         self.thumbnails = thumbnails
     }
 
@@ -93,14 +97,20 @@ actor DrawnFilmPrints {
         let context = ModelContext(container)
         let items: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
         let sources: [ThumbnailSource] = items.filter { $0.deletedAt == nil }.map { ThumbnailSource(item: $0) }
-        var jpegs: [String: Data] = [:]
-        for source in sources {
-            if let before = made[source.id] {
-                jpegs[source.id] = before
-            } else if let image = await thumbnails.lookImage(for: source, width: Self.pixels, height: Self.pixels) {
-                jpegs[source.id] = ChapterCoverLooks.jpeg(image, maximumPixels: Self.pixels)
+        var jpegs: [String: Data] = made.filter { (id: String, _: Data) -> Bool in sources.contains { $0.id == id } }
+        let missing: [ThumbnailSource] = sources.filter { jpegs[$0.id] == nil }
+        let patience: Duration = fetchesAgain <= .now ? self.patience : .zero
+        let thumbnails: ThumbnailCache = self.thumbnails
+        await withTaskGroup(of: (id: String, jpeg: Data?).self) { group in
+            for source in missing {
+                group.addTask {
+                    let image: CGImage? = await thumbnails.filmImage(for: source, width: Self.pixels, height: Self.pixels, patience: patience)
+                    return (source.id, image.flatMap { ChapterCoverLooks.jpeg($0, maximumPixels: Self.pixels) })
+                }
             }
+            for await one in group { jpegs[one.id] = one.jpeg }
         }
+        if patience > .zero, !Task.isCancelled, jpegs.count < sources.count { fetchesAgain = .now + .seconds(30) }
         made = jpegs
         return jpegs
     }

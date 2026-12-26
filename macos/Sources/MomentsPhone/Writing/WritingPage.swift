@@ -3438,7 +3438,6 @@ struct WritingPage: View {
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
         let capturedID = activePhotoID
-        let snapshotImage = currentDisplayUIImage(for: capturedID)
         let draft = DailySendDraft(
             recipients: targets,
             remarkText: remark,
@@ -3450,7 +3449,16 @@ struct WritingPage: View {
         )
         let names = state.selectedSharedOptions.map(\.name)
         let initials = WritingQuickSendActions.bannerAvatarInitials(for: state.selectedSharedOptions)
-        let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
+        let viewport = WritingComposerMetrics.mediaViewportDimensions(
+            screenWidth: Double(fixedWindowSize.width), screenHeight: Double(fixedWindowSize.height)
+        )
+        let source = DailySendImageSource.photo(
+            id: capturedID,
+            longEdgePixels: PhoneThumbnails.quantizedScreenLongEdge(
+                for: CGSize(width: viewport.width, height: viewport.height), scale: displayScale
+            ),
+            deck: localDeck, thumbnails: thumbnails, shelf: shelf
+        )
         switch quickSend.enqueueSend(
             draft: draft, imageSource: source,
             recipientNames: names, avatarInitials: initials,

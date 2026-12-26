@@ -23,6 +23,7 @@ final class DrawnFilmTourUITests: PhoneTourCase {
         stop("09", "有一段没画好", scene: "broken", shows: "drawnFilm.part.s04")
         stop("10", "字体放大", scene: "done", shows: "drawnFilm.save",
              more: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        stop("11", "没能取到照片", scene: "away", shows: "drawnFilm.obstacle")
     }
 
     private func stop(_ id: String, _ title: String, scene: String, shows identifier: String, more: [String] = []) {

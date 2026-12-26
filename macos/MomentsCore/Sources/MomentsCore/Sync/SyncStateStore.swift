@@ -125,6 +125,8 @@ public final class SyncStateStore {
     public let scaleEnabled: Bool
     public let maxResidentShards: Int
     private let fileManager = FileManager.default
+    /// What the file of drops holds (``Dropped``).
+    private(set) var droppedOnDisk = Dropped()
     private var baseLRU = ShardLRU<[String: BaseEntry]>()
     private var baseIndex: [SyncRecordKey: BaseMeta]?
     private var nonLocalMediaCount = 0
@@ -269,6 +271,7 @@ public final class SyncStateStore {
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
+    private static let droppedFileName = "dropped.json"
     private static let keptWordsFileName = "kept-words.json"
     private static let sameFileFileName = "same-file-as-theirs.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
@@ -372,7 +375,7 @@ public final class SyncStateStore {
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
-        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
+        takenOutFileName, deletedHereFileName, heldBackFileName, droppedFileName, authorizedZoneRemovalsFileName,
         firstSavesFileName, sameFileFileName
     ]
 
@@ -659,6 +662,30 @@ public final class SyncStateStore {
         } else {
             try save(keys.sorted(), to: Self.heldBackFileName)
         }
+    }
+
+    /// What fetches took out of this zone and no finished fetch has settled.
+    struct Dropped: Codable, Equatable {
+        var keys = Set<SyncRecordKey>()
+        /// The list, or that of the held-back keys, could not be read once,
+        /// and nothing has made up for it yet.
+        var unread = false
+    }
+
+    func loadDropped() -> Dropped {
+        func isDamaged<T: Decodable>(_ name: String, _ type: T.Type) -> Bool {
+            fileManager.fileExists(atPath: folder.appendingPathComponent(name).path) && load(type, from: name) == nil
+        }
+        droppedOnDisk = load(Dropped.self, from: Self.droppedFileName) ?? Dropped()
+        var found = droppedOnDisk
+        if isDamaged(Self.droppedFileName, Dropped.self) || isDamaged(Self.heldBackFileName, [SyncRecordKey].self) { found.unread = true }
+        if found.unread, !droppedOnDisk.unread { try? saveDropped(found) }
+        return found
+    }
+
+    func saveDropped(_ dropped: Dropped) throws {
+        if dropped == Dropped() { try removeIfPresent(folder.appendingPathComponent(Self.droppedFileName)) } else { try save(dropped, to: Self.droppedFileName) }
+        droppedOnDisk = dropped
     }
 
     /// Keys of the partner's words that stay on the owner's devices though the
@@ -1222,6 +1249,7 @@ public final class SyncStateStore {
     /// Forget everything this account synced. Local photos and memories are
     /// not touched; they live in the app's own store.
     public func reset() throws {
+        droppedOnDisk = Dropped()
         baseLRU.removeAll()
         onBaseChanged?(nil, nil)
         baseIndex = nil

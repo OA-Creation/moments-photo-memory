@@ -635,6 +635,8 @@ final class FakeAI: @unchecked Sendable {
     private(set) var waits: [Int] = []
     private(set) var seen: [[String]] = []
     private var isTakenAway = false
+    /// No photo can go: its picture did not come, or none is left.
+    var hasNoPhotos = false
     var cannotLook = false
     var takesAwayAfterFirst = false
     var detail = "broken is not defined"
@@ -660,7 +662,8 @@ final class FakeAI: @unchecked Sendable {
                 DrawnFilmSource.Photo(id: "photo-1", isDeleted: isTakenAway, dayKey: "2026-01-02", words: [DrawnFilmSource.Words(isOwn: true, text: "雪落在围巾上")]),
                 DrawnFilmSource.Photo(id: "photo-2", dayKey: "2026-01-03"),
             ])
-            return DrawnFilmDrawing.Material(packet: DrawnFilmPacket.make(source, keeping: codes), pictures: ["p1": Self.picture(1), "p2": Self.picture(2)])
+            let unreadable: Set<String> = hasNoPhotos ? ["photo-1", "photo-2"] : []
+            return DrawnFilmDrawing.Material(packet: DrawnFilmPacket.make(source, unreadable: unreadable, keeping: codes), pictures: ["p1": Self.picture(1), "p2": Self.picture(2)])
         }
     }
 

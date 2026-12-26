@@ -164,7 +164,21 @@ public final class SyncCoordinator {
     private var unsettledPlaces: [SyncRecordKey: Int] = [:]
     /// Records dropped by this zone during the current fetch while another
     /// zone held them; settled by ``settleDroppedAfterFetch(wasDeleted:)``.
+    /// Held back like ``heldBackKeys`` until then. On disk before the server
+    /// versions go: a fetch may stop partway, and what it took out must not
+    /// look new here after a restart.
     private var droppedDuringFetch = Set<SyncRecordKey>()
+    /// What this zone took out could not be read back. It is not nothing:
+    /// until the next look at the library, no record that this zone is not
+    /// known to have goes out.
+    private var dropsUnread = false
+    /// What is shared only through a trip this zone dropped: a photo added to
+    /// it since, its place, a note about the trip.
+    private var restsOnDropped = Set<SyncRecordKey>()
+    /// Whether this zone dropped a trip at all, and whether it did since
+    /// ``restsOnDropped`` was worked out.
+    private var hasDroppedTrips = false
+    private var droppedTripSinceScope = false
     /// Records dropped by this zone while another zone holds them, held back
     /// from being re-uploaded to this zone across relaunches.
     public private(set) var heldBackKeys: Set<SyncRecordKey>
@@ -525,6 +539,12 @@ public final class SyncCoordinator {
         self.maybeSentDeletes = Set(pending.keys(for: .delete))
         self.savedDeletes = maybeSentDeletes
         self.heldBackKeys = state.loadHeldBackKeys()
+        let dropped = state.loadDropped()
+        // With a server version still here, the drop was not saved whole and
+        // the fetch brings it again, or the record is back in the zone.
+        self.droppedDuringFetch = dropped.keys.filter { !state.hasBase(for: $0) }
+        // Nobody else sees the own zone, and a drop there means deleted.
+        self.dropsUnread = dropped.unread && space != .own
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
         if space == .shared {
             self.writtenFirstSaves = state.loadFirstSaves()
@@ -538,6 +558,8 @@ public final class SyncCoordinator {
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
+        self.hasDroppedTrips = droppedKeys.contains { $0.type == .trip }
+        self.droppedTripSinceScope = hasDroppedTrips
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
@@ -723,6 +745,7 @@ public final class SyncCoordinator {
     /// own zone holds the photo where it is here: its answer is where moves
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
+        if !deleting, waitsForDroppedTrip(key) { return true }
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key), !ownZone.isMissing() else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting {
@@ -740,7 +763,7 @@ public final class SyncCoordinator {
         // will not have it again before it is shared.
         guard let known = ownZone.version(photoKey) else { return ownZoneDropped?(photoKey) != true }
         // Words on a photo that left the zone go back only with the photo.
-        if key != photoKey, heldBackKeys.contains(photoKey), !pending.hasPendingSave(photoKey) { return true }
+        if key != photoKey, hasDropped(photoKey), !pending.hasPendingSave(photoKey) { return true }
         guard let photo = local.record(for: photoKey) ?? state.base(for: photoKey) else { return false }
         return ref(known, "tripID") != ref(photo, "tripID") || ownZone.knowsOnlyPart()
     }
@@ -1351,9 +1374,82 @@ public final class SyncCoordinator {
         }
     }
 
+    /// Whether a fetch took something out and has not finished since.
+    public var hasUnsettledDrops: Bool { !droppedDuringFetch.isEmpty }
+
     /// Whether this zone dropped `key` while the library kept it.
     public func hasDropped(_ key: SyncRecordKey) -> Bool {
         heldBackKeys.contains(key) || droppedDuringFetch.contains(key)
+    }
+
+    /// Whether `key` stays out of this zone: dropped, or here only through a
+    /// trip that was.
+    private func isHeld(_ key: SyncRecordKey) -> Bool {
+        hasDropped(key) || (restsOnDropped.contains(key) && !state.hasBase(for: key))
+    }
+
+    /// Whether a save waits because the trip it belongs to left the zone: the
+    /// person's other device may have stopped sharing it, and this one hears
+    /// so later. Asked as a batch leaves, for new records and edits alike, on
+    /// whoever's photo: the drop may have come after they were queued.
+    private func waitsForDroppedTrip(_ key: SyncRecordKey) -> Bool {
+        if dropsUnread, !state.hasBase(for: key) { return true }
+        guard space == .shared, key.type.spaces.contains(space), !isHeld(key) else { return false }
+        // The rest of the fetch may take out the trip these belong to.
+        if hasUnsettledDrops { return true }
+        guard hasDroppedTrips, key.type != .trip else { return false }
+        if restsOnDropped.contains(key) { return true }
+        guard let row = local.record(for: key) else { return false }
+        let photo = photoKey(of: row)
+        if let trip = tripID(of: row, photo: photo) { return hasDropped(SyncRecordKey(.trip, trip)) }
+        // A place, a tag or a note about a day says nothing of its trips: the
+        // next scope pass finds out.
+        return photo == nil && droppedTripSinceScope && !isPhoneMode
+    }
+
+    /// The trip a record is in, by its photo or as a note about the trip.
+    private func tripID(of row: SyncRecord, photo: SyncRecordKey?) -> String? {
+        if let photo { return (local.record(for: photo) ?? state.base(for: photo)).flatMap { ref($0, "tripID") } }
+        return row.type == .collectionMemory && ref(row, "scopeRaw") == "trip" ? ref(row, "scopeKey") : nil
+    }
+
+    private func noteDropped(_ key: SyncRecordKey) {
+        droppedDuringFetch.insert(key)
+        if key.type == .trip { hasDroppedTrips = true; droppedTripSinceScope = true }
+    }
+
+    /// Before ``updateSharedKeys(_:)``. The zone dropped a trip that still
+    /// counts as shared here: that it no longer is may be on its way. What
+    /// `keys` holds for its sake alone waits with it. `included` works out
+    /// what the given trips share.
+    public func holdWhatRestsOnDroppedTrips(
+        in keys: Set<SyncRecordKey>, included: (SharingScope) throws -> Set<SyncRecordKey>
+    ) rethrows {
+        if !state.isCatchingUpAfterRestore { holdWhatMayHaveBeenDropped(keys) }
+        hasDroppedTrips = droppedKeys.contains { $0.type == .trip }
+        droppedTripSinceScope = false
+        let trips = keys.filter { $0.type == .trip }
+        let dropped = trips.filter { hasDropped($0) }
+        guard !dropped.isEmpty else { restsOnDropped = []; return }
+        let kept = try included(.selectedTrips(Set(trips.subtracting(dropped).map(\.id))))
+        // A preview goes by its photo; `keys` may hold some that `included`
+        // does not know of.
+        restsOnDropped = keys.subtracting(kept).filter { $0.type != .previewAsset }
+    }
+
+    /// What this zone took out is not known: whatever it is not known to have
+    /// may be that, and stays out until it is shared again. What hangs on no
+    /// trip could not be shared again: still queued, it was never dropped.
+    func holdWhatMayHaveBeenDropped(_ keys: @autoclosure () -> Set<SyncRecordKey>) {
+        guard dropsUnread else { return }
+        dropsUnread = false
+        heldBackKeys.formUnion(keys().filter { key in
+            guard key.type.spaces.contains(space), !isIgnored(key), !state.hasBase(for: key) else { return false }
+            guard pending.hasPendingSave(key), key.type != .trip, let row = local.record(for: key) else { return true }
+            return photoKey(of: row) != nil || tripID(of: row, photo: nil) != nil
+        })
+        heldBackDirty = true
+        hasDroppedTrips = heldBackKeys.contains { $0.type == .trip }
     }
 
     /// Releases holds on records that left this zone's scope or left the
@@ -1368,6 +1464,9 @@ public final class SyncCoordinator {
             heldBackKeys = updated
             heldBackDirty = true
         }
+        // The same for a drop no fetch has settled yet. What the own zone
+        // dropped was deleted, and is still to be told apart.
+        if space != .own { droppedDuringFetch = droppedDuringFetch.filter { isIgnored($0) || scope.contains($0) } }
     }
 
     // MARK: Local changes
@@ -1382,7 +1481,7 @@ public final class SyncCoordinator {
     }
 
     private func consider(_ record: SyncRecord, authorizingWith live: SyncRecord? = nil) {
-        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), !isIgnored(record.key) else { return }
+        guard record.type.spaces.contains(space), !isHeld(record.key), !isIgnored(record.key) else { return }
         guard holdLocalSave?(record.key) != true, accounts.canEdit(live ?? record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
@@ -2064,7 +2163,7 @@ public final class SyncCoordinator {
                 // Check the current row, so a move into scope is never lost.
                 if key.type == .mediaItem, previouslyDeferred.contains(key),
                    sharedKeys?.contains(key) == false, !state.hasBase(for: key),
-                   pending.pending(key) == nil, !heldBackKeys.contains(key), !setAsideKeys.contains(key),
+                   pending.pending(key) == nil, !isHeld(key), !setAsideKeys.contains(key),
                    let trip = record.string("tripID"), sharedKeys?.contains(SyncRecordKey(.trip, trip)) == false {
                     deferred.insert(key)
                     return false
@@ -2254,7 +2353,8 @@ public final class SyncCoordinator {
         unchanged report: (([SyncRecordKey: UInt64]) -> Void)?
     ) {
         guard !isPhoneMode else { return }
-        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !heldBackKeys.contains($0) && !isIgnored($0) })
+        if !state.isCatchingUpAfterRestore { holdWhatMayHaveBeenDropped(keys) }
+        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !isHeld($0) && !isIgnored($0) })
         let reuse = scaleEnabled && space == .shared && !snapshot.isEmpty && !state.isCatchingUpAfterRestore
         let previous = comparedRows
         comparedRows = [:]
@@ -3116,7 +3216,7 @@ public final class SyncCoordinator {
         // What waits for the own zone is left out by the callers, one by one
         // until their batch is full: telling reads the library.
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
-            deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
+            deletesOnly || (waiting && $0.type.spaces.contains(space) && !isHeld($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
                 || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
@@ -3141,7 +3241,7 @@ public final class SyncCoordinator {
             if result.count >= limit { break }
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
-                && (change.operation == .delete || !heldBackKeys.contains(change.key))
+                && (change.operation == .delete || !isHeld(change.key))
             guard valid else { discardPending(change.key); continue }
             if ownerShare, change.operation == .save {
                 guard !awaitingOwnerScope, ownerSaveKeys?.contains(change.key) == true else { continue }
@@ -3202,7 +3302,7 @@ public final class SyncCoordinator {
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
             switch change.operation {
             case .save:
-                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), !isIgnored(change.key) else {
+                guard change.key.type.spaces.contains(space), !isHeld(change.key), !isIgnored(change.key) else {
                     discardPending(change.key)
                     continue
                 }
@@ -3635,8 +3735,10 @@ public final class SyncCoordinator {
             // Another of this person's devices took it out of the share, not
             // out of their library. Their own zone says whether it is still
             // shared: the save waits for that, and the next scope drops it
-            // if it is not.
+            // if it is not. No fetch brings its deletion again, so it is noted
+            // here: until the zone has it once more, it is not sent anew.
             state.removeBase(change.key)
+            noteDropped(change.key)
             unsettledPlaces[photo.key] = ownZone.completedReads()
             return
         }
@@ -3647,7 +3749,7 @@ public final class SyncCoordinator {
             // taken out of this zone, it is not deleted from the library.
             // Gone from the own zone, it was: that zone holds the library.
             sharedKeys?.remove(change.key)
-            droppedDuringFetch.insert(change.key)
+            noteDropped(change.key)
             if heldBackKeys.insert(change.key).inserted { heldBackDirty = true }
             onDropped?(change.key)
             return
@@ -4035,7 +4137,7 @@ public final class SyncCoordinator {
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
-            droppedDuringFetch.insert(key)
+            noteDropped(key)
             onDropped?(key)
             return
         }
@@ -4198,6 +4300,9 @@ public final class SyncCoordinator {
             try state.saveSameFileAsTheirs(sameFileAsTheirs)
             savedSameFileAsTheirs = sameFileAsTheirs
         }
+        if !droppedDuringFetch.isSubset(of: state.droppedOnDisk.keys) {
+            try state.saveDropped(.init(keys: state.droppedOnDisk.keys.union(droppedDuringFetch), unread: dropsUnread || state.droppedOnDisk.unread))
+        }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {
             try state.saveAuthorizedZoneRemovals(authorizedZoneRemovals)
@@ -4216,6 +4321,9 @@ public final class SyncCoordinator {
             try state.saveHeldBackKeys(heldBackKeys)
             heldBackDirty = false
         }
+        // Only now: what was settled is on record as held back.
+        let dropped = SyncStateStore.Dropped(keys: droppedDuringFetch, unread: dropsUnread)
+        if dropped != state.droppedOnDisk { try state.saveDropped(dropped) }
         if restoredCopiesDirty {
             let copies: [SyncRecord] = changedSinceRestore.compactMap { restoredCopies[$0] }.sorted { $0.key < $1.key }
             try state.saveRestoredCopies(copies)
