@@ -275,6 +275,10 @@ screens from here together with the shared app files listed in
 
 ## Directories of the package
 
+`macos/MomentsCore/Sources/MineStore` and `Sources/MinePublisher` are a trial of a new structure for sharing and words, tested on Linux (`Tests/MineTests`).
+No product of the package offers them, so neither app contains them; what the app does today is in `Sync/` and is not changed by them.
+`MineStore` holds everything one person makes, as records and as acts replayed on the newest state; `MinePublisher` alone works out what another person gets, and can see nothing but `MineStore`.
+
 <!-- directories: macos/MomentsCore/Sources/MomentsCore -->
 | Directory | What lives here |
 |---|---|

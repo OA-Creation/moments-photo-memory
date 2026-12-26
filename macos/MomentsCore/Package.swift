@@ -12,5 +12,11 @@ let package = Package(
     targets: [
         .target(name: "MomentsCore"),
         .testTarget(name: "MomentsCoreTests", dependencies: ["MomentsCore"]),
+        // The trial of the new sharing structure. No product offers it, so
+        // neither app can use it. The publisher knows Mine and nothing else:
+        // it has no way to name what other people gave.
+        .target(name: "MineStore"),
+        .target(name: "MinePublisher", dependencies: ["MineStore"]),
+        .testTarget(name: "MineTests", dependencies: ["MineStore", "MinePublisher"]),
     ]
 )
