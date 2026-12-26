@@ -3792,7 +3792,9 @@ public final class SyncCoordinator {
         guard isPhoneMode, zoneCopy.type == .mediaItem, !state.isCatchingUpAfterRestore,
               otherZonesHold?(zoneCopy.key) == true,
               accounts.role(of: zoneCopy.fields["ownerAccountID"]?.stringValue) == .me,
-              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine) else { return false }
+              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine),
+              // Not the other person's photo of the same file.
+              accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { return false }
         guard let trip = mine.string("tripID") else { return zoneCopy.string("tripID") != nil }
         return trip != zoneCopy.string("tripID")
             && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)

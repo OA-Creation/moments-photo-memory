@@ -1,0 +1,211 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// Both people have the same file: the other person's photo is shared, this
+/// person's own copy is in a private chapter. What this person writes on their
+/// own copy never comes into the shared zone, not even for a moment, whichever
+/// device it is written on and whichever zone a device reads first.
+final class PrivateCopyStaysPrivateTests: XCTestCase {
+    private typealias F = SyncFixtures
+
+    /// One device with both zones, joined as the app joins them.
+    private final class Device {
+        let isOwner: Bool, isPhone: Bool, local: InMemorySyncLocalStore, folder = F.temporaryFolder()
+        let shared: SyncCoordinator, own: SyncCoordinator
+        let sharedLink: InMemorySyncDriver, ownLink: InMemorySyncDriver
+        private var writers: [PhoneSyncWriter] = []
+        private let board = PlaceBoard()
+
+        init(isOwner: Bool, isPhone: Bool = false, _ zones: Zones, own ownZone: InMemorySyncServer, _ rows: [SyncRecord] = []) throws {
+            self.isOwner = isOwner
+            self.isPhone = isPhone
+            let local = InMemorySyncLocalStore(rows)
+            local.deletesAlongAsTheAppDoes = true
+            local.keepsOwnMemoriesWithoutPhoto = true
+            let accounts = isOwner ? SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount)
+                : SyncAccountMap(currentAccountID: F.partnerAccount, partnerAccountID: F.ownerAccount)
+            try SyncStateStore(folder: folder).saveSettings(.init(scope: .selectedTrips(["t0", "t1"]), role: isOwner ? .owner : .participant))
+            let one = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folder.appendingPathComponent("shared")),
+                                      database: isOwner ? .privateDatabase : .sharedDatabase, space: .shared, local: local)
+            let two = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folder.appendingPathComponent("own")),
+                                      database: .privateDatabase, space: .own, local: local)
+            one.otherZonesHold = { [unowned two] (key: SyncRecordKey) -> Bool in two.isInZone(key) }
+            two.otherZonesHold = { [unowned one] (key: SyncRecordKey) -> Bool in one.isInZone(key) }
+            one.ownZoneVersion = { [unowned two] (key: SyncRecordKey) -> SyncRecord? in two.state.base(for: key) }
+            one.ownZoneDropped = { [unowned two] (key: SyncRecordKey) -> Bool in two.hasDropped(key) }
+            if isOwner { SyncCoordinator.join(shared: one, own: two) } else { [one, two].forEach(board.attach) }
+            sharedLink = InMemorySyncDriver(coordinator: one, server: zones.shared)
+            ownLink = InMemorySyncDriver(coordinator: two, server: ownZone)
+            (self.local, shared, own) = (local, one, two)
+            guard isPhone else { return }
+            let policy = PhoneWriteRule.LibraryWritePolicy.stage3(isOwner: isOwner, ownerSharedTripIDs: isOwner ? ["t0", "t1"] : [])
+            writers = [
+                PhoneSyncWriter(coordinator: one, zone: .shared, libraryWritePolicy: policy),
+                PhoneSyncWriter(coordinator: two, zone: .own(belongs: { [unowned local] (record: SyncRecord) -> Bool in
+                    OwnZoneScope(accounts: accounts, othersTrips: []).verdict(for: record) { local.record(for: $0) } == .belongs
+                }), libraryWritePolicy: policy)
+            ]
+        }
+
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
+        /// The person writes this here.
+        func write(_ row: SyncRecord) {
+            local.write(row)
+            writers.forEach { $0.saved([row.key], deleted: []) }
+        }
+
+        /// One pass; `look` is called after each send, when others can read.
+        func sync(ownFirst: Bool, look: () -> Void) {
+            board.beginPass()
+            defer { board.endPass() }
+            for isOwn in [ownFirst, !ownFirst] {
+                (isOwn ? ownLink : sharedLink).fetch()
+                (isOwn ? own : shared).settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
+            }
+            if isPhone { writers.forEach { $0.catchUp(localRecords: Array(local.records.values)) } } else { reconcile() }
+            for link in [ownLink, sharedLink] { link.send(); look() }
+        }
+
+        private func reconcile() {
+            var rows = Array(local.records.values)
+            let theirs = Set(rows.filter { $0.type == .trip && shared.isInZone($0.key) }.map(\.id))
+            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(isOwner ? ["t0", "t1"] : theirs), records: rows)
+            shared.releaseHolds(outside: keys)
+            shared.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+            rows = Array(local.records.values)
+            let ownKeys = OwnZoneScope(accounts: own.accounts, othersTrips: isOwner ? [] : theirs).includedKeys(records: rows)
+            own.releaseHolds(outside: ownKeys)
+            own.updateSharedKeys(ownKeys)
+            own.reconcile(localRecords: rows.filter { ownKeys.contains($0.key) })
+        }
+
+        var photo: SyncRecord? { local.record(for: SyncRecordKey(.mediaItem, "f")) }
+        func text(_ id: String) -> String? { local.record(for: SyncRecordKey(.memory, id))?.string("text") }
+    }
+
+    private final class Zones { let shared = InMemorySyncServer(), mine = InMemorySyncServer(), theirs = InMemorySyncServer() }
+
+    private struct Case: CustomStringConvertible {
+        var invited: Bool, phone: Bool, ownFirst: Bool, isNewDevice: Bool, onSecond: Bool
+        var description: String {
+            "\(invited ? "invited person" : "owner"), \(phone ? "Mac and iPhone" : "two Macs"), \(ownFirst ? "own" : "shared") zone first, "
+                + "\(isNewDevice ? "second device set up anew" : "Mac asleep"), written on the \(onSecond ? "second device" : "Mac")"
+        }
+        static let all: [Case] = (0..<32).map { (n: Int) -> Case in
+            Case(invited: n & 1 != 0, phone: n & 2 != 0, ownFirst: n & 4 != 0, isNewDevice: n & 8 != 0, onSecond: n & 16 != 0)
+        }
+    }
+
+    private final class World {
+        let zones = Zones(), partner: Device, ownFirst: Bool
+        var mac: Device, second: Device
+        /// Every text and choice of this person's that was in the shared zone at some time.
+        private(set) var seen = Set<String>()
+
+        init(_ it: Case) throws {
+            ownFirst = it.ownFirst
+            let rows = [F.trip("t0"), F.trip("t1"), F.media("a", trip: "t0"), F.media("b", trip: "t1")]
+            partner = try Device(isOwner: it.invited, zones, own: zones.theirs, it.invited ? rows : [])
+            mac = try Device(isOwner: !it.invited, zones, own: zones.mine, [F.trip("private")] + (it.invited ? [] : rows))
+            second = try Device(isOwner: !it.invited, isPhone: it.phone, zones, own: zones.mine)
+        }
+
+        func sync(_ devices: [Device]) {
+            for _ in 0..<5 { for device in devices { device.sync(ownFirst: ownFirst) { self.look() } } }
+        }
+        func syncAll() { sync([mac, second, partner]) }
+
+        private func look() {
+            for type in [SyncRecordType.memory, .comment, .photoNote, .favorite] {
+                for row in zones.shared.records(of: type) { seen.insert(row.string("text") ?? "a \(type)") }
+            }
+        }
+    }
+
+    /// The other person shares f, and I have it as my own, private photo on both devices.
+    /// `before`: what I write on theirs while it is the only one.
+    private func world(_ it: Case, before: SyncRecord? = nil) throws -> World {
+        let world = try World(it)
+        world.sync([world.partner, world.mac, world.second, world.partner])
+        func shareTheirs() { world.partner.local.write(F.media("f", trip: "t1")) }
+        func importMine() { world.mac.local.ownImports = ["f"]; world.mac.local.write(F.media("f", trip: "private")) }
+        if it.isNewDevice {
+            importMine()
+            world.sync([world.mac])
+            shareTheirs()
+            world.sync([world.partner, world.mac])
+            world.second = try Device(isOwner: !it.invited, isPhone: it.phone, world.zones, own: world.zones.mine)
+        } else {
+            shareTheirs()
+            world.sync([world.partner, world.second])
+            if let before {
+                world.second.write(before)
+                world.sync([world.second, world.partner])
+                XCTAssertEqual(world.partner.text(before.id), before.string("text"), "\(it)")
+            }
+            importMine()
+        }
+        world.syncAll()
+        for device in [world.mac, world.second] {
+            XCTAssertEqual(device.photo?.string("tripID"), "private", "\(it)")
+            XCTAssertEqual(device.photo.map { device.shared.accounts.role(of: $0.string("ownerAccountID")) }, .me, "\(it)")
+        }
+        return world
+    }
+
+    func testNewWordsOnMyPrivateCopyNeverLeave() throws {
+        for it in Case.all {
+            let world = try world(it), device = it.onSecond ? world.second : world.mac
+            device.write(F.memory("m", media: "f", text: "private words", at: 95))
+            device.write(F.comment("c", memory: "m", text: "private reply", at: 95))
+            device.write(F.favorite(media: "f", on: true, at: 95))
+            world.syncAll()
+            XCTAssertEqual(world.seen, [], "\(it)")
+            XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
+            XCTAssertNil(world.partner.text("m"), "\(it)")
+        }
+    }
+
+    /// What I wrote on their photo was shared; what I make of it on my private one is not.
+    func testEditsOnMyPrivateCopyNeverLeave() throws {
+        for it in Case.all where !it.isNewDevice {
+            let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10)), device = it.onSecond ? world.second : world.mac
+            device.write(F.memory("m", media: "f", text: "private words", at: 95))
+            world.syncAll()
+            XCTAssertEqual(world.seen, ["on theirs"], "\(it)")
+            XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
+        }
+    }
+
+    /// Up to 1.2.1 an invited person's iPhone went on showing the other person's photo,
+    /// and its zones will not bring the own one again.
+    func testAPhoneThatStillShowsTheirsSendsNothing() throws {
+        for it in Case.all where it.phone {
+            let world = try world(it)
+            var theirs = F.media("f", trip: "t1")
+            theirs["ownerAccountID"] = .string(it.invited ? F.ownerAccount : F.partnerAccount)
+            world.second.local.write(theirs)
+            (it.onSecond ? world.second : world.mac).write(F.memory("m", media: "f", text: "private words", at: 95))
+            world.syncAll()
+            XCTAssertEqual(world.seen, [], "\(it)")
+            XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
+        }
+    }
+
+    /// Nothing is held for good: once my copy is in a shared chapter, the words go with it.
+    func testWordsGoOnceMyCopyIsShared() throws {
+        for it in Case.all where !it.isNewDevice && it.onSecond {
+            let world = try world(it)
+            world.second.write(F.memory("m", media: "f", text: "my words", at: 95))
+            world.syncAll()
+            XCTAssertEqual(world.seen, [], "\(it)")
+            var photo = F.media("f", trip: "t0")
+            photo["updatedAt"] = .date(F.at(100))
+            world.mac.local.write(photo)
+            world.syncAll()
+            XCTAssertEqual(world.partner.text("m"), "my words", "\(it)")
+        }
+    }
+}

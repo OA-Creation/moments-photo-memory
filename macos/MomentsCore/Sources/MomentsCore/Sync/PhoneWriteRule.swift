@@ -458,6 +458,10 @@ public struct PhoneWriteRule {
     /// them once the photo is in a shared chapter again. Deletions still go
     /// out.
     ///
+    /// Whose photo the zone has makes no difference: when both people have the
+    /// same file, the zone holds the other person's, and what is written on
+    /// this person's private one is still private.
+    ///
     /// Words about a day or a place wait when every photo that keeps that
     /// day or place in the zone is such a photo.
     private func leavesTheShare(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
@@ -496,11 +500,9 @@ public struct PhoneWriteRule {
     }
 
     private func photoLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
-        guard let photo = zoneCopy.localRecord(for: key),
-              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return false }
-        // The photo can be gone from the zone before the words on it are.
-        if let held = zoneCopy.zoneRecord(for: key),
-           accounts.role(of: held.fields["ownerAccountID"]?.stringValue) != .me { return false }
+        guard let photo = zoneCopy.localRecord(for: key) else { return false }
+        // This phone may still show the other person's photo of the same file.
+        guard accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return zoneCopy.isPrivateInOwnZone(key) }
         guard let tripID = photo.fields["tripID"]?.stringValue, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
         let tripKey = SyncRecordKey(.trip, tripID)
         return !zoneCopy.isInZone(tripKey) && !isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
@@ -586,6 +588,8 @@ public protocol SyncZoneCopy: AnyObject {
     func localRecord(for key: SyncRecordKey) -> SyncRecord?
     /// A trip its owner stopped sharing that the zone may still hold.
     func isLeavingZone(tripID: String) -> Bool
+    /// This person's own zone has the photo, in no trip that is shared.
+    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord?
     func queuedSaveRecords() -> [SyncRecord]
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool
@@ -595,6 +599,7 @@ public extension SyncZoneCopy {
     func zonePhotoIndex() -> ZonePhotoIndex { ZonePhotoIndex() }
     func localRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
     func isLeavingZone(tripID: String) -> Bool { false }
+    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool { false }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
     func queuedSaveRecords() -> [SyncRecord] { [] }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { false }
@@ -623,6 +628,11 @@ extension SyncCoordinator: SyncZoneCopy {
 
     public func localRecord(for key: SyncRecordKey) -> SyncRecord? { local.record(for: key) }
     public func isLeavingZone(tripID: String) -> Bool { removalWriter?.isRemoving(tripID: tripID) ?? false }
+    public func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool {
+        guard space == .shared, let known = ownZone?.version(photo) else { return false }
+        guard let tripID = known.string("tripID") else { return true }
+        return !isInZone(SyncRecordKey(.trip, tripID)) || isLeavingZone(tripID: tripID)
+    }
 
     public func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { pending.hasPendingSave(key) ? local.record(for: key) : nil }
     public func queuedSaveRecords() -> [SyncRecord] { isPhoneMode ? pending.keys(for: .save).compactMap { local.record(for: $0) } : [] }
@@ -790,6 +800,7 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
+        let localRecords = localRecords.map(showingOwnCopy)
         coordinator.holdWhatMayHaveBeenDropped(whatIsShared(in: localRecords))
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
@@ -818,6 +829,18 @@ public final class PhoneSyncWriter {
                 coordinator.localRecordChanged(record.key)
             }
         }
+    }
+
+    /// Up to 1.2.1 an invited person's phone went on showing the other person's
+    /// photo when a Mac had added the same file as this person's own. The own
+    /// zone does not bring that one again, so it is taken from its last known
+    /// version: words on it then go where they go on the Mac.
+    private func showingOwnCopy(_ record: SyncRecord) -> SyncRecord {
+        guard case .own = rule.zone, record.type == .mediaItem, !coordinator.state.isCatchingUpAfterRestore,
+              rule.accounts.role(of: record.fields["ownerAccountID"]?.stringValue) != .me, coordinator.pending.pending(record.key) == nil,
+              let own = coordinator.state.base(for: record.key), rule.isOwnMediaItem(own) else { return record }
+        coordinator.local.apply(own)
+        return coordinator.local.record(for: record.key) ?? record
     }
 
     /// At launch, before anything is fetched or read: words on a photo whose
@@ -1337,6 +1360,7 @@ private final class PassZoneView: SyncZoneCopy {
     func zonePhotoIndex() -> ZonePhotoIndex { photos }
     func localRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.localRecord(for: key) }
     func isLeavingZone(tripID: String) -> Bool { coordinator.isLeavingZone(tripID: tripID) }
+    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool { coordinator.isPrivateInOwnZone(photo) }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.queuedRecord(for: key) }
     func queuedSaveRecords() -> [SyncRecord] { coordinator.queuedSaveRecords() }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { allowedLibraryKeys.contains(key) }
