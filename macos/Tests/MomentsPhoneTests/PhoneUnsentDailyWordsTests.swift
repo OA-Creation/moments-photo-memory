@@ -110,6 +110,16 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
         XCTAssertEqual(after.unsentWords(forPhotoIDs: ["library"]).first?.recipients, [.couple])
     }
 
+    func testWordsLeftOutOfASendWaitForAChoiceOnEveryPageOfThePhoto() throws {
+        try quickSend().keepWordsLeftOut("one", photoID: "library", otherPhotoIDs: ["recent", "library"])
+        let after = try quickSend()
+        for photoID in ["recent", "library"] {
+            let words = after.unsentWords(forPhotoIDs: [photoID])
+            XCTAssertEqual(words.map(\.text), ["one"])
+            XCTAssertEqual(words.map(\.recipients), [[]], "never the partner by default")
+        }
+    }
+
     func testTwoFailedSendsOfOnePhotoBothStayAndASentOneDoesNot() async throws {
         let failing = try quickSend(failing: true)
         try await send("First", id: "one", photoID: "photo", with: failing)
