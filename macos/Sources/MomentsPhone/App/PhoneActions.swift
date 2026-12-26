@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import MomentsCore
 import Observation
@@ -164,6 +165,9 @@ enum RecentDraftStage: Equatable, Sendable {
     case pause
     /// The person left the box.
     case finished
+    /// The app went to the background: saved as when the box is left, but a
+    /// daily-only send can still take it back, and the AI has not read it.
+    case background
     /// The words went to Daily only: the photo gets back what it had before.
     case takenBack
 }
@@ -234,6 +238,8 @@ final class PhoneActions {
     /// `UserDefaults` key storing unsent comment/reply drafts across app
     /// background termination.
     static let commentDraftsDefaultsKey = "moments.phone.commentDrafts.v1"
+    /// `UserDefaults` key of ``unreadByAI``.
+    static let unreadByAIDefaultsKey = "moments.phone.unreadByAI.v1"
 
     /// In-progress memory text by photo ID, kept above tab and stack switches
     /// so leaving a photo never drops what was typed.
@@ -320,6 +326,18 @@ final class PhoneActions {
     @ObservationIgnored private(set) var lastVoicePlaybackTask: Task<Void, Never>?
     @ObservationIgnored private(set) var lastVoiceDeleteTask: Task<Void, Never>?
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
+    /// Boxes the app's way to the background closed, by photo, until the
+    /// person leaves them (``SetAsideBox``).
+    @ObservationIgnored private var setAsideBoxes: [String: SetAsideBox] = [:]
+    /// Where the words of those boxes are that the AI has not read, for the
+    /// next launch in case iOS ends the app: lengths and a digest
+    /// (`SetAsideBox.mark`), never the words. An entry without its box is from
+    /// an earlier launch.
+    @ObservationIgnored private var unreadByAI: [String: String] = [:] {
+        didSet {
+            if unreadByAI != oldValue { commentDraftsDefaults?.set(unreadByAI, forKey: Self.unreadByAIDefaultsKey) }
+        }
+    }
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
     /// Moves with each save that may change the memories, comments or voice
@@ -455,8 +473,9 @@ final class PhoneActions {
     /// kept of them: undoing its autosaves takes its own words out of the
     /// memory and out of the versions, and leaves the draft.
     private func noteJoined(_ draft: String, to memory: Memory, over old: String, keeping versionID: String?, photoID: String) {
-        guard var session = writingSessions[photoID] else { return }
-        var stretches: [Autosaves] = session.letGo + [session.unsent]
+        let setAside: [Autosaves] = setAsideBoxes[photoID]?.stretches ?? []
+        var stretches: [Autosaves] = setAside
+        if let session = writingSessions[photoID] { stretches += session.letGo + [session.unsent] }
         var current: String = old
         var keeper: Int?
         for index in stretches.indices.reversed() where !stretches[index].written.isEmpty {
@@ -479,8 +498,12 @@ final class PhoneActions {
             stretches[keeper].revisionIDs.append(versionID)
             UnfinishedWords.shared.willKeep(SyncRecordKey(.memoryRevision, versionID), of: SyncRecordKey(.memory, memory.id))
         }
+        setAsideBoxes[photoID]?.stretches = Array(stretches.prefix(setAside.count))
+        // Words saved before the background count as finished: the box opened
+        // after it has seen them.
+        guard keeper >= setAside.count, var session = writingSessions[photoID] else { return }
         session.unsent = stretches.removeLast()
-        session.letGo = stretches
+        session.letGo = Array(stretches.dropFirst(setAside.count))
         // The person has not seen the draft: a box left empty, or as it was
         // found, must not take it along.
         session.wroteOverUnseenWords = true
@@ -489,6 +512,48 @@ final class PhoneActions {
         // them: writing over them keeps one more version.
         if memory.text == old { session.keptPreviousText = false }
         writingSessions[photoID] = session
+    }
+
+    /// A box that the app's way to the background closed. Its words are saved
+    /// and may go to the other devices, and no draft is left that could hide
+    /// newer ones. But only the person ends it: until then a daily-only send
+    /// takes the words back, and the AI does not read them.
+    @MainActor
+    private struct SetAsideBox {
+        /// What the box changed in the library, oldest first.
+        var stretches: [Autosaves]
+        /// What the memory said before the box, and after it, both trimmed.
+        var start: String
+        var words: String
+        var recentLocalID: String?
+
+        /// The words the AI has not read, if the memory still has them.
+        func unread(in text: String) -> String? {
+            let isWaiting: Bool = !words.isEmpty && words != start
+            guard isWaiting, text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(words) else { return nil }
+            return PhotoNoteService.addedWords(from: start, to: words)
+        }
+
+        /// How many letters the AI knows, how many there are, and their digest.
+        var mark: String? {
+            guard !words.isEmpty, words != start else { return nil }
+            let known: Int = !start.isEmpty && words.hasPrefix(start) ? start.count : 0
+            return "\(known)|\(words.count)|\(Self.digest(words))"
+        }
+
+        static func unread(marked mark: String, in text: String) -> String? {
+            let parts: [Substring] = mark.split(separator: "|")
+            let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard parts.count == 3, let known = Int(parts[0]), let count = Int(parts[1]),
+                  known >= 0, count > known, trimmed.count >= count else { return nil }
+            let words = String(trimmed.prefix(count))
+            guard digest(words) == parts[2] else { return nil }
+            return String(words.dropFirst(known)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        private static func digest(_ words: String) -> String {
+            SHA256.hash(data: Data(words.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     private struct WritingSession {
@@ -570,6 +635,7 @@ final class PhoneActions {
         if let persisted = commentDraftsDefaults?.dictionary(forKey: Self.commentDraftsDefaultsKey) as? [String: String] {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
         }
+        self.unreadByAI = commentDraftsDefaults?.dictionary(forKey: Self.unreadByAIDefaultsKey) as? [String: String] ?? [:]
         self.voiceRecorder.onAutoFinalized = { [weak self] finished in self?.handleAutoFinalizedVoiceRecording(finished) }
         self.voiceRecorder.onAutoDiscarded = { [weak self] _ in self?.voiceRecordingPhotoID = nil }
         self.voicePlayer.onActiveVoiceChanged = { [weak self] activeID in self?.handleActiveVoicePlaybackChanged(activeID) }
@@ -696,6 +762,16 @@ final class PhoneActions {
         writingSessions[photoID] != nil
     }
 
+    /// True until the person leaves a box that the background closed.
+    func isSetAside(photoID: String) -> Bool {
+        setAsideBoxes[photoID] != nil
+    }
+
+    /// The AI reads the words of this box once the person leaves it.
+    func hasWordsWaitingForAI(for photoID: String) -> Bool {
+        setAsideBoxes[photoID]?.mark != nil
+    }
+
     func isNewMemorySitting(for photoID: String) -> Bool {
         _ = stampsRevision; _ = store.writtenTextRevision
         if let session = writingSessions[photoID] { return session.initialBaseline == nil }
@@ -787,7 +863,8 @@ final class PhoneActions {
         for photoID: String,
         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> Bool {
-        guard let item = liveItem(id: photoID) else { return false }
+        // Without a kept note, a retry sends the whole memory.
+        guard !hasWordsWaitingForAI(for: photoID), let item = liveItem(id: photoID) else { return false }
         guard Self.shouldOrganizeAddedWords(
             storedMemory: item.ownMemory,
             hasPartnerWrittenMemory: item.hasPartnerWrittenMemory,
@@ -982,14 +1059,14 @@ final class PhoneActions {
     /// baseline without bumping `memoryFinishedCount` or invoking AI organizing.
     func discardWritingForDailyQuickSend(for photoID: String) {
         pendingSealedPhotoIDs.remove(photoID)
-        guard let session = writingSessions.removeValue(forKey: photoID) else {
-            memoryDrafts.removeValue(forKey: photoID)
-            return
-        }
-        session.saveTask?.cancel()
+        let setAside: SetAsideBox? = removeSetAsideBox(of: photoID)
+        let session: WritingSession? = writingSessions.removeValue(forKey: photoID)
         memoryDrafts.removeValue(forKey: photoID)
-        _ = takeBack(session.letGo + [session.unsent], from: photoID)
-        letGo(session.box)
+        guard session != nil || setAside != nil else { return }
+        session?.saveTask?.cancel()
+        let ownStretches: [Autosaves] = session.map { $0.letGo + [$0.unsent] } ?? []
+        _ = takeBack((setAside?.stretches ?? []) + ownStretches, from: photoID)
+        letGo(session?.box ?? WritingBox())
     }
 
     /// Ends every sitting of a box whose `remark` went to Daily only. Words
@@ -1004,8 +1081,81 @@ final class PhoneActions {
                words != session.textAtStart, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                words.trimmingCharacters(in: .whitespacesAndNewlines) != sent {
                 keep(words, photoID)
+            } else if let setAside = setAsideBoxes[photoID], setAside.mark != nil, setAside.words != sent {
+                // The box shows what the background saved, or was emptied.
+                let shown: String = (memoryDrafts[photoID] ?? savedOwnMemoryText(for: photoID) ?? setAside.words)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !shown.isEmpty, shown != sent, isHoldingWords(ofBoxOn: photoID) { keep(setAside.words, photoID) }
             }
             discardWritingForDailyQuickSend(for: photoID)
+        }
+    }
+
+    /// Whether taking this box back takes words out: a memory that was changed
+    /// elsewhere keeps what it says.
+    private func isHoldingWords(ofBoxOn photoID: String) -> Bool {
+        guard let item = liveItem(id: photoID) else { return true }
+        var stretches: [Autosaves] = setAsideBoxes[photoID]?.stretches ?? []
+        if let session = writingSessions[photoID] { stretches += session.letGo + [session.unsent] }
+        return item.memories.contains { (memory: Memory) -> Bool in
+            stretches.contains { $0.written[memory.id]?.text == memory.text }
+        }
+    }
+
+    private func removeSetAsideBox(of photoID: String) -> SetAsideBox? {
+        unreadByAI.removeValue(forKey: photoID)
+        return setAsideBoxes.removeValue(forKey: photoID)
+    }
+
+    /// The background closed this box: what the earlier trips there set aside
+    /// goes on in it.
+    private func setAside(_ closed: WritingSession, of photoID: String) {
+        let earlier: SetAsideBox? = setAsideBoxes[photoID]
+        let own: [Autosaves] = (closed.letGo + [closed.unsent]).filter { !$0.written.isEmpty || !$0.revisionIDs.isEmpty }
+        let box = SetAsideBox(
+            stretches: (earlier?.stretches ?? []) + own,
+            start: wordsKnownToAI(in: closed, of: photoID).trimmingCharacters(in: .whitespacesAndNewlines),
+            words: (savedOwnMemoryText(for: photoID) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            recentLocalID: closed.recentLocalID ?? earlier?.recentLocalID
+        )
+        guard !box.stretches.isEmpty || box.mark != nil else { return }
+        setAsideBoxes[photoID] = box
+        unreadByAI[photoID] = box.mark
+    }
+
+    /// What the AI has read of the words this sitting began with: not those
+    /// the same box saved before the app went to the background.
+    private func wordsKnownToAI(in session: WritingSession, of photoID: String) -> String {
+        guard let setAside = setAsideBoxes[photoID], setAside.unread(in: session.textAtStart) != nil else {
+            return session.textAtStart
+        }
+        return setAside.start
+    }
+
+    /// The person left a box that the background had closed: the AI reads its
+    /// words now, unless the memory was changed elsewhere and lost them.
+    private func leaveSetAsideBox(of photoID: String) {
+        guard let setAside = removeSetAsideBox(of: photoID), let item = liveItem(id: photoID),
+              let unread = setAside.unread(in: item.ownMemory?.text ?? "") else { return }
+        organizeIfUnsealed(unread, for: item)
+    }
+
+    private func organizeIfUnsealed(_ words: String, for item: MediaItem) {
+        guard !words.isEmpty, Self.shouldOrganizeAddedWords(
+            storedMemory: item.ownMemory, hasPartnerWrittenMemory: item.hasPartnerWrittenMemory
+        ) else { return }
+        notes.organize(words, for: item, context: context)
+    }
+
+    /// iOS ended the app while a box was set aside. Nobody can go on with that
+    /// box, so its words are finished: the AI reads them, if they are still
+    /// there. Called when the person opens the app.
+    func readWordsOfLastLaunch() {
+        for (photoID, mark) in unreadByAI where setAsideBoxes[photoID] == nil {
+            unreadByAI.removeValue(forKey: photoID)
+            guard let item = liveItem(id: photoID),
+                  let unread = SetAsideBox.unread(marked: mark, in: item.ownMemory?.text ?? "") else { continue }
+            organizeIfUnsealed(unread, for: item)
         }
     }
 
@@ -1213,7 +1363,7 @@ final class PhoneActions {
 
     /// Called whenever the person leaves the photo editor (tapping blank space,
     /// pulling down or navigating back, switching to another photo, closing the
-    /// expanded editor, or backgrounding the app): drops an unedited sitting
+    /// expanded editor): drops an unedited sitting
     /// cleanly so no empty draft hides memories synced later, preserves words
     /// in RAM if the photo was remotely soft-deleted, or commits the memory
     /// locally and triggers AI organizing in the background when text changed.
@@ -1224,9 +1374,11 @@ final class PhoneActions {
             writingSessions.removeValue(forKey: photoID)
             memoryDrafts.removeValue(forKey: photoID)
             pendingSealedPhotoIDs.remove(photoID)
+            leaveSetAsideBox(of: photoID)
             return true
         }
         if liveItem(id: photoID) == nil {
+            _ = removeSetAsideBox(of: photoID)
             if let session = writingSessions.removeValue(forKey: photoID) {
                 session.saveTask?.cancel()
             }
@@ -1239,9 +1391,10 @@ final class PhoneActions {
         return finishWriting(for: photoID)
     }
 
-    /// Commits any edited memory when the app enters the background: saves
-    /// locally, fires AI organizing in the background when text changed, and
-    /// requests a short UIKit background execution window so iOS gives the
+    /// Closes the box when the app enters the background: saves locally, lets
+    /// the words go to the other devices and sets the box aside, unread by the
+    /// AI, until the person leaves it (``SetAsideBox``). Words the AI is reading
+    /// already get a short UIKit background execution window, so iOS gives the
     /// network call time to finish cleanly.
     @discardableResult
     func commitForBackground(for photoID: String) -> Bool {
@@ -1252,9 +1405,13 @@ final class PhoneActions {
         // daily-only remark, and until then the memory must not be deleted.
         if let session = writingSessions[photoID], session.wasEdited, liveItem(id: photoID)?.ownMemory != nil,
            (memoryDrafts[photoID] ?? session.textAtStart).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nor does the AI read words the person has cleared.
+            unreadByAI.removeValue(forKey: photoID)
             return saveDraft(for: photoID)
         }
-        let saved: Bool = leaveWriting(for: photoID)
+        // The photo left: the box still knows what to take back, and the draft.
+        if writingSessions[photoID]?.wasEdited == true, liveItem(id: photoID) == nil { return false }
+        let saved: Bool = closeBox(for: photoID, inBackground: true)
         guard isOrganizingMemory(for: photoID) else { return saved }
         var taskID: UIBackgroundTaskIdentifier = .invalid
         taskID = UIApplication.shared.beginBackgroundTask(withName: "MomentsAIOrganize") {
@@ -1287,9 +1444,25 @@ final class PhoneActions {
         for photoID: String,
         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> Bool {
+        closeBox(for: photoID, ritualsEnabled: ritualsEnabled, inBackground: false)
+    }
+
+    /// `inBackground`: the box is set aside, and the AI reads nothing yet.
+    private func closeBox(
+        for photoID: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        inBackground: Bool
+    ) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
         guard let session = writingSessions[photoID] else {
+            pendingSealedPhotoIDs.remove(photoID)
+            if !inBackground { leaveSetAsideBox(of: photoID) }
+            return true
+        }
+        if inBackground, !session.wasEdited {
+            writingSessions.removeValue(forKey: photoID)
+            memoryDrafts.removeValue(forKey: photoID)
             pendingSealedPhotoIDs.remove(photoID)
             return true
         }
@@ -1309,6 +1482,7 @@ final class PhoneActions {
             memoryDrafts.removeValue(forKey: photoID)
             writingSessions.removeValue(forKey: photoID)
             pendingSealedPhotoIDs.remove(photoID)
+            if !inBackground { leaveSetAsideBox(of: photoID) }
             return true
         }
         let outcome: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: before, to: text)
@@ -1325,26 +1499,32 @@ final class PhoneActions {
             } else {
                 memoryDrafts.removeValue(forKey: photoID)
             }
-            writingSessions.removeValue(forKey: photoID)
+            endSitting(session, of: photoID, inBackground: inBackground)
             pendingSealedPhotoIDs.remove(photoID)
+            if !inBackground { leaveSetAsideBox(of: photoID) }
             return true
         case .cleared:
             guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
                 return false
             }
-            writingSessions.removeValue(forKey: photoID)
+            endSitting(session, of: photoID, inBackground: inBackground)
+            if !inBackground { _ = removeSetAsideBox(of: photoID) }
             guard savedOwnMemoryText(for: photoID) == nil else { return true }
             memoryFinishedCount[photoID, default: 0] += 1
             if let item = liveItem(id: photoID) {
                 notes.organize("", for: item, context: context)
             }
             return true
-        case .sendToAI(let addedWords):
+        case .sendToAI:
             guard persistDraft(for: photoID, clearDraftOnSuccess: true, ritualsEnabled: ritualsEnabled) != .failed else {
                 return false
             }
-            writingSessions.removeValue(forKey: photoID)
+            // The words of this box from before the background are new too.
+            let addedWords: String = PhotoNoteService.addedWords(from: wordsKnownToAI(in: session, of: photoID), to: text)
+            endSitting(session, of: photoID, inBackground: inBackground)
             memoryFinishedCount[photoID, default: 0] += 1
+            guard !inBackground else { return true }
+            _ = removeSetAsideBox(of: photoID)
             if let item = liveItem(id: photoID),
                Self.shouldOrganizeAddedWords(
                    storedMemory: item.ownMemory,
@@ -1355,6 +1535,12 @@ final class PhoneActions {
             }
             return true
         }
+    }
+
+    /// `opened` is the sitting before its last save, which it may have noted.
+    private func endSitting(_ opened: WritingSession, of photoID: String, inBackground: Bool) {
+        let closed: WritingSession = writingSessions.removeValue(forKey: photoID) ?? opened
+        if inBackground { setAside(closed, of: photoID) }
     }
 
     /// Updates the draft to `text` and immediately finishes writing.
@@ -2404,6 +2590,7 @@ final class PhoneActions {
             // The remark goes, also when the photo left meanwhile; a version
             // that came from elsewhere stays.
             let sittingID: String? = writingSessions.first { $0.value.recentLocalID == localIdentifier }?.key
+                ?? setAsideBoxes.first { $0.value.recentLocalID == localIdentifier }?.key
             let savedIDs: Set<String> = sittingID.map(savedMemoryIDs(inSittingOf:)) ?? []
             for mediaID in Set([libraryItem?.id, sittingID].compactMap { $0 }) {
                 discardWritingForDailyQuickSend(for: mediaID)
@@ -2426,7 +2613,13 @@ final class PhoneActions {
                 return pauseRecentWriting(trimmed, for: matchingItem.id, localIdentifier: localIdentifier, cloudID: validCloud)
             }
             if !trimmed.isEmpty {
-                guard finishWriting(trimmed, for: matchingItem.id) else {
+                if stage == .background {
+                    updateDraft(trimmed, for: matchingItem.id)
+                    writingSessions[matchingItem.id]?.recentLocalID = localIdentifier
+                }
+                let isSaved: Bool = stage == .background
+                    ? commitForBackground(for: matchingItem.id) : finishWriting(trimmed, for: matchingItem.id)
+                guard isSaved else {
                     // The words are in the context: the draft goes with the save that writes them.
                     if let paused = recentDraftBoxes[localIdentifier] { clearPendingRecentDraft(forCloudID: paused.cloudID) }
                     return .savedLocalOnly
@@ -2495,8 +2688,16 @@ final class PhoneActions {
 
     /// The memories the open sitting has saved in.
     private func savedMemoryIDs(inSittingOf photoID: String) -> Set<String> {
-        guard let session = writingSessions[photoID] else { return [] }
-        return Set((session.letGo + [session.unsent]).flatMap(\.written.keys))
+        let session: WritingSession? = writingSessions[photoID]
+        let own: [Autosaves] = session.map { $0.letGo + [$0.unsent] } ?? []
+        return Set(((setAsideBoxes[photoID]?.stretches ?? []) + own).flatMap(\.written.keys))
+    }
+
+    /// The person left the box of a `Recent` photo that the background had
+    /// closed, and typed nothing more in it.
+    func leaveRecentWriting(localIdentifier: String) {
+        let left: [String] = setAsideBoxes.filter { $0.value.recentLocalID == localIdentifier }.map(\.key)
+        for photoID in left where writingSessions[photoID] == nil { leaveSetAsideBox(of: photoID) }
     }
 
     /// The library photo's own writing sitting takes the pause: the words are
@@ -2504,6 +2705,8 @@ final class PhoneActions {
     private func pauseRecentWriting(
         _ trimmed: String, for mediaID: String, localIdentifier: String, cloudID: String?
     ) -> RecentDraftSaveOutcome {
+        // Words the person has erased are not for the next launch either.
+        if trimmed.isEmpty { unreadByAI.removeValue(forKey: mediaID) }
         if trimmed.isEmpty, let paused = recentDraftBoxes[localIdentifier] {
             // Erased words must not wait there; the box stays open.
             let key: String = RecentSyncKeys.draftKey(forCloudID: paused.cloudID)

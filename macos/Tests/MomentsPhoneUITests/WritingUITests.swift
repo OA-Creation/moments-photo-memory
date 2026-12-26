@@ -89,7 +89,7 @@ final class WritingUITests: PhoneUITestCase {
     /// 1. Tap blank space -> saves, settles, shows sending spinner then organized checkmark + place fix.
     /// 2. Pull down to dismiss while slow 2.5 s AI runs -> closes immediately (never blocked), AI completes in background.
     /// 3. Switch to another photo -> saves previous photo and triggers AI in background.
-    /// 4. App goes to background -> saves and triggers AI in background.
+    /// 4. App goes to background -> saves; the AI reads only once the page is left, as a daily-only send may still take the words back.
     func testNoDoneButtonAndFourLeavePathsAutoSaveAndTriggerAIWithoutBlocking() {
         let window: XCUIElement = app.windows.firstMatch
         let blankArea = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
@@ -179,7 +179,7 @@ final class WritingUITests: PhoneUITestCase {
         XCTAssertTrue(savedAfterSwitch.label.contains("Swiped away to next photo."))
         _ = expect("writing.ai.placeFix", "AI organize should complete after switching photos")
 
-        // Way 4: App goes to background -> saves and triggers AI in background.
+        // Way 4: App goes to background -> saves; leaving the page triggers AI.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
         expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
         let editor4: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
@@ -191,7 +191,11 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.panel.reading", "returning from background should show settled reading mode")
         let savedAfterBg: XCUIElement = expect("writing.memory.own", "memory should auto-save when app enters background")
         XCTAssertTrue(savedAfterBg.label.contains("Backgrounded app right after typing."))
-        _ = expect("writing.ai.placeFix", "AI request should run when app enters background")
+        XCTAssertFalse(app.descendants(matching: .any)["writing.ai.placeFix"].exists, "the AI must not read words the person may still take back")
+        rightEdge.press(forDuration: 0.02, thenDragTo: leftEdge, withVelocity: .default, thenHoldForDuration: 0)
+        settle(3.8)
+        leftEdge.press(forDuration: 0.02, thenDragTo: rightEdge, withVelocity: .default, thenHoldForDuration: 0)
+        _ = expect("writing.ai.placeFix", "AI request should run once the page is left")
     }
 
     /// Verifies compact failure status mark beside the memory area:
