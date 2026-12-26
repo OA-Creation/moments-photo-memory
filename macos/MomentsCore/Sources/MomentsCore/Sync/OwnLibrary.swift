@@ -52,30 +52,31 @@ public enum OwnLibrary {
 /// there already. It goes on when nothing new has come for a while, so that it
 /// never waits for good, offline for instance.
 ///
-/// One wait serves all imports of a launch: the next folder does not wait again
-/// for what did not come.
+/// One wait serves the folders that wait in one line: the next does not wait
+/// again for what did not come. Only the time an import really asked counts,
+/// not the time between two of them.
 public struct OwnLibraryWait: Sendable {
     public static let patience: TimeInterval = 120
+    /// The most that counts between two questions, asked about every second.
+    static let longestPause: TimeInterval = 5
 
-    private var photos = 0
-    private var quietSince: TimeInterval?
+    private var batches: Int?
+    private var askedAt: TimeInterval = 0
+    private var quiet: TimeInterval = 0
 
     public init() {}
 
-    /// `photos`: how many photos have come from iCloud so far. `now`: a clock
-    /// that never jumps, in seconds.
-    public mutating func isOver(wasRead: Bool, photos count: Int, now: TimeInterval) -> Bool {
-        if wasRead {
-            quietSince = nil
-            return true
+    /// `batches`: how many batches of changes iCloud has brought; any other
+    /// number than before is news. `now`: a clock that never jumps, in seconds.
+    public mutating func isOver(wasRead: Bool, batches count: Int, now: TimeInterval) -> Bool {
+        if wasRead { return true }
+        if count == batches {
+            quiet += min(max(0, now - askedAt), Self.longestPause)
+        } else {
+            batches = count
+            quiet = 0
         }
-        let came = count > photos
-        // A photo that found its file again no longer counts as from iCloud.
-        photos = count
-        guard let quietSince, !came else {
-            quietSince = now
-            return false
-        }
-        return now - quietSince >= Self.patience
+        askedAt = now
+        return quiet >= Self.patience
     }
 }

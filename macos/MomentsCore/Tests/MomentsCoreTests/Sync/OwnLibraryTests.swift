@@ -59,20 +59,27 @@ final class OwnLibraryTests: XCTestCase {
         }
     }
 
+    /// Asked once a second until it is over or `upTo` seconds went by; how long it took.
+    private func ask(_ wait: inout OwnLibraryWait, batches: Int, from start: Int, upTo seconds: Int = 1_000) -> Int? {
+        (0...seconds).first { wait.isOver(wasRead: false, batches: batches, now: Double(start + $0)) }
+    }
+
     func testTheWaitEndsWhenTheLibraryIsReadOrNothingNewComesForTwoMinutes() {
         var wait = OwnLibraryWait()
-        XCTAssertTrue(wait.isOver(wasRead: true, photos: 0, now: 0))
-
-        XCTAssertFalse(wait.isOver(wasRead: false, photos: 0, now: 10))
-        XCTAssertFalse(wait.isOver(wasRead: false, photos: 0, now: 129))
+        XCTAssertTrue(wait.isOver(wasRead: true, batches: 0, now: 0))
+        XCTAssertNil(ask(&wait, batches: 0, from: 10, upTo: 119))
         // It stopped, and starts again just before the two minutes are over.
-        XCTAssertFalse(wait.isOver(wasRead: false, photos: 40, now: 129.5))
-        XCTAssertFalse(wait.isOver(wasRead: false, photos: 40, now: 249))
-        XCTAssertTrue(wait.isOver(wasRead: false, photos: 40, now: 249.5))
-        // The next folder does not wait again, though the one before took a
-        // photo over; news from iCloud makes it wait.
-        XCTAssertTrue(wait.isOver(wasRead: false, photos: 39, now: 400))
-        XCTAssertFalse(wait.isOver(wasRead: false, photos: 80, now: 500))
-        XCTAssertTrue(wait.isOver(wasRead: true, photos: 80, now: 501))
+        XCTAssertEqual(ask(&wait, batches: 1, from: 130), 120)
+        // The next folder of the line does not wait again, but for news it does.
+        XCTAssertEqual(ask(&wait, batches: 1, from: 400), 0)
+        XCTAssertFalse(wait.isOver(wasRead: false, batches: 2, now: 401))
+        XCTAssertTrue(wait.isOver(wasRead: true, batches: 2, now: 402))
+    }
+
+    func testTimeInWhichNoImportAskedDoesNotCount() {
+        var wait = OwnLibraryWait()
+        XCTAssertNil(ask(&wait, batches: 0, from: 0, upTo: 10))
+        // Stopped, and the next folder read for an hour before it asked.
+        XCTAssertEqual(ask(&wait, batches: 0, from: 3_600), 105)
     }
 }

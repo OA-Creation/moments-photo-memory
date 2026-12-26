@@ -383,7 +383,6 @@ final class SharingController {
 
     /// Per-account 32-byte HMAC key for `moments-own` and `moments-own-previews`.
     @ObservationIgnored private var ownZoneKey: Data?
-    @ObservationIgnored private var ownLibraryWait = OwnLibraryWait()
     /// Latest background preview upload/cleanup task on ``OwnPreviewTransport``.
     @ObservationIgnored private var ownPreviewSyncTask: Task<Void, Never>?
     /// Thread-safe mirror of zone keys held by each engine so cross-database
@@ -844,18 +843,20 @@ final class SharingController {
     }
     #endif
 
-    /// What folder imports ask about this person's own library.
+    /// What one line of folder imports asks about this person's own library.
     var folderImportOwner: FolderImportOwner {
         #if DEBUG
         // UI tests: the library is still coming from iCloud, for good.
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLibraryComing") {
-            return FolderImportOwner(mayStart: { _ in false }, person: { nil })
+            return FolderImportOwner(mayStart: { false }, person: { nil })
         }
         #endif
+        let line = FolderImportLineWait()
         return FolderImportOwner(
-            mayStart: { [weak self] photosFromICloud in
+            mayStart: { [weak self] in
                 guard let self, self.cloud != nil, let root = Self.stateRoot else { return true }
-                return self.mayImportFolder(photosFromICloud: photosFromICloud, root: root, now: ProcessInfo.processInfo.systemUptime)
+                let batches: Int = await self.privateEngine?.fetchedBatchCount ?? 0
+                return line.wait.isOver(wasRead: self.ownLibraryIsHere(root: root), batches: batches, now: ProcessInfo.processInfo.systemUptime)
             },
             person: { [weak self] in
                 guard self?.cloud != nil else { return nil }
@@ -864,18 +865,17 @@ final class SharingController {
         )
     }
 
-    func mayImportFolder(photosFromICloud: Int, root: URL, now: TimeInterval) -> Bool {
-        let nothingToWaitFor: Bool
+    /// Whether all of this person's own library is here, or none will come.
+    func ownLibraryIsHere(root: URL) -> Bool {
         switch phase {
         case .unavailable, .signedOut:
-            nothingToWaitFor = true
+            return true
         case .checking where accountProblem == nil:
             // The account in use may have changed: the answer comes in a moment.
-            nothingToWaitFor = false
+            return false
         default:
-            nothingToWaitFor = OwnLibrary.wasRead(root: root)
+            return OwnLibrary.wasRead(root: root)
         }
-        return ownLibraryWait.isOver(wasRead: nothingToWaitFor, photos: photosFromICloud, now: now)
     }
 
     /// Keeps whose photos this device imports for when iCloud can't be asked;

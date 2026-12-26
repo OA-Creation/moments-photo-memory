@@ -119,11 +119,11 @@ final class FolderPhotoOwnershipTests: XCTestCase {
     func testTheImportWaitsForTheLibraryAndTiesItsPhotosToTheFiles() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let hash = try MediaMetadataReader.sha256(url: folder.appending(path: "synthetic-1.jpg"))
-        let asked = OSAllocatedUnfairLock(initialState: [Int]())
+        let asked = OSAllocatedUnfairLock(initialState: 0)
         let messages = OSAllocatedUnfairLock(initialState: [ImportProgress]())
         var waiting: FolderImporter = importer(of: "account-me")
-        waiting.owner = FolderImportOwner(mayStart: { count in
-            let times = asked.withLock { $0.append(count); return $0.count }
+        waiting.owner = FolderImportOwner(mayStart: {
+            let times: Int = asked.withLock { $0 += 1; return $0 }
             guard times == 2 else { return times > 2 }
             let synced = MediaItem(id: hash, captureDate: Date(timeIntervalSince1970: 0), originalContentHash: hash)
             synced.sourceRaw = SyncModelCoding.sharedSourceRaw
@@ -135,7 +135,7 @@ final class FolderPhotoOwnershipTests: XCTestCase {
 
         let summary = try await waiting.importFolder(folder, container: container) { progress in messages.withLock { $0.append(progress) } }
 
-        XCTAssertEqual(asked.withLock { $0 }, [0, 0, 1])
+        XCTAssertEqual(asked.withLock { $0 }, 3)
         XCTAssertEqual(summary.importedCount, 1)
         let synced = try XCTUnwrap(try photos(container).first { $0.id == hash })
         XCTAssertNotNil(synced.originalBookmarkData)
@@ -151,12 +151,16 @@ final class FolderPhotoOwnershipTests: XCTestCase {
     func testCancelWhileWaitingLeavesNothingAndResumeBringsAllIn() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let isHere = OSAllocatedUnfairLock(initialState: false)
-        let controller = ImportController(userDefaults: try XCTUnwrap(temporaryDefaults(name))) {
+        let controller = ImportController(userDefaults: try XCTUnwrap(temporaryDefaults("Moments-FolderPhotoOwnershipTests-\(UUID().uuidString)"))) {
             FolderImporter(geocoder: NoPlaces(), geocodeCache: ImportGeocodeCache(), resumeStore: ImportResumeStore(directory: nil))
         }
         controller.configure(container: container, startsBackgroundWork: false)
-        controller.owner = FolderImportOwner(
-            mayStart: { _ in isHere.withLock { $0 } }, person: { "account-me" }, pause: .milliseconds(5))
+        let lines = OSAllocatedUnfairLock(initialState: 0)
+        controller.makeOwner = {
+            lines.withLock { $0 += 1 }
+            return FolderImportOwner(
+                mayStart: { isHere.withLock { $0 } }, person: { "account-me" }, pause: .milliseconds(5))
+        }
         func waitUntil(_ done: () -> Bool) async throws {
             for _ in 0..<2_000 where !done() { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertTrue(done())
@@ -177,6 +181,7 @@ final class FolderPhotoOwnershipTests: XCTestCase {
         controller.resume(stopped)
         try await waitUntil { !controller.isRunning }
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>()), 2)
+        XCTAssertEqual(lines.withLock { $0 }, 2, "Resume went on with the old wait")
     }
 
     /// Whose photos they are: known offline, another account's after a change,
@@ -190,12 +195,11 @@ final class FolderPhotoOwnershipTests: XCTestCase {
         _ = try SyncStateStore(folder: own)
         try OwnLibrary.noteRead(in: own)
         let controller = SharingController(phonePushOnly: false)
-        func mayImport(at now: TimeInterval) -> Bool { controller.mayImportFolder(photosFromICloud: 0, root: root, now: now) }
 
-        XCTAssertFalse(mayImport(at: 0), "iCloud has not said yet whose Mac this is")
+        XCTAssertFalse(controller.ownLibraryIsHere(root: root), "iCloud has not said yet whose Mac this is")
         await controller.testApplyAccountAnswer(.couldNotTell(.offline), root: root)
         XCTAssertEqual(OwnLibrary.person(root: root), me)
-        XCTAssertTrue(mayImport(at: 1), "offline, with the whole library here")
+        XCTAssertTrue(controller.ownLibraryIsHere(root: root), "offline, with the whole library here")
 
         await controller.testApplyAccountAnswer(.signedIn("_someone-else"), root: root)
         let someoneElse = try XCTUnwrap(OwnLibrary.person(root: root))
@@ -203,7 +207,7 @@ final class FolderPhotoOwnershipTests: XCTestCase {
 
         await controller.testApplyAccountAnswer(.signedOut, root: root)
         XCTAssertNil(OwnLibrary.person(root: root))
-        XCTAssertTrue(mayImport(at: 2), "nothing will come")
+        XCTAssertTrue(controller.ownLibraryIsHere(root: root), "nothing will come")
     }
 
     // MARK: Helpers
@@ -215,7 +219,7 @@ final class FolderPhotoOwnershipTests: XCTestCase {
     private func importer(of person: String?) -> FolderImporter {
         var importer = FolderImporter(
             geocoder: NoPlaces(), geocodeCache: ImportGeocodeCache(), resumeStore: ImportResumeStore(directory: nil))
-        importer.owner = FolderImportOwner(mayStart: { _ in true }, person: { person })
+        importer.owner = FolderImportOwner(mayStart: { true }, person: { person })
         return importer
     }
 

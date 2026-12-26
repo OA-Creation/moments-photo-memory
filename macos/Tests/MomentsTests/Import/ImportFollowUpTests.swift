@@ -241,7 +241,7 @@ final class ImportFollowUpTests: XCTestCase {
             }
         )
         // One person's, so that two libraries of the same files are alike.
-        importer.owner = FolderImportOwner(mayStart: { _ in true }, person: { "account-synthetic" })
+        importer.owner = FolderImportOwner(mayStart: { true }, person: { "account-synthetic" })
         return importer
     }
 

@@ -124,12 +124,17 @@ enum FolderImportError: LocalizedError {
 
 /// Whose photos a folder import makes, and when their library is here.
 struct FolderImportOwner: Sendable {
-    /// Whether to go on, given how many photos have come from iCloud so far
-    /// (`OwnLibraryWait`). Asked again until it says so.
-    let mayStart: @MainActor @Sendable (_ photosFromICloud: Int) -> Bool
+    /// Whether to go on (`OwnLibraryWait`). Asked again until it says so.
+    let mayStart: @MainActor @Sendable () async -> Bool
     /// `OwnLibrary.person(root:)`; asked once the import goes on.
     let person: @MainActor @Sendable () -> String?
     var pause: Duration = .seconds(1)
+}
+
+/// The wait of one line of folder imports.
+@MainActor
+final class FolderImportLineWait {
+    var wait = OwnLibraryWait()
 }
 
 struct FolderImporter {
@@ -307,11 +312,7 @@ struct FolderImporter {
         // library comes first. Nothing is in the store yet, so a cancel here
         // leaves nothing behind, and Resume goes on from what was read.
         if let owner {
-            let sharedRaw: String = SyncModelCoding.sharedSourceRaw
-            let fromICloud = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == sharedRaw })
-            while true {
-                let count: Int = try ModelContext(container).fetchCount(fromICloud)
-                if await owner.mayStart(count) { break }
+            while await !owner.mayStart() {
                 progress(ImportProgress(phase: .organizing, completed: 0, total: 0, message: String(localized: "Syncing your library with iCloud again")))
                 try await Task.sleep(for: owner.pause)
             }
