@@ -131,6 +131,9 @@ public final class InMemorySyncServer {
     /// The zone's device list (tests).
     public var deviceRecordNames: [String] { devices.keys.sorted() }
 
+    /// Photos a listing names but cannot hand over: a read passes them by.
+    public var unreadablePhotos = Set<String>()
+
     /// Changes after `token`, each record's latest state once, and the new
     /// token. With a `limit`, only the first changes, and a token that picks
     /// up after them, as a fetch that stopped partway.
@@ -140,7 +143,9 @@ public final class InMemorySyncServer {
         for entry in log where entry.sequence > token {
             let slot: String
             switch entry.change {
-            case .saved(let record, let name, _): slot = Self.slot(record.type, name)
+            case .saved(let record, let name, _):
+                if record.type == .mediaItem, unreadablePhotos.contains(record.id) { continue }
+                slot = Self.slot(record.type, name)
             case .deleted(let type, let name): slot = Self.slot(type, name)
             }
             latest[slot] = (entry.sequence, entry.change)

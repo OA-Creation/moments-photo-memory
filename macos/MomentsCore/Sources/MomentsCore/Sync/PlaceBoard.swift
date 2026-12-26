@@ -14,6 +14,8 @@ public final class PlaceBoard: @unchecked Sendable {
     private var reads = 0
     private var knowsOnlyPart = false
     private var unread = Set<SyncRecordKey>()
+    private var unreadNames = Set<String>()
+    private var ownNames: ((SyncRecordKey) -> String)?
     private var readsAtPassStart: Int?
     private var shareWaits = false
     private var missing = false
@@ -32,14 +34,17 @@ public final class PlaceBoard: @unchecked Sendable {
         lock.withLock { versions[space] = filled }
         if space == .own {
             coordinator.sharedZoneVersion = { [weak self] in self?.version(of: $0, in: .shared) }
+            let names = coordinator.recordNames
+            lock.withLock { ownNames = names }
             noteUnread(coordinator.unreadPhotos)
+            noteUnread(names: coordinator.unreadNames)
         } else {
             coordinator.ownZone = .init(
                 version: { [weak self] in self?.version(of: $0, in: .own) },
                 completedReads: { [weak self] in self?.lock.withLock { self?.reads } ?? 0 },
                 knowsOnlyPart: { [weak self] in self?.lock.withLock { self?.knowsOnlyPart } ?? false }
             )
-            coordinator.ownZone?.isUnread = { [weak self] key in self?.lock.withLock { self?.unread.contains(key) } ?? false }
+            coordinator.ownZone?.isUnread = { [weak self] key in self?.isUnread(key) ?? false }
             coordinator.ownZone?.isMissing = { [weak self] in self?.isMissing ?? false }
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
         }
@@ -70,6 +75,12 @@ public final class PlaceBoard: @unchecked Sendable {
     func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false; missing = false } }
     func noteKnowsOnlyPart() { lock.withLock { knowsOnlyPart = true } }
     func noteUnread(_ photos: Set<SyncRecordKey>) { lock.withLock { unread = photos } }
+    func noteUnread(names: Set<String>) { lock.withLock { unreadNames = names } }
+
+    private func isUnread(_ photo: SyncRecordKey) -> Bool {
+        let (known, names, nameOf) = lock.withLock { (unread.contains(photo), unreadNames, ownNames) }
+        return known || (!names.isEmpty && nameOf.map { names.contains($0(photo)) } == true)
+    }
 
     private func note(_ record: SyncRecord?, for key: SyncRecordKey?, in space: SyncSpace) {
         lock.withLock {

@@ -60,6 +60,14 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             writers.forEach { $0.saved([row.key], deleted: []) }
         }
 
+        func erase(_ key: SyncRecordKey) {
+            local.remove(key)
+            writers.forEach { $0.saved([], deleted: [key]) }
+        }
+
+        /// Every text here, earlier versions included.
+        var texts: Set<String> { Set(local.records.values.compactMap { $0.string("text") }) }
+
         /// One pass; `look` is called after each send, when others can read.
         func sync(ownFirst: Bool, ownLimit: Int? = nil, look: () -> Void) {
             board.beginPass()
@@ -132,7 +140,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         func syncAll() { sync([mac, second, partner]) }
 
         func look() {
-            for type in [SyncRecordType.memory, .comment, .photoNote, .favorite] {
+            for type in [SyncRecordType.memory, .memoryRevision, .comment, .photoNote, .favorite] {
                 for row in zones.shared.records(of: type) { seen.insert(row.string("text") ?? "a \(type)") }
             }
         }
@@ -271,8 +279,49 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
             world.syncAll()
             XCTAssertEqual(world.seen, ["on theirs"], "\(it)")
             // Words that are gone from every zone stay as an earlier version.
-            let kept = world.second.local.records.values.compactMap { $0.string("text") }
-            XCTAssertTrue(Set(kept).isSuperset(of: ["private words", "more private words"]), "\(it) \(kept)")
+            XCTAssertTrue(world.second.texts.isSuperset(of: ["private words", "more private words"]), "\(it) \(world.second.texts)")
+        }
+    }
+
+    /// The same with an edit alone: before the iPhone heard of it, between its two zones, or later,
+    /// while other words keep the photo private.
+    func testAnEditOnADeletedCopyIsNeverLost() throws {
+        for moment in 0..<3 {
+            for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+                let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10)), phone = world.second
+                world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                world.sync([world.mac])
+                if moment == 1 { phone.ownLink.fetch(); phone.own.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false } }
+                if moment == 2 { phone.write(F.memory("n", media: "f", text: "offline", at: 95)); world.syncAll() }
+                phone.write(F.memory("m", media: "f", text: "newest", at: 98))
+                world.syncAll()
+                if moment == 2 { phone.erase(SyncRecordKey(.memory, "n")); world.syncAll() }
+                XCTAssertTrue(phone.texts.contains("newest"), "\(moment) \(it) \(phone.texts)")
+                XCTAssertEqual(world.seen, ["on theirs"], "\(moment) \(it)")
+            }
+        }
+    }
+
+    /// My own zone lists my copy but cannot hand it over: what is on it waits until it can.
+    func testWordsWaitForACopyThatCouldNotBeRead() throws {
+        for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+            let world = try World(it)
+            world.sync([world.partner, world.mac, world.second, world.partner])
+            world.partner.local.write(F.media("f", trip: "t1"))
+            world.sync([world.partner, world.second])
+            world.mac.local.ownImports = ["f"]
+            world.mac.local.write(F.media("f", trip: "private"))
+            world.sync([world.mac])
+            world.mac.write(F.memory("m", media: "f", text: "private words", at: 95))
+            world.sync([world.mac])
+            world.zones.mine.unreadablePhotos = ["f"]
+            world.second.own.unreadNames = [SyncRecordName.make(type: .mediaItem, id: "f")]
+            world.second.write(F.memory("n", media: "f", text: "more words", at: 96))
+            world.sync([world.second])
+            XCTAssertEqual(world.seen, [], "\(it)")
+            world.second.own.unreadNames = []
+            world.sync([world.second])
+            XCTAssertTrue(world.seen.contains("more words"), "the name alone held them, \(it)")
         }
     }
 

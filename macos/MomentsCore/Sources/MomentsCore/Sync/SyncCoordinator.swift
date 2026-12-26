@@ -90,7 +90,7 @@ public final class SyncCoordinator {
             completedReads: { [weak own] in own?.completedReads ?? 0 },
             knowsOnlyPart: { [weak own] in own?.knowsOnlyPart == true }
         )
-        shared.ownZone?.isUnread = { [weak own] in own?.unreadPhotos.contains($0) == true }
+        shared.ownZone?.isUnread = { [weak own] in own?.isUnread($0) == true }
         own.sharedZoneVersion = { [weak shared] in shared?.state.base(for: $0) }
     }
 
@@ -149,6 +149,11 @@ public final class SyncCoordinator {
     /// of it. They may have moved: only they wait, not the whole library.
     public var unreadPhotos = Set<SyncRecordKey>() {
         didSet { if space == .own, unreadPhotos != oldValue { placeBoard?.noteUnread(unreadPhotos) } }
+    }
+    /// Names of all records of this zone that could not be read. The photo
+    /// behind one may be known here only from the other zone, or only later.
+    public var unreadNames = Set<String>() {
+        didSet { if space == .own, unreadNames != oldValue { placeBoard?.noteUnread(names: unreadNames) } }
     }
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
@@ -1358,6 +1363,18 @@ public final class SyncCoordinator {
 
     private func bucketed<T>(_ items: [T], key: (T) -> SyncRecordKey) -> [T] {
         scaleEnabled ? SyncStateStore.bucketedByShard(items, key: key) : items
+    }
+
+    /// What this zone calls a record; holds on to nothing of this object.
+    var recordNames: (SyncRecordKey) -> String {
+        { [recordNameBuilder, accounts] (key: SyncRecordKey) -> String in
+            let wireID = accounts.wireID(key.id, type: key.type)
+            return recordNameBuilder?(key.type, wireID) ?? SyncRecordName.make(type: key.type, id: wireID)
+        }
+    }
+
+    func isUnread(_ photo: SyncRecordKey) -> Bool {
+        unreadPhotos.contains(photo) || (!unreadNames.isEmpty && unreadNames.contains(recordNames(photo)))
     }
 
     private func makeRecordName(type: SyncRecordType, wireID: String) -> String {
@@ -3811,12 +3828,24 @@ public final class SyncCoordinator {
             && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
     }
 
+    /// On the phone, in the own zone: words on this person's private photo were
+    /// deleted elsewhere just as they are here, and the shared zone still has
+    /// them as they were before the photo was private. Those come back. Words
+    /// changed here since are never touched: no other device has them.
+    private func takeBackPrivateEdit(_ key: SyncRecordKey, deleted base: SyncRecord) {
+        guard isPhoneMode, space == .own, key.type.spec.fields.contains(where: \.isAuthoredText), let shared = sharedZoneVersion?(key),
+              let mine = local.record(for: key), accounts.canEdit(mine), Self.comparable(mine).digest == Self.comparable(base).digest,
+              let photo = photoKey(of: mine).flatMap({ local.record(for: $0) }),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isShared(tripID: ref(photo, "tripID")) else { return }
+        local.apply(shared)
+    }
+
     /// On the phone: this person deleted their own copy of `photo` on another
     /// device, and the shared zone has the other person's photo of the same
-    /// file. This phone shows that one again, with what it knew of the words
-    /// on it: what was written on the own copy was deleted with it. While
-    /// something here has not reached the own zone, nothing changes: it was
-    /// written on the private copy, and would go to the other person.
+    /// file. This phone shows that one again. While words here differ from what
+    /// the shared zone has, nothing changes: they were written on the private
+    /// copy, no other device may have them, and they would go to the other
+    /// person (``takeBackPrivateEdit(_:deleted:)`` settled the rest).
     func showsTheirsAgain(_ photo: SyncRecordKey, among records: [SyncRecord]) -> Bool {
         guard isPhoneMode, space == .shared, let ownZone, ownZone.version(photo) == nil, ownZoneDropped?(photo) == true,
               let theirs = state.base(for: photo), accounts.role(of: theirs.fields["ownerAccountID"]?.stringValue) != .me else { return false }
@@ -3824,7 +3853,9 @@ public final class SyncCoordinator {
         for row in records where row.key != photo && accounts.canEdit(row) && photoKey(of: row) == photo {
             let base = state.base(for: row.key)
             if let base, Self.comparable(base).digest == Self.comparable(row).digest { continue }
-            guard let base, ownZoneDropped?(row.key) == true, pending.pending(row.key) == nil else { return false }
+            // A choice, such as a favorite, went with the photo it was made on.
+            guard let base, !row.type.spec.fields.contains(where: \.isAuthoredText),
+                  ownZoneDropped?(row.key) == true, pending.pending(row.key) == nil else { return false }
             known.append(base)
         }
         known.forEach { local.apply($0) }
@@ -3921,6 +3952,7 @@ public final class SyncCoordinator {
         // In the zone again: a late save's drop no longer holds.
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
+        if unreadNames.contains(recordName) { unreadNames.remove(recordName) }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
         if !followsMoveOnPhone(server), takeLateChange(server) || settleExit(server) || removingFromShare {
@@ -4170,6 +4202,7 @@ public final class SyncCoordinator {
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+            if let base { takeBackPrivateEdit(key, deleted: base) }
             noteDropped(key)
             onDropped?(key)
             return

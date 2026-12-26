@@ -288,10 +288,16 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         try await read(1, missed: [name])
         XCTAssertEqual(own.completedReads, before + 1, "one broken record does not stop the rest")
         XCTAssertEqual(own.unreadPhotos, [photo])
+        // A photo this device never had in the own zone: only its name says so.
+        let unknown = OwnZoneRecordName.make(type: .mediaItem, wireID: "their-file", key: ownKey)
+        fake.unreadable.withLock { $0.insert(CKRecord.ID(recordName: unknown, zoneID: ownZone)) }
+        try await read(3, missed: [unknown])
+        XCTAssertEqual(own.unreadNames, [name, unknown])
+        XCTAssertEqual(own.unreadPhotos, [photo])
         try await read(2)
         XCTAssertEqual(own.unreadPhotos, [photo], "a read that brought nothing new lets nothing go")
         await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
-        XCTAssertEqual(own.completedReads, before + 2, "CloudKit's engine does not tell what it missed")
+        XCTAssertEqual(own.completedReads, before + 3, "CloudKit's engine does not tell what it missed")
 
         try write("private words", at: 60)
         for _ in 0..<3 { await pass(engine) }

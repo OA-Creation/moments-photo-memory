@@ -109,6 +109,7 @@ extension CloudSyncEngine {
     func noteZoneRead(_ slot: ZoneSlot, unread: Set<SyncRecordKey>?) {
         guard let unread, slot.formats?.needsUpdate != true else { return }
         slot.coordinator.unreadPhotos = unread
+        slot.coordinator.unreadNames = missedRecords(of: slot) ?? []
         slot.coordinator.noteCompletedRead()
     }
 
@@ -187,8 +188,9 @@ extension CloudSyncEngine {
 
     /// The photos behind the records a read missed. Only they wait
     /// then, so that one broken record does not stop all sharing: any other
-    /// kind of record holds nothing, and a photo unknown here waits by itself,
-    /// as the own zone has no version of it. Nil when it may be the choice of
+    /// kind of record holds nothing. A photo of this person's unknown here waits
+    /// by itself, as the own zone has no version of it; words on the other
+    /// person's photo of the same file wait by its name (`unreadNames`). Nil when it may be the choice of
     /// what is shared: everything waits for the next read.
     static func unreadPhotos(behind names: Set<String>, in slot: ZoneSlot) -> Set<SyncRecordKey>? {
         guard !names.isEmpty else { return [] }
