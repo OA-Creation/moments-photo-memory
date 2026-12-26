@@ -274,6 +274,7 @@ public final class SyncStateStore {
     private static let droppedFileName = "dropped.json"
     private static let keptWordsFileName = "kept-words.json"
     private static let sameFileFileName = "same-file-as-theirs.json"
+    private static let oncePrivateFileName = "once-private-beside-theirs.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
 
@@ -694,6 +695,8 @@ public final class SyncStateStore {
     func saveKeptWords(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.keptWordsFileName) }
 
     /// Keys of the partner's photos that this person has here as their own.
+    func loadOncePrivate() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.oncePrivateFileName).map(Set.init) ?? [] }
+    func saveOncePrivate(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.oncePrivateFileName) }
     func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
     func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
 

@@ -472,6 +472,10 @@ public struct PhoneWriteRule {
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
         let source = ref("sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
         let sourceLeaves = source.map { anchorLeavesTheShare($0, in: zoneCopy) } ?? false
+        // Its photo note was deleted before this phone could see what it was
+        // on, perhaps a private photo: a Mac decides.
+        if let source, zoneCopy.localRecord(for: source) == nil, !zoneCopy.isInZone(source), !zoneCopy.isInZone(record.key),
+           !zoneCopy.isQueuedToSave(source) { return true }
         switch record.type {
         case .collectionMemory:
             switch ref("scopeRaw") {
@@ -500,7 +504,7 @@ public struct PhoneWriteRule {
     }
 
     private func photoLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
-        guard let photo = zoneCopy.localRecord(for: key) else { return false }
+        guard let photo = zoneCopy.localRecord(for: key) else { return zoneCopy.isPrivateInOwnZone(key) }
         // This phone may still show the other person's photo of the same file.
         guard accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return zoneCopy.isPrivateInOwnZone(key) }
         guard let tripID = photo.fields["tripID"]?.stringValue, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
@@ -588,7 +592,7 @@ public protocol SyncZoneCopy: AnyObject {
     func localRecord(for key: SyncRecordKey) -> SyncRecord?
     /// A trip its owner stopped sharing that the zone may still hold.
     func isLeavingZone(tripID: String) -> Bool
-    /// This person's own zone has the photo, in no trip that is shared.
+    /// This person's own zone has the photo in no trip that is shared, or had it.
     func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord?
     func queuedSaveRecords() -> [SyncRecord]
@@ -629,7 +633,12 @@ extension SyncCoordinator: SyncZoneCopy {
     public func localRecord(for key: SyncRecordKey) -> SyncRecord? { local.record(for: key) }
     public func isLeavingZone(tripID: String) -> Bool { removalWriter?.isRemoving(tripID: tripID) ?? false }
     public func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool {
-        guard space == .shared, let known = ownZone?.version(photo) else { return false }
+        guard space == .shared else { return false }
+        // Deleted there: nothing tells what was written while it was private,
+        // so all of it stays. Theirs may have come after mine, and was left out.
+        guard let known = ownZone?.version(photo) else {
+            return ownZoneDropped?(photo) == true || oncePrivate.contains(photo)
+        }
         guard let tripID = known.string("tripID") else { return true }
         return !isInZone(SyncRecordKey(.trip, tripID)) || isLeavingZone(tripID: tripID)
     }
@@ -800,7 +809,7 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
-        let localRecords = showingTheirsAgain(localRecords.map(showingOwnCopy))
+        let localRecords = localRecords.map(showingOwnCopy)
         coordinator.holdWhatMayHaveBeenDropped(whatIsShared(in: localRecords))
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
@@ -841,14 +850,6 @@ public final class PhoneSyncWriter {
               let own = coordinator.state.base(for: record.key), rule.isOwnMediaItem(own) else { return record }
         coordinator.local.apply(own)
         return coordinator.local.record(for: record.key) ?? record
-    }
-
-    /// The other way round: this person deleted their own copy elsewhere.
-    private func showingTheirsAgain(_ records: [SyncRecord]) -> [SyncRecord] {
-        guard case .shared = rule.zone, !coordinator.state.isCatchingUpAfterRestore else { return records }
-        let mine = records.filter { (record: SyncRecord) -> Bool in rule.isOwnMediaItem(record) && coordinator.pending.pending(record.key) == nil }
-        let changed = mine.filter { (record: SyncRecord) -> Bool in coordinator.showsTheirsAgain(record.key, among: records) }
-        return changed.isEmpty ? records : records.compactMap { coordinator.local.record(for: $0.key) }
     }
 
     /// At launch, before anything is fetched or read: words on a photo whose

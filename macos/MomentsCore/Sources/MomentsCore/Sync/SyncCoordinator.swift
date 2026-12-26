@@ -562,6 +562,8 @@ public final class SyncCoordinator {
             self.savedKeptWords = keptWords
             self.sameFileAsTheirs = state.loadSameFileAsTheirs()
             self.savedSameFileAsTheirs = sameFileAsTheirs
+            self.oncePrivate = state.loadOncePrivate()
+            self.savedOncePrivate = oncePrivate
         }
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
@@ -971,6 +973,11 @@ public final class SyncCoordinator {
     /// same file here as their own. What the partner wrote there goes by the
     /// partner's photo.
     private var sameFileAsTheirs = Set<SyncRecordKey>()
+    /// On the phone: photos of the other person left out for this person's own
+    /// private one. Kept when the own one is deleted: what was written on it
+    /// is still private (``isPrivateInOwnZone(_:)``).
+    private(set) var oncePrivate = Set<SyncRecordKey>()
+    private var savedOncePrivate = Set<SyncRecordKey>()
     private var savedKeptWords = Set<SyncRecordKey>()
     private var savedSameFileAsTheirs = Set<SyncRecordKey>()
 
@@ -3817,7 +3824,11 @@ public final class SyncCoordinator {
         }
         discardPending(change.key)
         state.removeBase(change.key)
-        if space != .own, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
+        // On the phone, a private photo whose file the other person shares stays
+        // as when a fetch brings its deletion: with no row, or with theirs,
+        // what was written on it would count as shared.
+        let keepsPrivate = isPhoneMode && change.key.type == .mediaItem && local.record(for: change.key).map { !isShared(tripID: ref($0, "tripID")) } == true
+        if space != .own || keepsPrivate, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
             // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
             // taken out of this zone, it is not deleted from the library.
             // Gone from the own zone, it was: that zone holds the library.
@@ -3827,13 +3838,27 @@ public final class SyncCoordinator {
             onDropped?(change.key)
             return
         }
-        let left = local.applyDeletion(change.key)
-        noteTakenOutByTheZone(left)
-        if left.contains(change.key) || local.record(for: change.key) == nil {
+        deleteHere(change.key, keeping: rescuedEdits)
+    }
+
+    /// Deleting a photo in SwiftData cascades to its memories (and a memory
+    /// to its earlier versions). Snapshot any queued saves of this person's
+    /// own words first on both Mac and iPhone, and put back any that went
+    /// with it so unsent words are never lost.
+    private func deleteHere(_ key: SyncRecordKey, keeping rescuedEdits: [SyncRecord]) {
+        let rescued: [SyncRecord] = pendingSavesToRescue(excluding: key)
+        let left: Set<SyncRecordKey> = local.applyDeletion(key)
+        var restoredKeys = Set<SyncRecordKey>()
+        for record in rescued where left.contains(record.key) || local.record(for: record.key) == nil {
+            local.apply(record)
+            restoredKeys.insert(record.key)
+        }
+        if left.contains(key) || local.record(for: key) == nil {
             for revision in rescuedEdits where local.record(for: revision.key) == nil {
                 local.apply(revision)
             }
         }
+        noteTakenOutByTheZone(left.subtracting(restoredKeys))
     }
 
     // MARK: Receiving
@@ -3873,38 +3898,16 @@ public final class SyncCoordinator {
             && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
     }
 
-    /// On the phone, in the own zone: words on this person's private photo were
-    /// deleted elsewhere just as they are here, and the shared zone still has
-    /// them as they were before the photo was private. Those come back. Words
-    /// changed here since are never touched: no other device has them.
-    private func takeBackPrivateEdit(_ key: SyncRecordKey, deleted base: SyncRecord) {
-        guard isPhoneMode, space == .own, key.type.spec.fields.contains(where: \.isAuthoredText), let shared = sharedZoneVersion?(key),
-              let mine = local.record(for: key), accounts.canEdit(mine), Self.comparable(mine).digest == Self.comparable(base).digest,
-              let photo = photoKey(of: mine).flatMap({ local.record(for: $0) }),
-              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isShared(tripID: ref(photo, "tripID")) else { return }
-        local.apply(shared)
-    }
-
-    /// On the phone: this person deleted their own copy of `photo` on another
-    /// device, and the shared zone has the other person's photo of the same
-    /// file. This phone shows that one again. While words here differ from what
-    /// the shared zone has, nothing changes: they were written on the private
-    /// copy, no other device may have them, and they would go to the other
-    /// person (``takeBackPrivateEdit(_:deleted:)`` settled the rest).
-    func showsTheirsAgain(_ photo: SyncRecordKey, among records: [SyncRecord]) -> Bool {
-        guard isPhoneMode, space == .shared, let ownZone, ownZone.version(photo) == nil, ownZoneDropped?(photo) == true,
-              let theirs = state.base(for: photo), accounts.role(of: theirs.fields["ownerAccountID"]?.stringValue) != .me else { return false }
-        var known: [SyncRecord] = [theirs]
-        for row in records where row.key != photo && accounts.canEdit(row) && photoKey(of: row) == photo {
-            let base = state.base(for: row.key)
-            if let base, Self.comparable(base).digest == Self.comparable(row).digest { continue }
-            // A choice, such as a favorite, went with the photo it was made on.
-            guard let base, !row.type.spec.fields.contains(where: \.isAuthoredText),
-                  ownZoneDropped?(row.key) == true, pending.pending(row.key) == nil else { return false }
-            known.append(base)
-        }
-        known.forEach { local.apply($0) }
-        return true
+    /// On the phone: the other person's photo never replaces this person's own
+    /// private one of the same file, also after the own one was deleted on
+    /// another device. The words here were written on the private one, and
+    /// nothing tells them from later ones: what was private stays private.
+    private func staysMineHere(_ zoneCopy: SyncRecord) -> Bool {
+        guard isPhoneMode, space == .shared, zoneCopy.type == .mediaItem,
+              accounts.role(of: zoneCopy.fields["ownerAccountID"]?.stringValue) != .me,
+              let mine = local.record(for: zoneCopy.key),
+              accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { return false }
+        return !isShared(tripID: ref(mine, "tripID"))
     }
 
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``
@@ -4029,7 +4032,13 @@ public final class SyncCoordinator {
             sharedKeys?.insert(key)
             return nil
         }
+        if base != nil, staysMineHere(server) {
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+            sharedKeys?.insert(key)
+            return nil
+        }
         if landsOnOwnUnsharedPhoto(server) {
+            if staysMineHere(server) { oncePrivate.insert(key) }
             if database == .privateDatabase { sameFileAsTheirs.insert(key) }
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
@@ -4247,29 +4256,12 @@ public final class SyncCoordinator {
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
-            if let base { takeBackPrivateEdit(key, deleted: base) }
             noteDropped(key)
             onDropped?(key)
             return
         }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
-        // Deleting a photo in SwiftData cascades to its memories (and a memory
-        // to its earlier versions). Snapshot any queued saves of this person's
-        // own words first on both Mac and iPhone, and put back any that went
-        // with it so unsent words are never lost when a fetch runs before a send.
-        let rescued: [SyncRecord] = pendingSavesToRescue(excluding: key)
-        let left: Set<SyncRecordKey> = local.applyDeletion(key)
-        var restoredKeys = Set<SyncRecordKey>()
-        for record in rescued where left.contains(record.key) || local.record(for: record.key) == nil {
-            local.apply(record)
-            restoredKeys.insert(record.key)
-        }
-        if left.contains(key) || local.record(for: key) == nil {
-            for revision in rescuedEdits where local.record(for: revision.key) == nil {
-                local.apply(revision)
-            }
-        }
-        noteTakenOutByTheZone(left.subtracting(restoredKeys))
+        deleteHere(key, keeping: rescuedEdits)
     }
 
     /// On the owner's devices: words or choices of the other person that lost
@@ -4406,6 +4398,10 @@ public final class SyncCoordinator {
         if keptWords != savedKeptWords {
             try state.saveKeptWords(keptWords)
             savedKeptWords = keptWords
+        }
+        if oncePrivate != savedOncePrivate {
+            try state.saveOncePrivate(oncePrivate)
+            savedOncePrivate = oncePrivate
         }
         if sameFileAsTheirs != savedSameFileAsTheirs {
             try state.saveSameFileAsTheirs(sameFileAsTheirs)

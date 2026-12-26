@@ -365,23 +365,81 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
     }
 
-    /// Once I delete my copy, the iPhone shows theirs again: new words reach the other person,
-    /// and nothing I wrote on my own copy does.
-    func testNewWordsGoOnceMyCopyIsDeleted() throws {
-        for (before, edited) in [(false, false), (true, false), (true, true)] {
-            for it in Case.all where it.phone && !it.isNewDevice {
-                let world = try world(it, before: before ? F.memory("m", media: "f", text: "on theirs", at: 10) : nil)
-                if edited { (it.onSecond ? world.second : world.mac).write(F.memory("m", media: "f", text: "private words", at: 95)) }
+    /// I delete my copy on the Mac, after writing one of everything on it. Nothing of that leaves
+    /// the iPhone, nor what I write later, also when the partner changes their photo.
+    /// `refused`: the iPhone changes my copy before it reads the deletion, and iCloud says it is gone.
+    func testNothingLeavesAfterMyCopyIsDeleted() throws {
+        for refused in [false, true] {
+            for it in Case.all where it.phone {
+                let world = try World(it)
+                world.partner.local.write(F.place("p", name: "Synthetic Spot"))
+                world.sync([world.partner, world.mac, world.second, world.partner])
+                if it.isNewDevice {
+                    world.mac.local.ownImports = ["f"]
+                    world.mac.local.write(F.media("f", trip: "private"))
+                    world.sync([world.mac])
+                }
+                world.partner.local.write(F.media("f", trip: "t1", place: "p", day: "2020-01-01"))
+                world.sync(it.isNewDevice ? [world.partner, world.mac] : [world.partner])
+                if it.isNewDevice {
+                    world.second = try Device(isOwner: !it.invited, isPhone: true, world.zones, own: world.zones.mine)
+                } else {
+                    world.sync([world.second])
+                    world.mac.local.ownImports = ["f"]
+                    world.mac.local.write(F.media("f", trip: "private"))
+                }
                 world.syncAll()
+                let before = world.types, device = it.onSecond ? world.second : world.mac
+                let words = everything.filter { !it.onSecond || ![.mediaTag, .userGroupItem, .previewAsset].contains($0.type) }
+                    + [PhoneRuleFixtures.dayNote("y", day: "2020-01-01"), PhoneRuleFixtures.placeNote("x", placeKey: "synthetic spot", source: "pn")]
+                words.forEach { device.write($0) }
+                world.syncAll()
+                XCTAssertEqual(world.types, before, "\(it)")
                 world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                world.sync([world.mac])
+                if refused {
+                    var photo = try XCTUnwrap(world.second.photo)
+                    photo["updatedAt"] = .date(F.at(200))
+                    world.second.write(photo)
+                    world.second.write(F.memory("late", media: "f", text: "late", at: 200))
+                    world.second.ownLink.send()
+                    world.look()
+                }
                 world.syncAll()
+                XCTAssertEqual(world.types, before, "refused \(refused), \(it)")
+                if refused { XCTAssertTrue(world.second.texts.contains("late"), "\(it)") }
+                world.second.write(F.memory("n", media: "f", text: "later", at: 210))
+                var theirs = try XCTUnwrap(world.partner.photo)
+                theirs["updatedAt"] = .date(F.at(220))
+                theirs["localDayKey"] = .string("2020-01-02")
+                world.partner.local.write(theirs)
+                world.sync([world.partner, world.second])
+                XCTAssertEqual(world.types, before, "later, refused \(refused), \(it)")
+                XCTAssertTrue(world.second.texts.contains("later"), "\(it)")
                 XCTAssertNotNil(world.partner.photo, "\(it)")
-                XCTAssertEqual(world.second.photo?.string("tripID"), "t1", "\(it) \(before) \(edited)")
-                world.second.write(F.memory("n", media: "f", text: "later", at: 97))
-                world.syncAll()
-                XCTAssertEqual(world.partner.text("n"), "later", "\(it) \(before) \(edited)")
-                XCTAssertEqual(world.seen, before ? ["on theirs", "later"] : ["later"], "\(it) \(edited)")
             }
+        }
+    }
+
+    /// My copy came and went while the iPhone was asleep, and with it the photo note that a
+    /// day note and a place note were taken from: the iPhone does not send those two.
+    func testNotesTakenFromACopyTheIPhoneNeverSawStayPrivate() throws {
+        for it in Case.all where it.phone && !it.isNewDevice && !it.onSecond {
+            let world = try World(it)
+            world.partner.local.write(F.place("p", name: "Synthetic Spot"))
+            world.sync([world.partner, world.mac, world.second, world.partner])
+            world.partner.local.write(F.media("f", trip: "t1", place: "p", day: "2020-01-01"))
+            world.sync([world.partner, world.second])
+            let before = world.types
+            world.mac.local.ownImports = ["f"]
+            world.mac.local.write(F.media("f", trip: "private"))
+            [PhoneRuleFixtures.photoNote("pn", media: "f"), PhoneRuleFixtures.placeNote("pl", placeKey: "synthetic spot", source: "pn"),
+             PhoneRuleFixtures.collectionMemory("cm", scope: "day", key: "2020-01-01", source: "pn")].forEach { world.mac.write($0) }
+            world.sync([world.mac])
+            for key in [SyncRecordKey(.photoNote, "pn"), SyncRecordKey(.mediaItem, "f")] { world.mac.local.remove(key) }
+            world.syncAll()
+            XCTAssertNotNil(world.second.local.record(for: SyncRecordKey(.placeNote, "pl")), "\(it)")
+            XCTAssertEqual(world.types, before, "\(it)")
         }
     }
 
