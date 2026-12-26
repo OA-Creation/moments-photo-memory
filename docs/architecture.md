@@ -419,9 +419,12 @@ Change one only with the owner's answer.
 ## Raising the sync format
 
 - A new synced field or record type needs nothing more: older versions skip it, and CloudKit is expected to keep a field when an older version saves the record without it.
-  Until the sharing lab has confirmed that on the real service, don't rely on a new field surviving such a save.
-- A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat.current` in `MomentsCore/Sync/SyncFormat.swift`), ships with code that can still write the format below while a device in use reads only that one, and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged, and write unchanged every sample of a format it can still write (`SyncFormat.oldestWritable` and up).
-- Each device lists itself in every zone it syncs, and the zone moves to a newer format only once every device that synced in the last 30 days reads it; a device that meets a format it cannot read stops syncing and asks to be updated.
+  Nobody has confirmed that on the real service: don't rely on a new field surviving such a save.
+- **Until others than the owner and their partner use the app, old and new versions need not work side by side,** and nothing is built, tested or reviewed for it (the owner's decision, 2026-12-26; it ends when the owner says that others have begun).
+  A raise may then move the zone at once: an older device stops and asks to be updated. The photos and words the two already have still survive every update.
+- A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat.current` in `MomentsCore/Sync/SyncFormat.swift`) and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged, and write unchanged every sample of a format it can still write (`SyncFormat.oldestWritable` and up).
+  Once others use the app, it also ships with code that can still write the format below while a device in use reads only that one.
+- Each device lists itself in every zone it syncs. As the code stands (`SyncFormatGate`), the zone moves to a newer format only once every device that synced in the last 30 days reads it; a device that meets a format it cannot read stops syncing and asks to be updated.
   Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before `SyncFormat.current` first goes above 1, ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
 
 ## What the iPhone may write
