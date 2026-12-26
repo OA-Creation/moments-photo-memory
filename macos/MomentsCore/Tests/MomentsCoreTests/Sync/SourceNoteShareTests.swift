@@ -148,6 +148,82 @@ final class SourceNoteShareTests: XCTestCase {
         }
     }
 
+    /// Up to 1.2.1 an edit on one device cleared the source; it arrives after
+    /// the update at the device that still knows it.
+    func testAnEditThatClearedTheSourceDoesNotOpenTheText() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "private"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: "note") { world.write(row, "secret first", on: device, at: 11) }
+            world.sync([world.mac, world.phone])
+            let other = device === world.mac ? world.phone : world.mac
+            for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                var cut = row
+                cut["text"] = .string("secret edited")
+                cut["updatedAt"] = .date(F.at(20))
+                if other.kind == .mac { other.macEdit(cut) } else { other.phoneWrite(cut) }
+            }
+            if other.kind == .mac { other.syncOwnZone() } else { other.own.driver.send() }
+            device.fetch(device.own)
+            for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                let here = device.local.record(for: row.key)
+                XCTAssertEqual(here?.string("text"), "secret edited", "\(name), \(row.id)")
+                XCTAssertEqual(here?.string("sourceNoteID"), "kept:note", "\(name), \(row.id)")
+            }
+            world.sync([device])
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("secret") }, [], name)
+        }
+    }
+
+    /// Words of several notes wait for all their photos, and what the partner
+    /// has of them stays, also when only the source shares it.
+    func testWordsOfSeveralNotesWaitForAllTheirPhotos() throws {
+        try everywhere { world, device, name in
+            for photo in ["private", "shared"] { world.write(R.photoNote("n-" + photo, media: photo), photo, on: device, at: 10) }
+            let both = SourceNotes.kept(["n-private", "n-shared"])
+            for row in Self.texts("both", from: both) { world.write(row, "both " + row.id, on: device, at: 11) }
+            world.write(R.placeNote("named", placeKey: "a name no place has", source: "n-shared"), "first words", on: device, at: 11)
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("both") }, [], name)
+            XCTAssertTrue(world.shown.contains("first words"), name)
+
+            world.write(R.placeNote("named", placeKey: "a name no place has", source: both), "later words", on: device, at: 12)
+            world.sync()
+            XCTAssertTrue(world.shown.contains("first words"), "\(name): nothing is taken from the partner")
+            XCTAssertFalse(world.seen.contains("later words"), name)
+            world.move("private", to: "t1", at: 20)
+            world.sync()
+            XCTAssertEqual(world.shown.filter { $0.hasPrefix("both") }.count, 3, name)
+            XCTAssertTrue(world.shown.contains("later words"), name)
+        }
+    }
+
+    /// The shared zone has a text from before its source was named. A device
+    /// that reads its own zone and then that copy keeps the source.
+    func testAnOldSharedCopyDoesNotEraseTheSource() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "private"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: nil) { world.write(row, "old", on: device, at: 11) }
+            world.sync()
+            let named = SourceNotes.kept(["note"])
+            for row in Self.texts("x", from: named) { world.write(row, "old", on: world.mac, at: 11) }
+            world.sync()
+            for kind in [ModelDevice.Kind.mac, .phone] {
+                let fresh = try ModelDevice(kind: kind, isOwner: !world.invited, sharedZone: world.zone, ownZone: world.ownZone)
+                fresh.sharedTrips = world.mac.sharedTrips
+                fresh.fetch(fresh.own)
+                fresh.fetch(fresh.shared)
+                world.sync([fresh])
+                // The invited person's line about the other's trip has no own copy.
+                for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                    XCTAssertEqual(fresh.local.record(for: row.key)?.string("sourceNoteID"), named, "\(name), new \(kind), \(row.id)")
+                    world.write(fresh.local.record(for: row.key) ?? row, "secret " + row.id, on: fresh, at: 30)
+                }
+                world.sync([fresh, world.mac, world.phone, world.partner])
+                XCTAssertEqual(world.seen.filter { $0.hasPrefix("secret") }, [], "\(name), new \(kind)")
+            }
+        }
+    }
+
     func testATextWaitsWhileItsSourceIsUnknownHere() throws {
         try everywhere { world, device, name in
             for row in Self.texts("x", from: "note") { world.write(row, "from it " + row.id, on: device, at: 11) }

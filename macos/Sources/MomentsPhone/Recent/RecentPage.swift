@@ -66,6 +66,7 @@ private struct RecentPageContent: View {
     @State private var peopleFilterHeight: CGFloat = 200
     @State private var pendingPeopleFilterDestination: PeopleFilterDestination?
     @State private var writingDayGroup: RecentDayGroup?
+    @State private var writingDayMemory = EditedCollectionMemory()
     @State private var browsingDayGroup: RecentDayGroup?
     @State private var pendingDaySheetPhoto: RecentLocalPhoto?
     @State private var confirmsHeldDiscard = false
@@ -207,6 +208,7 @@ private struct RecentPageContent: View {
             Text(String(localized: "Only photos that have not been imported will be removed.", table: "Recent"))
         }
         .task {
+            dayMemoryStore.forgetCopies(of: actions.savedRecentDayMemories())
             await photosController.prepareIfNeeded()
         }
         .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
@@ -245,8 +247,9 @@ private struct RecentPageContent: View {
                 photosController: photosController,
                 videoPhotoIDs: videoPhotoIDs
             ) { (savedText: String) in
-                dayMemoryStore.saveDayMemory(savedText, for: group.dayKey)
-                actions.saveRecentDayMemory(savedText, for: group.dayKey)
+                // Only here while it can't be saved.
+                let isSaved: Bool = actions.saveRecentDayMemory(savedText, for: group.dayKey, edited: writingDayMemory)
+                dayMemoryStore.saveDayMemory(isSaved ? "" : savedText, for: group.dayKey, source: writingDayMemory.sourceNoteID)
             }
             .presentationDetents([.medium, .large])
         }
@@ -520,7 +523,10 @@ private struct RecentPageContent: View {
                             )
                         },
                         onOpenChapter: { openChapter(id: $0) },
-                        onWriteDay: { writingDayGroup = $0 },
+                        onWriteDay: { (group: RecentDayGroup) in
+                            writingDayMemory = dayMemoryStore.edited(for: group.dayKey, saved: actions.editedDayMemory(for: group.dayKey))
+                            writingDayGroup = group
+                        },
                         onOpenDayGrid: { browsingDayGroup = $0 }
                     )
                 }

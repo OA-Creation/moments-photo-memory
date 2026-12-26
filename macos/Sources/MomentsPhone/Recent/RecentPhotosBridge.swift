@@ -877,10 +877,15 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
 @Observable
 final class RecentDayMemoryStore {
     static let dayMemoriesDefaultsKey = "moments.phone.recent.dayMemories.v1"
+    static let dayMemorySourcesDefaultsKey = "moments.phone.recent.dayMemorySources.v1"
     static let localPhotoMemoriesDefaultsKey = "moments.phone.recent.localPhotoMemories.v1"
     static let readIDsDefaultsKey = "moments.phone.recent.readIDs.v1"
 
+    /// A day's words that could not be saved to the library.
     private(set) var dayMemories: [String: String]
+    /// Where each of them came from (`SourceNotes`); empty when typed. A copy
+    /// of an earlier version has none here, so its source is not known.
+    private var dayMemorySources: [String: String]
     private(set) var localPhotoMemories: [String: String]
     private(set) var readIDs: Set<String>
     private(set) var revision = 0
@@ -890,6 +895,7 @@ final class RecentDayMemoryStore {
     init(persistsIn defaults: UserDefaults? = nil) {
         self.defaults = defaults
         self.dayMemories = (defaults?.dictionary(forKey: Self.dayMemoriesDefaultsKey) as? [String: String]) ?? [:]
+        self.dayMemorySources = (defaults?.dictionary(forKey: Self.dayMemorySourcesDefaultsKey) as? [String: String]) ?? [:]
         self.localPhotoMemories = (defaults?.dictionary(forKey: Self.localPhotoMemoriesDefaultsKey) as? [String: String]) ?? [:]
         self.readIDs = Set(defaults?.stringArray(forKey: Self.readIDsDefaultsKey) ?? [])
     }
@@ -907,13 +913,31 @@ final class RecentDayMemoryStore {
         dayMemories[dayKey] ?? ""
     }
 
-    func saveDayMemory(_ text: String, for dayKey: String) {
+    /// What an editor of this day opens on: the saved text shown for it, or
+    /// the copy here, which keeps its source.
+    func edited(for dayKey: String, saved: EditedCollectionMemory) -> EditedCollectionMemory {
+        guard saved.id == nil, dayMemories[dayKey] != nil else { return saved }
+        let source: String = dayMemorySources[dayKey] ?? SourceNotes.unknown
+        return EditedCollectionMemory(id: nil, sourceNoteID: source.isEmpty ? nil : source)
+    }
+
+    /// Forgets copies (every save of an earlier version left one) of words
+    /// that are saved: once those are deleted, the copy must not come back.
+    func forgetCopies(of saved: [String: String]) {
+        for (dayKey, text) in dayMemories where saved[dayKey] == text { saveDayMemory("", for: dayKey, source: nil) }
+    }
+
+    func saveDayMemory(_ text: String, for dayKey: String, source: String?) {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             dayMemories.removeValue(forKey: dayKey)
+            dayMemorySources.removeValue(forKey: dayKey)
         } else {
             dayMemories[dayKey] = trimmed
+            dayMemorySources[dayKey] = source ?? ""
         }
+        // The source first: a copy is never here without it.
+        defaults?.set(dayMemorySources, forKey: Self.dayMemorySourcesDefaultsKey)
         defaults?.set(dayMemories, forKey: Self.dayMemoriesDefaultsKey)
         revision &+= 1
     }

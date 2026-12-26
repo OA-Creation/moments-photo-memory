@@ -286,8 +286,11 @@ final class PhotoNoteService {
         return fix
     }
 
-    /// Reads which places notes fixed, once the store is open.
+    /// Reads which places notes fixed, once the store is open, and names the
+    /// sources that texts of earlier versions lost, before anything is sent.
     func loadPlaceFixes(context: ModelContext) {
+        try? NoteApplier.relinkSources(context: context)
+        if context.hasChanges { context.saveOrReport() }
         let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.undoData != nil }, sortBy: [SortDescriptor(\.createdAt)])
         guard let notes = try? context.fetch(descriptor) else { return }
         var fixes: [String: PlaceFix] = [:]
@@ -317,12 +320,13 @@ final class PhotoNoteService {
         } catch {
             return
         }
-        // Whatever it could not take back (changed since) keeps no AI mark.
+        // Whatever it could not take back (written on another device) keeps
+        // no AI mark, but its source: that says who may read it.
         if let placeNotes = try? context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { $0.sourceNoteID == id })) {
-            for placeNote in placeNotes { placeNote.sourceNoteID = nil }
+            for placeNote in placeNotes { placeNote.sourceNoteID = SourceNotes.kept([id]) }
         }
         if let lines = try? context.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.sourceNoteID == id })) {
-            for line in lines { line.sourceNoteID = nil }
+            for line in lines { line.sourceNoteID = SourceNotes.kept([id]) }
         }
         var suggestions = note.suggestions
         for index in suggestions.indices where suggestions[index].decision == .pending {

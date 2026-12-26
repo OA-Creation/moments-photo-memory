@@ -327,6 +327,89 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         )
     }
 
+    /// A text that must stay private shows on the page beside a typed one: its
+    /// words may not move into the typed one, which can be shared.
+    func testAnEditStaysInTheTextThatWasShown() async throws {
+        // The shelf is built from the replica, which is off in unit tests.
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built = await waitUntil { await session.shelf.refresh() && session.shelf.isBuilt }
+        XCTAssertTrue(built)
+        let context = session.container.mainContext
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for day in ["2026-12-11", "2026-08-14"] {
+            context.insert(CollectionMemory(id: "typed-\(day)", scope: .day, scopeKey: day, text: "Typed", createdAt: start))
+            context.insert(CollectionMemory(id: "made-\(day)", scope: .day, scopeKey: day, text: "Made", createdAt: start.addingTimeInterval(60), sourceNoteID: "n1"))
+        }
+        try context.save()
+        func rows(_ day: String) throws -> [String: String] {
+            let all: [CollectionMemory] = try context.fetch(FetchDescriptor<CollectionMemory>()).filter { $0.scopeKey == day }
+            return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.text) })
+        }
+
+        func source(_ day: String, _ text: String) throws -> String? {
+            try context.fetch(FetchDescriptor<CollectionMemory>()).first { $0.scopeKey == day && $0.text == text }?.sourceNoteID
+        }
+
+        let recent = "2026-12-11", chapter = "2026-08-14"
+        XCTAssertEqual(session.actions.recentDayMemories()[recent], "Made")
+        let opened: EditedCollectionMemory = session.actions.editedDayMemory(for: recent)
+        XCTAssertTrue(session.actions.saveRecentDayMemory("Made, changed", for: recent, edited: opened))
+        XCTAssertEqual(try rows(recent), ["typed-\(recent)": "Typed", "made-\(recent)": "Made, changed"], "The other text stays")
+        XCTAssertEqual(try source(recent, "Made, changed"), "kept:n1")
+
+        let inChapter = EditedCollectionMemory(id: "made-\(chapter)", sourceNoteID: "n1")
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: "Made, changed", edited: inChapter))
+        XCTAssertEqual(try rows(chapter), ["typed-\(chapter)": "Typed", "made-\(chapter)": "Made, changed"])
+
+        // Taken back on another device while the editor is open: the words
+        // become one new text, which still names its source.
+        for made in try context.fetch(FetchDescriptor<CollectionMemory>()) where made.id.hasPrefix("made-") { context.delete(made) }
+        try context.save()
+        for text in ["Kept", "Kept, again"] {
+            XCTAssertTrue(session.actions.saveRecentDayMemory(text, for: recent, edited: opened))
+            XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: text, edited: inChapter))
+        }
+        for (day, id) in [(recent, opened.newID), (chapter, inChapter.newID)] {
+            XCTAssertEqual(try rows(day), ["typed-\(day)": "Typed", id: "Kept, again"])
+            XCTAssertEqual(try source(day, "Kept, again"), "kept:n1")
+        }
+        XCTAssertTrue(session.actions.saveRecentDayMemory("", for: recent, edited: opened))
+        XCTAssertEqual(try rows(recent), ["typed-\(recent)": "Typed"], "Clearing takes only the opened text")
+    }
+
+    /// Words kept on this phone only name their source, or say that it is not
+    /// known: saved later, they never become a text the partner may get.
+    func testADaysCopyOnThisPhoneKeepsItsSource() throws {
+        let suite = "moments.tests.day-copies"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // From an earlier version: every save left a copy.
+        defaults.set(["d1": "Saved", "d2": "Differs"], forKey: RecentDayMemoryStore.dayMemoriesDefaultsKey)
+        var store = RecentDayMemoryStore(persistsIn: defaults)
+        store.forgetCopies(of: ["d1": "Saved", "d2": "Other"])
+        XCTAssertEqual(store.dayMemories, ["d2": "Differs"], "Only a copy of saved words goes")
+
+        store.saveDayMemory("Made", for: "d3", source: "kept:n1")
+        store.saveDayMemory("Typed", for: "d4", source: nil)
+        store = RecentDayMemoryStore(persistsIn: defaults)
+        let none = EditedCollectionMemory()
+        XCTAssertEqual(store.edited(for: "d1", saved: none).sourceNoteID, nil)
+        XCTAssertEqual(store.edited(for: "d2", saved: none).sourceNoteID, "kept:unknown")
+        XCTAssertEqual(store.edited(for: "d3", saved: none).sourceNoteID, "kept:n1")
+        XCTAssertEqual(store.edited(for: "d4", saved: none).sourceNoteID, nil)
+        let shown = EditedCollectionMemory(id: "row", sourceNoteID: "n2")
+        XCTAssertEqual(store.edited(for: "d3", saved: shown), shown, "A saved text goes first")
+
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        XCTAssertTrue(session.actions.saveRecentDayMemory("Differs, changed", for: "d2", edited: store.edited(for: "d2", saved: none)))
+        let rows: [CollectionMemory] = try session.container.mainContext.fetch(FetchDescriptor<CollectionMemory>())
+        XCTAssertEqual(rows.map(\.sourceNoteID), ["kept:unknown"])
+    }
+
     func testRecentDayMemoryAndReadStateSyncViaSwiftData() async throws {
         var recordedSaves: [Set<SyncRecordKey>] = []
         let session = try PhoneSession.openInMemory(
@@ -482,6 +565,15 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
             XCTAssertFalse(router.isShowingSettings)
             XCTAssertTrue(PhonePartnerActivityTracker.isViewingPhoto("p-2", on: router))
         }
+    }
+
+    private func waitUntil(timeout: TimeInterval = 10, _ condition: () async -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return await condition()
     }
 }
 

@@ -320,8 +320,6 @@ enum PlaceNames {
             note.placeName = newName
             note.placeKey = newNoteKey
             note.updatedAt = now
-            // One description per place: the first moved, the rest stay.
-            break
         }
         return changes
     }

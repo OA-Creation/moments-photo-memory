@@ -467,8 +467,8 @@ public struct PhoneWriteRule {
             return photos.allSatisfy { photoLeavesTheShare($0, in: zoneCopy) }
         }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
-        let source = ref("sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
-        let sourceLeaves = source.map { anchorLeavesTheShare($0, in: zoneCopy) } ?? false
+        let sources = SourceNotes.keys(of: record)
+        let sourceLeaves = !sources.isEmpty && sources.allSatisfy { anchorLeavesTheShare($0, in: zoneCopy) }
         switch record.type {
         case .collectionMemory:
             switch ref("scopeRaw") {
@@ -480,7 +480,7 @@ public struct PhoneWriteRule {
             }
         case .placeNote:
             // Shared through its place or through the note it was taken from.
-            if let source, !sourceLeaves, zoneCopy.isInZone(source) || zoneCopy.isQueuedToSave(source) { return false }
+            if !sourceLeaves, sources.contains(where: { zoneCopy.isInZone($0) || zoneCopy.isQueuedToSave($0) }) { return false }
             guard let photos = ref("placeKey").flatMap({ zoneCopy.zonePhotoIndex().byPlaceNoteKey[$0] }) else { return sourceLeaves }
             return allLeave(photos)
         case .placeOverride where ref("mediaID") == nil:
@@ -529,7 +529,7 @@ public struct PhoneWriteRule {
             return zoneCopy.isQueuedToSave(key)
         }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
-        func fromNote() -> Bool { ref("sourceNoteID").map { there(SyncRecordKey(.photoNote, $0)) } ?? false }
+        func fromNote() -> Bool { SourceNotes.keys(of: record).contains(where: there) }
         switch record.type {
         case .memoryRevision:
             return restsOn(record).contains(where: there)
