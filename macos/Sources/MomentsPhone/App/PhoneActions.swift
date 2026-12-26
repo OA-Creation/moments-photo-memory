@@ -825,7 +825,7 @@ final class PhoneActions {
     }
 
     /// Place description written for `placeName` (`PlaceNote`), joined across
-    /// matching rows with the newest local AI note for Undo.
+    /// matching rows with the newest local AI `sourceNoteID` for Undo.
     func placeDescription(forPlace placeName: String?) -> WritingPlaceDescription? {
         _ = store.writtenTextRevision
         _ = aiRevision
@@ -843,7 +843,7 @@ final class PhoneActions {
         let joined: String = matching.map(\.text).joined(separator: "\n")
         let undoNoteID: String? = matching
             .filter { (note: PlaceNote) -> Bool in AuthorNames.isLocal(note.authorAccountID) }
-            .compactMap(\.aiNoteID)
+            .compactMap(\.sourceNoteID)
             .last
         return WritingPlaceDescription(text: joined, undoNoteID: undoNoteID)
     }
@@ -2282,9 +2282,7 @@ final class PhoneActions {
         let dayScope: String = NoteMemoryScope.day.rawValue
         let descriptor = FetchDescriptor<CollectionMemory>(
             predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope && $0.scopeKey == trimmedKey },
-            // The one the page shows (``recentDayMemories()``) first: its words
-            // stay in the text that names where they came from.
-            sortBy: [SortDescriptor(\CollectionMemory.updatedAt, order: .reverse), SortDescriptor(\CollectionMemory.id, order: .reverse)]
+            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
         )
         let existingOwn: [CollectionMemory] = ((try? context.fetch(descriptor)) ?? []).filter {
             AuthorNames.isLocal($0.authorAccountID)
@@ -2299,13 +2297,13 @@ final class PhoneActions {
                 deletedKeys.insert(SyncRecordKey(.collectionMemory, row.id))
                 context.delete(row)
             }
-        } else if let primary = existingOwn.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? existingOwn.first {
+        } else if let primary = existingOwn.first {
             if primary.text != trimmed {
                 primary.text = trimmed
                 primary.updatedAt = .now
                 savedKeys.insert(SyncRecordKey(.collectionMemory, primary.id))
             }
-            for extra in existingOwn where extra.id != primary.id {
+            for extra in existingOwn.dropFirst() {
                 deletedKeys.insert(SyncRecordKey(.collectionMemory, extra.id))
                 context.delete(extra)
             }

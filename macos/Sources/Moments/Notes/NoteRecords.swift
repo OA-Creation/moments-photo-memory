@@ -68,8 +68,6 @@ public final class PlaceNote {
     public var text: String
     public var authorAccountID: String
     public var updatedAt: Date
-    /// The note the text was made from, for good: it says whether the partner
-    /// may have the text (``SharingScopeResolver``), so it is never cleared.
     public var sourceNoteID: String?
 
     public init(
@@ -92,14 +90,6 @@ public final class PlaceNote {
     public static func key(for placeName: String) -> String {
         placeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-
-    /// A source no note has: the words of several notes in one text, or of a
-    /// note that can't take them back any more. The partner gets nothing new
-    /// of such a text.
-    static let mixedSource = "mixed"
-
-    /// The note whose Undo takes this text back, for its AI mark.
-    var aiNoteID: String? { sourceNoteID == Self.mixedSource ? nil : sourceNoteID }
 }
 
 /// A memory about a whole day or a whole trip rather than one photo.
@@ -113,13 +103,7 @@ public final class CollectionMemory {
     public var authorAccountID: String
     public var createdAt: Date
     public var updatedAt: Date
-    /// The note the text was made from, for good, also once it was rewritten:
-    /// it says whether the partner may have the text, so it is never cleared.
     public var sourceNoteID: String?
-
-    /// The note whose Undo takes this text back, for its AI mark: none once
-    /// the person changed it, as it is theirs then.
-    var aiNoteID: String? { abs(updatedAt.timeIntervalSince(createdAt)) < 0.01 ? sourceNoteID : nil }
 
     public init(
         id: String = UUID().uuidString,

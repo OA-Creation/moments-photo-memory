@@ -459,15 +459,13 @@ final class PhotoNoteTests: XCTestCase {
         })
         let note = try XCTUnwrap(service.organize("Steep steps", for: item, context: context))
         await waitUntilDone(note, service)
-        let written: [PlaceNote] = try context.fetch(FetchDescriptor<PlaceNote>())
-        XCTAssertEqual(Set(written.map(\.text)), ["Written by hand.", "Steep steps."], "Each source keeps a text of its own")
-        XCTAssertEqual(written.first { $0.text == "Steep steps." }?.aiNoteID, note.id, "The AI text is what its Undo takes back")
-        XCTAssertNil(written.first { $0.text == "Written by hand." }?.sourceNoteID)
+        let placeNote = try XCTUnwrap(try context.fetch(FetchDescriptor<PlaceNote>()).first)
+        XCTAssertEqual(placeNote.text, "Written by hand.\nSteep steps.")
+        XCTAssertEqual(placeNote.sourceNoteID, note.id, "The newest AI addition is what its Undo takes back")
 
         service.undo(noteID: note.id, context: context)
-        let left: [PlaceNote] = try context.fetch(FetchDescriptor<PlaceNote>())
-        XCTAssertEqual(left.map(\.text), ["Written by hand."])
-        XCTAssertNil(left.first?.sourceNoteID, "Nothing AI-made is left to mark")
+        XCTAssertEqual(placeNote.text, "Written by hand.")
+        XCTAssertNil(placeNote.sourceNoteID, "Nothing AI-made is left to mark")
 
         // A note from the other person is theirs; this Mac doesn't undo it.
         let theirs = PhotoNote(mediaID: "a", authorAccountID: "partner-account", text: "Theirs", createdAt: base, status: .done)
@@ -476,98 +474,6 @@ final class PhotoNoteTests: XCTestCase {
         let before = theirs.updatedAt
         service.undo(noteID: theirs.id, context: context)
         XCTAssertEqual(theirs.updatedAt, before)
-    }
-
-    /// The source says who may read a text, so it outlives an edit and an Undo.
-    func testARewrittenLineKeepsItsSourceButNotItsMark() async throws {
-        let context = try makeContext()
-        let item = insertItem("a", in: context)
-        try context.save()
-        let service = try makeService({
-            [StubOrganizer(outcome: .success(NoteOrganizerResult(memory: "Best day", memoryScope: "day")))]
-        })
-        let note = try XCTUnwrap(service.organize("Best day", for: item, context: context))
-        await waitUntilDone(note, service)
-        let line = try XCTUnwrap(try context.fetch(FetchDescriptor<CollectionMemory>()).first)
-        XCTAssertEqual(line.aiNoteID, note.id)
-
-        line.text = "The best day of all"
-        line.updatedAt = line.createdAt.addingTimeInterval(60)
-        XCTAssertNil(line.aiNoteID, "Theirs now: no AI mark")
-        service.undo(noteID: note.id, context: context)
-        let left: [CollectionMemory] = try context.fetch(FetchDescriptor<CollectionMemory>())
-        XCTAssertEqual(left.map(\.text), ["The best day of all"], "Undo leaves what the person rewrote")
-        XCTAssertEqual(left.map(\.sourceNoteID), [note.id])
-    }
-
-    func testTwoNotesNeverShareOnePlaceDescription() throws {
-        let context = try makeContext()
-        let lane = Place(name: "Old Lane")
-        context.insert(lane)
-        var notes: [PhotoNote] = []
-        for (id, text) in [("a", "Steep steps."), ("b", "Quiet at noon."), ("c", "Steep steps.")] {
-            let item = insertItem(id, place: lane, in: context)
-            let note = PhotoNote(mediaID: id, text: text, createdAt: base, status: .ready)
-            note.suggestions = [NoteSuggestion(id: "d", kind: .placeDescription, text: text)]
-            context.insert(note)
-            try NoteApplier.accept(["d"], of: note, item: item, context: context)
-            notes.append(note)
-        }
-        try context.save()
-        let rows: [PlaceNote] = try context.fetch(FetchDescriptor<PlaceNote>())
-        XCTAssertEqual(rows.count, 2, "The same words are not written twice")
-        XCTAssertEqual(rows.first { $0.text == "Steep steps." }?.sourceNoteID, notes[0].id)
-        XCTAssertEqual(rows.first { $0.text == "Quiet at noon." }?.sourceNoteID, notes[1].id)
-    }
-
-    /// Up to 1.2.1 an edit cut a line's source, and a place description took
-    /// in the words of several notes under the newest one's name.
-    func testTextsOfEarlierVersionsGetTheirSourceBack() throws {
-        let context = try makeContext()
-        let edited = CollectionMemory(id: "edited", scope: .day, scopeKey: "2026-01-01", text: "Rewritten", createdAt: base)
-        edited.updatedAt = base.addingTimeInterval(60)
-        let typed = CollectionMemory(id: "typed", scope: .day, scopeKey: "2026-01-01", text: "Typed", createdAt: base)
-        let one = PlaceNote(id: "one", placeName: "Harbor", text: "By hand.\nOf n1", updatedAt: base)
-        let mixed = PlaceNote(id: "mixed", placeName: "Old Lane", text: "Of n1\nOf n2", updatedAt: base, sourceNoteID: "n2")
-        for line in [edited, typed] { context.insert(line) }
-        for text in [one, mixed] { context.insert(text) }
-        typealias Change = PhotoNoteUndoRecord.TextChange
-        for id in ["n1", "n2"] {
-            let note = PhotoNote(id: id, mediaID: id, text: id, createdAt: base, status: .done)
-            var record = PhotoNoteUndoRecord()
-            if id == "n1" {
-                record.collectionMemoryIDs = ["edited"]
-                record.placeNotes = [
-                    Change(recordID: "one", previousText: "By hand.", created: false, writtenText: one.text),
-                    Change(recordID: "mixed", previousText: nil, created: true, writtenText: "Of n1")
-                ]
-            } else {
-                record.placeNotes = [Change(recordID: "mixed", previousText: "Of n1", created: false, writtenText: mixed.text)]
-            }
-            note.undoRecord = record
-            context.insert(note)
-        }
-        try context.save()
-
-        let service = try makeService({ [] })
-        service.loadPlaceFixes(context: context)
-        XCTAssertEqual(edited.sourceNoteID, "n1")
-        XCTAssertNil(edited.aiNoteID)
-        XCTAssertEqual(edited.updatedAt, base.addingTimeInterval(60), "Naming the source is not an edit")
-        XCTAssertNil(typed.sourceNoteID, "Typed words have no source")
-        XCTAssertEqual(one.sourceNoteID, "n1")
-        XCTAssertEqual(mixed.sourceNoteID, PlaceNote.mixedSource)
-        XCTAssertNil(mixed.aiNoteID)
-
-        // The first note's words are under the second's, so they stay, and
-        // the text must not become the second note's alone.
-        service.undo(noteID: "n1", context: context)
-        XCTAssertEqual(one.text, "By hand.")
-        XCTAssertNil(one.sourceNoteID)
-        XCTAssertEqual(mixed.text, "Of n1\nOf n2")
-        XCTAssertEqual(mixed.sourceNoteID, PlaceNote.mixedSource)
-        XCTAssertEqual(edited.text, "Rewritten")
-        XCTAssertEqual(edited.sourceNoteID, "n1")
     }
 
     func testAnOldAnthropicKeyMovesToTheCustomModelOnlyWhenTheKeychainAnswers() throws {

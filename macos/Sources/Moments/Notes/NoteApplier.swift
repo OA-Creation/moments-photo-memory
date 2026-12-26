@@ -136,11 +136,8 @@ public enum NoteApplier {
                 }
             case .placeDescription:
                 guard let place = suggestion.placeName else { continue }
-                do {
-                    if let change = try writePlaceDescription(suggestion.text, place: place, noteID: note.id, context: context, now: now) {
-                        record.placeNotes.append(change)
-                    }
-                } catch { continue }
+                guard let change = try? writePlaceDescription(suggestion.text, place: place, noteID: note.id, context: context, now: now) else { continue }
+                record.placeNotes.append(change)
             case .memory:
                 let scope = suggestion.scope ?? .photo
                 let key = scope == .day ? PhotoNoteDay.key(for: item) : scope == .trip ? item.tripID : nil
@@ -198,9 +195,10 @@ public enum NoteApplier {
         let record = note.undoRecord
         if !record.collectionMemoryIDs.isEmpty {
             let ids = Set(record.collectionMemoryIDs)
-            // A line the person rewrote is theirs now, so it stays.
+            // A line the person rewrote is theirs now (editing clears its
+            // source note), so it stays.
             for memory in try context.fetch(FetchDescriptor<CollectionMemory>())
-            where ids.contains(memory.id) && memory.aiNoteID == note.id {
+            where ids.contains(memory.id) && memory.sourceNoteID == note.id {
                 context.delete(memory)
             }
         }
@@ -230,12 +228,8 @@ public enum NoteApplier {
         if !record.placeNotes.isEmpty {
             let placeNotes = try context.fetch(FetchDescriptor<PlaceNote>())
             for change in record.placeNotes.reversed() {
-                guard let placeNote = placeNotes.first(where: { $0.id == change.recordID }) else { continue }
-                guard change.writtenText == nil || placeNote.text == change.writtenText else {
-                    // Another note's words came after these: both stay.
-                    placeNote.sourceNoteID = PlaceNote.mixedSource
-                    continue
-                }
+                guard let placeNote = placeNotes.first(where: { $0.id == change.recordID }),
+                      change.writtenText == nil || placeNote.text == change.writtenText else { continue }
                 if change.created {
                     context.delete(placeNote)
                 } else {
@@ -268,34 +262,8 @@ public enum NoteApplier {
         }
         note.suggestions = suggestions
         note.undoRecord = PhotoNoteUndoRecord()
-        if !record.placeNotes.isEmpty { try relinkSources(context: context) }
         note.status = suggestions.contains { $0.decision == .pending } ? .ready : .done
         note.updatedAt = now
-    }
-
-    /// Names the source of this person's texts that lost it, as the notes
-    /// here remember: up to 1.2.1 rewriting a line cleared its source, and one
-    /// place description took in the words of several notes. The time of
-    /// change stays, as the words do.
-    static func relinkSources(context: ModelContext) throws {
-        let notes = try context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.undoData != nil }))
-        var lines: [String: String] = [:], places: [String: Set<String>] = [:]
-        for note in notes where AuthorNames.isLocal(note.authorAccountID) {
-            let record = note.undoRecord
-            for id in record.collectionMemoryIDs { lines[id] = note.id }
-            for change in record.placeNotes { places[change.recordID, default: []].insert(note.id) }
-        }
-        if !lines.isEmpty {
-            for line in try context.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.sourceNoteID == nil })) {
-                if let source = lines[line.id] { line.sourceNoteID = source }
-            }
-        }
-        guard !places.isEmpty else { return }
-        for text in try context.fetch(FetchDescriptor<PlaceNote>()) {
-            guard let sources = places[text.id] else { continue }
-            let source = sources.count == 1 ? text.sourceNoteID ?? sources.first : PlaceNote.mixedSource
-            if text.sourceNoteID != source { text.sourceNoteID = source }
-        }
     }
 
     private static func settleStatus(_ note: PhotoNote, now: Date) {
@@ -317,18 +285,16 @@ public enum NoteApplier {
         return PhotoNoteUndoRecord.OverrideChange(mediaID: item.id, previousName: nil, created: true, writtenName: name)
     }
 
-    /// Each note has a description of its own, so a text never holds words
-    /// of a private photo and of a shared one. Nil when the person's
-    /// descriptions of the place say it already.
-    private static func writePlaceDescription(_ text: String, place: String, noteID: String, context: ModelContext, now: Date) throws -> PhotoNoteUndoRecord.TextChange? {
+    private static func writePlaceDescription(_ text: String, place: String, noteID: String, context: ModelContext, now: Date) throws -> PhotoNoteUndoRecord.TextChange {
         let key = PlaceNote.key(for: place)
         let mine = try context.fetch(FetchDescriptor<PlaceNote>())
-            .filter { $0.placeKey == key && $0.authorAccountID == MomentsAccount.localID }
-        guard !mine.contains(where: { $0.text.contains(text) }) else { return nil }
-        if let mine = mine.first(where: { $0.sourceNoteID == noteID }) {
+            .first { $0.placeKey == key && $0.authorAccountID == MomentsAccount.localID }
+        if let mine {
             let previous = mine.text
             mine.text = appending(text, to: mine.text)
             mine.updatedAt = now
+            // The newest AI addition is the one its Undo takes back.
+            mine.sourceNoteID = noteID
             return PhotoNoteUndoRecord.TextChange(recordID: mine.id, previousText: previous, created: false, writtenText: mine.text)
         }
         let placeNote = PlaceNote(placeName: place, text: text, updatedAt: now, sourceNoteID: noteID)

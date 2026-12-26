@@ -356,8 +356,8 @@ struct ChapterReadPage: View {
                     )
                 } : nil,
                 onWriteTripMemory: {
-                    let existing = tripMemories.first(where: \.isOwn)
-                    editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing?.text ?? "", memoryID: existing?.id)
+                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                    editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
                 },
                 hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
                 onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
@@ -429,8 +429,7 @@ struct ChapterReadPage: View {
                                                 scope: .trip,
                                                 scopeKey: chapter.id,
                                                 title: chapter.name,
-                                                initialText: memory.text,
-                                                memoryID: memory.id
+                                                initialText: memory.text
                                             )
                                         } label: {
                                             ChapterReadCollectionMemoryRow(
@@ -536,8 +535,7 @@ struct ChapterReadPage: View {
                                                 scope: .day,
                                                 scopeKey: memory.scopeKey,
                                                 title: dayEditorTitle(for: day),
-                                                initialText: memory.text,
-                                                memoryID: memory.id
+                                                initialText: memory.text
                                             )
                                         },
                                         onSetAsCover: menuPolicy.showsCoverControls ? { (photoID: String) in
@@ -576,22 +574,20 @@ struct ChapterReadPage: View {
                     locale: locale,
                     onWriteDay: { (day: TimelineDay) in
                         if let dayKey = day.memoryKey {
-                            let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)
+                            let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)?.text ?? ""
                             editingCollectionMemory = ChapterCollectionMemoryTarget(
                                 scope: .day,
                                 scopeKey: dayKey,
                                 title: dayEditorTitle(for: day),
-                                initialText: existing?.text ?? "",
-                                memoryID: existing?.id
+                                initialText: existing
                             )
                         } else {
-                            let existing = tripMemories.first(where: \.isOwn)
+                            let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
                             editingCollectionMemory = ChapterCollectionMemoryTarget(
                                 scope: .trip,
                                 scopeKey: chapter.id,
                                 title: chapter.name,
-                                initialText: existing?.text ?? "",
-                                memoryID: existing?.id
+                                initialText: existing
                             )
                         }
                     }
@@ -657,7 +653,7 @@ struct ChapterReadPage: View {
                 title: target.title,
                 initialText: target.initialText
             ) { (text: String) in
-                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text, memoryID: target.memoryID)
+                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text)
             }
             .presentationDetents([.medium, .large])
         }
@@ -1011,10 +1007,8 @@ private struct ChapterCollectionMemoryTarget: Identifiable, Equatable {
     let scopeKey: String
     let title: String
     let initialText: String
-    /// The text being changed; nil for a new one.
-    let memoryID: String?
 
-    var id: String { "\(scope.rawValue):\(scopeKey):\(memoryID ?? "")" }
+    var id: String { "\(scope.rawValue):\(scopeKey)" }
 }
 
 /// Warm-paper `PhoneNavigationSheet` editor for writing or editing a real

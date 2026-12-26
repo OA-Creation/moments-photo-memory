@@ -997,14 +997,11 @@ final class ChapterShelf {
 
     /// Creates, updates, or deletes the local user's `CollectionMemory` for a
     /// whole day (`.day`, `yyyy-MM-dd`) or whole chapter (`.trip`, `chapterID`).
-    /// `memoryID` is the text that was opened to be changed: that one changes,
-    /// not another of theirs, which may be shared when this one is not.
     @discardableResult
     func saveCollectionMemory(
         scope: NoteMemoryScope,
         scopeKey: String,
         text: String,
-        memoryID: String? = nil,
         now: Date = .now
     ) -> Bool {
         let key = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1017,8 +1014,7 @@ final class ChapterShelf {
             sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
         )
         let rows = (try? context.fetch(descriptor)) ?? []
-        let own = rows.filter { AuthorNames.isLocal($0.authorAccountID) }
-        let existingOwn = memoryID == nil ? own.first : own.first { $0.id == memoryID }
+        let existingOwn = rows.first { AuthorNames.isLocal($0.authorAccountID) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var savedKeys = Set<SyncRecordKey>()

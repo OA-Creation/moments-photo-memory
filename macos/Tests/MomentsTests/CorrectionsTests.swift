@@ -324,19 +324,15 @@ final class CorrectionsTests: XCTestCase {
         context.insert(group)
         let note = PlaceNote(placeName: "Kyoto", text: "Synthetic description")
         context.insert(note)
-        let fromNote = PlaceNote(placeName: "Kyoto", text: "Synthetic AI description", sourceNoteID: "n1")
-        context.insert(fromNote)
         try context.save()
 
         let changes = PlaceNames.rename(key: key, to: "京都", items: [a], context: context)
-        XCTAssertEqual(fromNote.placeKey, PlaceNote.key(for: "京都"), "All their descriptions of the place follow")
         XCTAssertEqual(group.rules.rules.first?.value, PlaceNames.optionPrefix + PlaceNames.key("京都"))
         XCTAssertEqual(note.placeKey, PlaceNote.key(for: "京都"))
 
         PlaceNames.restore(changes, context: context)
         XCTAssertEqual(group.rules.rules.first?.value, PlaceNames.optionPrefix + key)
         XCTAssertEqual(note.placeName, "Kyoto")
-        XCTAssertEqual(fromNote.placeName, "Kyoto")
     }
 
     func testRenamingBackToTheImportedNameRemovesTheRename() throws {

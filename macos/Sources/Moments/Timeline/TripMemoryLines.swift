@@ -141,7 +141,7 @@ struct TripMemoryLines: View {
                 .font(.caption)
                 .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
             // Put here by AI from what a photo's memory said about the day or trip.
-            if let noteID = memory.aiNoteID, isOwn {
+            if let noteID = memory.sourceNoteID, isOwn {
                 AIAddedMark {
                     if editingID == memory.id { editingID = nil }
                     notes.undo(noteID: noteID, context: modelContext)
@@ -207,9 +207,9 @@ struct TripMemoryLines: View {
         }
         guard text != memory.text else { return }
         memory.text = text
-        // Rewritten by the person: theirs now, no longer something AI's Undo
-        // takes back (``CollectionMemory/aiNoteID``).
         memory.updatedAt = .now
+        // Rewritten by the person: theirs now, no longer something AI's Undo takes back.
+        memory.sourceNoteID = nil
         modelContext.saveOrReport()
         savedCount += 1
     }
