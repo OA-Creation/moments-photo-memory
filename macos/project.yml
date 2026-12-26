@@ -87,7 +87,7 @@ targets:
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
         # the rules in AGENTS.md (Releases); scripts/release_mac.sh sets the
         # build number from the commit count, so it only ever goes up.
-        MARKETING_VERSION: "1.2.1"
+        MARKETING_VERSION: "1.2.2"
         CURRENT_PROJECT_VERSION: "1"
         # Extra keys merged into the generated Info.plist (CloudKit container,
         # share invitations). Identity and container live in Signing.xcconfig.
@@ -202,7 +202,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
         # One version for both apps (AGENTS.md, Releases): keep equal to the
         # Mac app's MARKETING_VERSION above.
-        MARKETING_VERSION: "1.2.1"
+        MARKETING_VERSION: "1.2.2"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhone-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)
@@ -298,7 +298,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).ShareExtension
         INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
         # One version for app and extensions: keep equal to Moments / MomentsPhone.
-        MARKETING_VERSION: "1.2.1"
+        MARKETING_VERSION: "1.2.2"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsShareExtension-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)
@@ -328,7 +328,7 @@ targets:
           MOMENTS_BUNDLE_ID: com.momentsphotomemory.Moments.unittests
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets
-        MARKETING_VERSION: "1.2.1"
+        MARKETING_VERSION: "1.2.2"
         CURRENT_PROJECT_VERSION: "1"
         # Without it the system can only show the bundle's name, "MomentsMacWidgets".
         INFOPLIST_KEY_CFBundleDisplayName: Moments
@@ -365,7 +365,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).PhoneWidgets
         # App Store Connect rejects an extension without CFBundleDisplayName (90360).
         INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
-        MARKETING_VERSION: "1.2.1"
+        MARKETING_VERSION: "1.2.2"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhoneWidgets-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)
