@@ -146,7 +146,7 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
 
         func look() {
             types.formUnion(SyncRecordType.allCases.filter { !zones.shared.records(of: $0).isEmpty })
-            for type in [SyncRecordType.memory, .memoryRevision, .comment, .photoNote, .favorite] {
+            for type in [SyncRecordType.memory, .memoryRevision, .comment, .photoNote, .favorite, .timeCapsule, .placeNote, .collectionMemory] {
                 for row in zones.shared.records(of: type) { seen.insert(row.string("text") ?? "a \(type)") }
             }
         }
@@ -222,38 +222,6 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
     }
 
-    /// The iPhone read the first pages of my own zone and not the one that brings my copy.
-    func testAnIPhoneThatReadPartOfMyZoneSendsNothing() throws {
-        for before in [nil, F.memory("m", media: "f", text: "on theirs", at: 10)] {
-            for it in Case.all where it.phone && !it.isNewDevice && !it.onSecond {
-                let world = try World(it)
-                world.sync([world.partner, world.mac, world.second, world.partner])
-                world.partner.local.write(F.media("f", trip: "t1"))
-                world.sync([world.partner, world.second])
-                if let before { world.second.write(before); world.sync([world.second, world.partner]) }
-                world.mac.local.ownImports = ["f"]
-                world.mac.local.write(F.media("f", trip: "private"))
-                world.sync([world.mac])
-                world.mac.write(F.memory("m", media: "f", text: "private words", at: 95))
-                world.sync([world.mac])
-                // Changed once more, so the zone lists my copy after the words.
-                var photo = try XCTUnwrap(world.mac.photo)
-                photo["updatedAt"] = .date(F.at(96))
-                world.mac.write(photo)
-                world.sync([world.mac])
-                let left = try XCTUnwrap(world.zones.mine.changes(since: world.second.ownLink.token)).changes.count
-                XCTAssertGreaterThan(left, 1, "\(it)")
-                for _ in 0..<left {
-                    world.second.sync(ownFirst: it.ownFirst, ownLimit: 1) { world.look() }
-                    if it.invited { world.second.syncSharedAlone { world.look() } }
-                }
-                world.syncAll()
-                XCTAssertEqual(world.seen, before == nil ? [] : ["on theirs"], "\(it)")
-                XCTAssertEqual([world.mac, world.second].map { $0.text("m") }, ["private words", "private words"], "\(it)")
-            }
-        }
-    }
-
     // MARK: Every type of record
 
     /// One of each type written on f, or taken from what was: a new type does
@@ -288,26 +256,6 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
     }
     private var everything: [SyncRecord] { SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }.compactMap(written) }
 
-    func testEveryTypeIsTracedToItsPhotoOrHeld() throws {
-        let phone = try Device(isOwner: true, isPhone: true, Zones(), own: InMemorySyncServer(), everything)
-        for type in SyncRecordType.allCases {
-            let expected: SyncCoordinator.About
-            switch type {
-            case .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
-                 .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: expected = .noPhoto
-            case .person, .peopleGroup, .knownPlaceBook: expected = .unknown
-            default: expected = .photo(SyncRecordKey(.mediaItem, "f"))
-            }
-            XCTAssertEqual(phone.shared.whatItIsAbout(written(type) ?? SyncRecord(type: type, id: "x")), expected, "\(type)")
-        }
-        // With nothing that says which photo, or with a parent that is not here: held.
-        for row in [PhoneRuleFixtures.placeNote("x", placeKey: "k"), PhoneRuleFixtures.placeNote("x", placeKey: "k", source: "gone"),
-                    PhoneRuleFixtures.dayNote("x", day: "2023-11-14"), PhoneRuleFixtures.revision("x", of: "gone", by: SyncAccountMap.localAlias),
-                    PhoneRuleFixtures.placeName(media: nil, place: "p"), F.comment("x", memory: "gone", text: "t")] {
-            XCTAssertEqual(phone.shared.whatItIsAbout(row), .unknown, "\(row.key)")
-        }
-    }
-
     /// Written on the Mac on my private copy, while the iPhone read only part of my zone, or cannot read my copy.
     func testNoTypeLeavesBeforeTheIPhoneKnowsMyCopy() throws {
         for unreadable in [false, true] {
@@ -316,10 +264,13 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
                 world.sync([world.partner, world.mac, world.second, world.partner])
                 world.partner.local.write(F.media("f", trip: "t1"))
                 world.sync([world.partner, world.second])
+                world.second.write(F.memory("old", media: "f", text: "on theirs", at: 10))
+                world.sync([world.second, world.partner])
                 let before = world.types
                 world.mac.local.ownImports = ["f"]
                 world.mac.local.write(F.media("f", trip: "private"))
-                everything.forEach { world.mac.write($0) }
+                world.sync([world.mac])
+                (everything + [F.memory("old", media: "f", text: "changed", at: 95)]).forEach { world.mac.write($0) }
                 world.sync([world.mac])
                 var photo = try XCTUnwrap(world.mac.photo)
                 photo["updatedAt"] = .date(F.at(96))
@@ -338,6 +289,8 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
                 }
                 world.syncAll()
                 XCTAssertEqual(world.types, before, "unreadable \(unreadable), \(it)")
+                XCTAssertEqual(world.seen, ["on theirs"], "unreadable \(unreadable), \(it)")
+                if !unreadable { XCTAssertEqual(world.second.text("old"), "changed", "\(it)") }
             }
         }
     }
@@ -408,13 +361,16 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
                 world.syncAll()
                 XCTAssertEqual(world.types, before, "refused \(refused), \(it)")
                 if refused { XCTAssertTrue(world.second.texts.contains("late"), "\(it)") }
+                // A later word goes where the photo that the phone shows goes.
+                let showsTheirs = world.second.photo.map { world.second.shared.accounts.role(of: $0.string("ownerAccountID")) } != .me
                 world.second.write(F.memory("n", media: "f", text: "later", at: 210))
                 var theirs = try XCTUnwrap(world.partner.photo)
                 theirs["updatedAt"] = .date(F.at(220))
                 theirs["localDayKey"] = .string("2020-01-02")
                 world.partner.local.write(theirs)
                 world.sync([world.partner, world.second])
-                XCTAssertEqual(world.types, before, "later, refused \(refused), \(it)")
+                XCTAssertEqual(world.types, showsTheirs ? before.union([.memory]) : before, "later, refused \(refused), \(it)")
+                XCTAssertEqual(world.seen, showsTheirs ? ["later"] : [], "later, refused \(refused), \(it)")
                 XCTAssertTrue(world.second.texts.contains("later"), "\(it)")
                 XCTAssertNotNil(world.partner.photo, "\(it)")
             }
@@ -443,36 +399,90 @@ final class PrivateCopyStaysPrivateTests: XCTestCase {
         }
     }
 
-    /// Written on my copy without a connection while I deleted it on the Mac: kept, and still private.
-    func testWordsWrittenOfflineOnADeletedCopyStayPrivate() throws {
-        for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
-            let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10))
-            world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
-            world.sync([world.mac])
-            world.second.write(F.memory("m", media: "f", text: "private words", at: 95))
-            world.second.write(F.memory("n", media: "f", text: "more private words", at: 95))
-            world.syncAll()
-            XCTAssertEqual(world.seen, ["on theirs"], "\(it)")
-            // Words that are gone from every zone stay as an earlier version.
-            XCTAssertTrue(world.second.texts.isSuperset(of: ["private words", "more private words"]), "\(it) \(world.second.texts)")
-        }
-    }
-
-    /// The same with an edit alone: before the iPhone heard of it, between its two zones, or later,
-    /// while other words keep the photo private.
+    /// I deleted my copy on the Mac and change an earlier shared memory on the iPhone: before it heard
+    /// of the deletion, between its two zones, or later. Kept and private, also once the partner takes theirs out.
     func testAnEditOnADeletedCopyIsNeverLost() throws {
-        for moment in 0..<3 {
+        for moment in 0..<4 {
             for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
                 let world = try world(it, before: F.memory("m", media: "f", text: "on theirs", at: 10)), phone = world.second
-                world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                for key in [SyncRecordKey(.mediaItem, "f"), SyncRecordKey(.memory, "m")].prefix(moment == 3 ? 2 : 1) { world.mac.local.remove(key) }
                 world.sync([world.mac])
+                if moment == 3 { world.sync([phone]) }
                 if moment == 1 { phone.ownLink.fetch(); phone.own.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false } }
                 if moment == 2 { phone.write(F.memory("n", media: "f", text: "offline", at: 95)); world.syncAll() }
                 phone.write(F.memory("m", media: "f", text: "newest", at: 98))
                 world.syncAll()
                 if moment == 2 { phone.erase(SyncRecordKey(.memory, "n")); world.syncAll() }
                 XCTAssertTrue(phone.texts.contains("newest"), "\(moment) \(it) \(phone.texts)")
+                world.partner.local.remove(SyncRecordKey(.mediaItem, "f"))
+                world.sync([world.partner, phone])
+                let kept = phone.texts.union(world.zones.mine.records(of: .memory).compactMap { $0.string("text") })
+                XCTAssertTrue(kept.contains("newest"), "taken out, \(moment) \(it) \(kept)")
                 XCTAssertEqual(world.seen, ["on theirs"], "\(moment) \(it)")
+            }
+        }
+    }
+
+    /// Which of the two photos the iPhone shows changes after I deleted mine: the partner shares
+    /// theirs only then, takes it out and shares it again, or I set up a new iPhone.
+    func testPrivateWordsStayWhenThePhotoOnTheIPhoneChanges() throws {
+        for turn in 0..<4 {
+            for offline in [false, true] {
+                for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+                    let world = try World(it)
+                    world.sync([world.partner, world.mac, world.second, world.partner])
+                    func share(_ yes: Bool) {
+                        if yes { world.partner.local.write(F.media("f", trip: "t1", day: "2020-01-01")) } else { world.partner.local.remove(SyncRecordKey(.mediaItem, "f")) }
+                        world.sync([world.partner, world.second])
+                    }
+                    func write() { everything.filter { ![.mediaTag, .userGroupItem, .previewAsset].contains($0.type) }.forEach { world.second.write($0) } }
+                    if turn > 0 { share(true) }
+                    world.mac.local.ownImports = ["f"]
+                    world.mac.local.write(F.media("f", trip: "private"))
+                    world.syncAll()
+                    if !offline { write(); world.syncAll() }
+                    if turn == 1 { share(false) }
+                    world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                    world.sync([world.mac])
+                    if offline { write() }
+                    world.sync([world.second])
+                    if turn == 2 { share(false) }
+                    if turn < 3 { share(true) } else { world.second = try Device(isOwner: !it.invited, isPhone: true, world.zones, own: world.zones.mine) }
+                    world.sync([world.second])
+                    XCTAssertEqual(world.seen, [], "turn \(turn), offline \(offline), \(it)")
+                }
+            }
+        }
+    }
+
+    /// A note about a day that nothing links to a photo, on a day that has shared photos. Only the ones
+    /// written on the iPhone go out from there, and only while no photo of theirs is a private one of mine.
+    func testUnlinkedNotesAreLeftToTheMac() throws {
+        enum Note: CaseIterable { case fromTheMac, besideMyCopy, sourceGone, ordinary }
+        for note in Note.allCases {
+            for it in Case.all where it.phone && !it.isNewDevice && it.onSecond {
+                let world = try World(it)
+                world.sync([world.partner, world.mac, world.second, world.partner])
+                for id in ["f", "g"] { world.partner.local.write(F.media(id, trip: "t1", day: "2020-01-01")) }
+                world.sync([world.partner, world.second])
+                func importMine() { world.mac.local.ownImports = ["f"]; world.mac.local.write(F.media("f", trip: "private")) }
+                let written = PhoneRuleFixtures.collectionMemory("n", scope: "day", key: "2020-01-01", source: note == .sourceGone ? "gone" : nil)
+                if note == .fromTheMac {
+                    // Written, and the copy deleted, before the iPhone or the shared zone hears of it.
+                    world.zones.shared.isReachable = false
+                    importMine()
+                    world.mac.write(written)
+                    world.sync([world.mac])
+                    world.mac.local.remove(SyncRecordKey(.mediaItem, "f"))
+                    world.sync([world.mac])
+                    world.zones.shared.isReachable = true
+                } else {
+                    if note == .besideMyCopy { importMine(); world.syncAll() }
+                    world.second.write(written)
+                }
+                world.sync([world.second])
+                XCTAssertNotNil(world.second.local.record(for: written.key), "\(note), \(it)")
+                XCTAssertEqual(world.types.contains(.collectionMemory), note == .ordinary, "\(note), \(it)")
             }
         }
     }

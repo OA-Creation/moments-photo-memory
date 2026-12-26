@@ -562,8 +562,6 @@ public final class SyncCoordinator {
             self.savedKeptWords = keptWords
             self.sameFileAsTheirs = state.loadSameFileAsTheirs()
             self.savedSameFileAsTheirs = sameFileAsTheirs
-            self.oncePrivate = state.loadOncePrivate()
-            self.savedOncePrivate = oncePrivate
         }
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
@@ -780,55 +778,22 @@ public final class SyncCoordinator {
         return ref(known, "tripID") != ref(photo, "tripID") || ownZone.knowsOnlyPart()
     }
 
+    /// Types nothing written on a photo gets into by itself. All others wait
+    /// (``waitsToKnowMyCopy(_:_:)``), a new one too until it is named here.
+    private static let sayNothingOfAPhoto: Set<SyncRecordType> = [
+        .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
+        .circleMeta, .dailyMoment, .dailyReply, .dailyReaction
+    ]
+
     /// Whether this person's words wait because they may be about a private
     /// photo of their own that the shared zone has as the other person's: the
     /// same file at both. Only the own zone, read to its end, says so. What
-    /// cannot be traced to its photo waits as well, for every record of the
-    /// own zone.
+    /// hangs off no photo waits for every record of the own zone.
     private func waitsToKnowMyCopy(_ key: SyncRecordKey, _ ownZone: OwnZoneView) -> Bool {
-        guard ownPhotoKey(of: key) == nil, let row = local.record(for: key), accounts.canEdit(row) else { return false }
-        let about = whatItIsAbout(row)
-        if about == .noPhoto { return false }
+        guard !Self.sayNothingOfAPhoto.contains(key.type), ownPhotoKey(of: key) == nil,
+              let row = local.record(for: key), accounts.canEdit(row) else { return false }
         if ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 || ownZone.knowsOnlyPart() { return true }
-        if case .photo(let photo) = about { return ownZone.isUnread(photo) }
-        return ownZone.hasUnread()
-    }
-
-    enum About: Equatable {
-        case noPhoto
-        case photo(SyncRecordKey)
-        case unknown
-    }
-
-    /// The photo a record says something about. Unlike ``photoKey(of:)`` it
-    /// also follows a note about a place or a day to the photo note it was
-    /// taken from. A type is `noPhoto` only when nothing written on a photo
-    /// gets into it by itself; a new type has to say so here.
-    func whatItIsAbout(_ record: SyncRecord, depth: Int = 0) -> About {
-        guard depth < 8 else { return .unknown }
-        func follow(_ keys: [SyncRecordKey]) -> About {
-            guard let next = keys.lazy.compactMap({ self.local.record(for: $0) ?? self.state.base(for: $0) }).first else { return .unknown }
-            return whatItIsAbout(next, depth: depth + 1)
-        }
-        switch record.type {
-        case .memory, .favorite, .photoNote, .previewAsset, .mediaTag, .userGroupItem, .faceObservation, .voiceMemory:
-            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .unknown
-        case .comment, .memoryStamp, .memoryRevision:
-            return follow(record.anchorKeys(includingTrip: false))
-        case .placeOverride:
-            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .unknown
-        case .placeNote, .collectionMemory:
-            if let note = ref(record, "sourceNoteID") { return follow([SyncRecordKey(.photoNote, note)]) }
-            return record.type == .collectionMemory && ref(record, "scopeRaw") == "trip" ? .noPhoto : .unknown
-        case .timeCapsule:
-            // A letter of its own when it is on no photo.
-            return ref(record, "mediaID").map { .photo(SyncRecordKey(.mediaItem, $0)) } ?? .noPhoto
-        case .mediaItem, .trip, .place, .tag, .userGroup, .milestoneDate, .wishlistPlace,
-             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
-            return .noPhoto
-        case .person, .peopleGroup, .knownPlaceBook:
-            return .unknown
-        }
+        return photoKey(of: row).map(ownZone.isUnread) ?? ownZone.hasUnread()
     }
 
     /// This zone was read to its end now, not merely found complete earlier: a
@@ -973,11 +938,6 @@ public final class SyncCoordinator {
     /// same file here as their own. What the partner wrote there goes by the
     /// partner's photo.
     private var sameFileAsTheirs = Set<SyncRecordKey>()
-    /// On the phone: photos of the other person left out for this person's own
-    /// private one. Kept when the own one is deleted: what was written on it
-    /// is still private (``isPrivateInOwnZone(_:)``).
-    private(set) var oncePrivate = Set<SyncRecordKey>()
-    private var savedOncePrivate = Set<SyncRecordKey>()
     private var savedKeptWords = Set<SyncRecordKey>()
     private var savedSameFileAsTheirs = Set<SyncRecordKey>()
 
@@ -1801,7 +1761,7 @@ public final class SyncCoordinator {
     /// earlier versions) is about more than the photo note it came from (a
     /// place note holds all their words about the place): it hangs off no
     /// photo, and follows the rules for their own records.
-    private func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
+    func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
         guard depth < 4 else { return nil }
         func up(_ types: [SyncRecordType], _ field: String) -> SyncRecordKey? {
             guard let id = ref(record, field) else { return nil }
@@ -3824,9 +3784,9 @@ public final class SyncCoordinator {
         }
         discardPending(change.key)
         state.removeBase(change.key)
-        // On the phone, a private photo whose file the other person shares stays
-        // as when a fetch brings its deletion: with no row, or with theirs,
-        // what was written on it would count as shared.
+        // On the phone a private photo whose file the other person shares stays,
+        // as in ``staysMineHere(_:)``: what marks its words as private may not
+        // be on disk yet when the app ends here.
         let keepsPrivate = isPhoneMode && change.key.type == .mediaItem && local.record(for: change.key).map { !isShared(tripID: ref($0, "tripID")) } == true
         if space != .own || keepsPrivate, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
             // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
@@ -3845,8 +3805,24 @@ public final class SyncCoordinator {
     /// to its earlier versions). Snapshot any queued saves of this person's
     /// own words first on both Mac and iPhone, and put back any that went
     /// with it so unsent words are never lost.
-    private func deleteHere(_ key: SyncRecordKey, keeping rescuedEdits: [SyncRecord]) {
+    private func deleteHere(_ key: SyncRecordKey, keeping edits: [SyncRecord]) {
         let rescued: [SyncRecord] = pendingSavesToRescue(excluding: key)
+        var rescuedEdits = edits
+        if isPhoneMode, key.type == .mediaItem {
+            // An edit held back is in no queue: this phone has the only copy.
+            state.forEachBase { (base: SyncRecord) in
+                guard base.key != key, photoKey(of: base) == key else { return }
+                rescuedEdits += unsyncedAuthoredTextRevisions(for: base.key, base: base)
+            }
+            // Written on the own photo and never sent: the own zone will not
+            // tell that they were (``isFromOwnPrivatePhoto(_:)``).
+            if space == .own {
+                for record in rescued + rescuedEdits where photoKey(of: record) == key && heldBackKeys.insert(record.key).inserted {
+                    heldBackDirty = true
+                    onDropped?(record.key)
+                }
+            }
+        }
         let left: Set<SyncRecordKey> = local.applyDeletion(key)
         var restoredKeys = Set<SyncRecordKey>()
         for record in rescued where left.contains(record.key) || local.record(for: record.key) == nil {
@@ -3890,9 +3866,7 @@ public final class SyncCoordinator {
         guard isPhoneMode, zoneCopy.type == .mediaItem, !state.isCatchingUpAfterRestore,
               otherZonesHold?(zoneCopy.key) == true,
               accounts.role(of: zoneCopy.fields["ownerAccountID"]?.stringValue) == .me,
-              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine),
-              // Not the other person's photo of the same file.
-              accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { return false }
+              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine) else { return false }
         guard let trip = mine.string("tripID") else { return zoneCopy.string("tripID") != nil }
         return trip != zoneCopy.string("tripID")
             && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
@@ -4038,7 +4012,6 @@ public final class SyncCoordinator {
             return nil
         }
         if landsOnOwnUnsharedPhoto(server) {
-            if staysMineHere(server) { oncePrivate.insert(key) }
             if database == .privateDatabase { sameFileAsTheirs.insert(key) }
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
@@ -4398,10 +4371,6 @@ public final class SyncCoordinator {
         if keptWords != savedKeptWords {
             try state.saveKeptWords(keptWords)
             savedKeptWords = keptWords
-        }
-        if oncePrivate != savedOncePrivate {
-            try state.saveOncePrivate(oncePrivate)
-            savedOncePrivate = oncePrivate
         }
         if sameFileAsTheirs != savedSameFileAsTheirs {
             try state.saveSameFileAsTheirs(sameFileAsTheirs)

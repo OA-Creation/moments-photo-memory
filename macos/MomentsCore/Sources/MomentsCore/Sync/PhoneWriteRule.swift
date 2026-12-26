@@ -350,6 +350,7 @@ public struct PhoneWriteRule {
                 return true
             }
             return restsOnSharedRecord(record, in: zoneCopy) && !leavesTheShare(record, in: zoneCopy)
+                && !mayTellOfPrivatePhoto(record, in: zoneCopy)
         case .circle(let circleID, let belongs):
             guard isPhoneDailyWrite(record) else { return false }
             switch record.type {
@@ -465,6 +466,7 @@ public struct PhoneWriteRule {
     /// Words about a day or a place wait when every photo that keeps that
     /// day or place in the zone is such a photo.
     private func leavesTheShare(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        if zoneCopy.isFromOwnPrivatePhoto(record) { return true }
         func allLeave(_ photos: [SyncRecordKey]?) -> Bool {
             guard let photos, !photos.isEmpty else { return false }
             return photos.allSatisfy { photoLeavesTheShare($0, in: zoneCopy) }
@@ -472,10 +474,6 @@ public struct PhoneWriteRule {
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
         let source = ref("sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
         let sourceLeaves = source.map { anchorLeavesTheShare($0, in: zoneCopy) } ?? false
-        // Its photo note was deleted before this phone could see what it was
-        // on, perhaps a private photo: a Mac decides.
-        if let source, zoneCopy.localRecord(for: source) == nil, !zoneCopy.isInZone(source), !zoneCopy.isInZone(record.key),
-           !zoneCopy.isQueuedToSave(source) { return true }
         switch record.type {
         case .collectionMemory:
             switch ref("scopeRaw") {
@@ -497,6 +495,26 @@ public struct PhoneWriteRule {
         }
     }
 
+    /// A new note about a day or a place says nothing about where it was
+    /// written when it was taken from no photo note, or from one that is gone.
+    /// It stays here in the second case, and in the first while this person has
+    /// a private photo that the zone has as the other person's: a Mac, which
+    /// sees the whole library, decides.
+    private func mayTellOfPrivatePhoto(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard PhoneWriteRule.isDayOrPlaceNote(record), !zoneCopy.isInZone(record.key) else { return false }
+        guard let source = record.string("sourceNoteID").map({ SyncRecordKey(.photoNote, $0) }) else { return zoneCopy.hasPrivatePhotoOfTheirs() }
+        return zoneCopy.localRecord(for: source) == nil && !zoneCopy.isInZone(source) && !zoneCopy.isQueuedToSave(source)
+    }
+
+    static func isDayOrPlaceNote(_ record: SyncRecord) -> Bool {
+        switch record.type {
+        case .placeNote: return true
+        case .collectionMemory: return record.string("scopeRaw") != "trip"
+        case .placeOverride: return record.string("mediaID") == nil
+        default: return false
+        }
+    }
+
     private func anchorLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
         if key.type == .mediaItem { return photoLeavesTheShare(key, in: zoneCopy) }
         guard let anchor = zoneCopy.localRecord(for: key) ?? zoneCopy.zoneRecord(for: key) else { return false }
@@ -504,9 +522,8 @@ public struct PhoneWriteRule {
     }
 
     private func photoLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
-        guard let photo = zoneCopy.localRecord(for: key) else { return zoneCopy.isPrivateInOwnZone(key) }
-        // This phone may still show the other person's photo of the same file.
-        guard accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return zoneCopy.isPrivateInOwnZone(key) }
+        guard let photo = zoneCopy.localRecord(for: key),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return false }
         guard let tripID = photo.fields["tripID"]?.stringValue, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
         let tripKey = SyncRecordKey(.trip, tripID)
         return !zoneCopy.isInZone(tripKey) && !isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
@@ -592,8 +609,12 @@ public protocol SyncZoneCopy: AnyObject {
     func localRecord(for key: SyncRecordKey) -> SyncRecord?
     /// A trip its owner stopped sharing that the zone may still hold.
     func isLeavingZone(tripID: String) -> Bool
-    /// This person's own zone has the photo in no trip that is shared, or had it.
-    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool
+    /// The photo here is the other person's, but this was written on this
+    /// person's own one of the same file.
+    func isFromOwnPrivatePhoto(_ record: SyncRecord) -> Bool
+    /// Some photo that the zone has as the other person's is a private one of
+    /// this person as well.
+    func hasPrivatePhotoOfTheirs() -> Bool
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord?
     func queuedSaveRecords() -> [SyncRecord]
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool
@@ -603,7 +624,8 @@ public extension SyncZoneCopy {
     func zonePhotoIndex() -> ZonePhotoIndex { ZonePhotoIndex() }
     func localRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
     func isLeavingZone(tripID: String) -> Bool { false }
-    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool { false }
+    func isFromOwnPrivatePhoto(_ record: SyncRecord) -> Bool { false }
+    func hasPrivatePhotoOfTheirs() -> Bool { false }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
     func queuedSaveRecords() -> [SyncRecord] { [] }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { false }
@@ -632,15 +654,35 @@ extension SyncCoordinator: SyncZoneCopy {
 
     public func localRecord(for key: SyncRecordKey) -> SyncRecord? { local.record(for: key) }
     public func isLeavingZone(tripID: String) -> Bool { removalWriter?.isRemoving(tripID: tripID) ?? false }
-    public func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool {
-        guard space == .shared else { return false }
-        // Deleted there: nothing tells what was written while it was private,
-        // so all of it stays. Theirs may have come after mine, and was left out.
-        guard let known = ownZone?.version(photo) else {
-            return ownZoneDropped?(photo) == true || oncePrivate.contains(photo)
+
+    /// Which of the two photos is here can change, so the photo does not say
+    /// where a word was written. The own zone does: words on the other
+    /// person's photo never go into it (``OwnZoneScope``).
+    public func isFromOwnPrivatePhoto(_ record: SyncRecord) -> Bool {
+        guard space == .shared, let ownZone, let photo = photoKey(of: record) else { return false }
+        if let shown = local.record(for: photo) ?? state.base(for: photo),
+           accounts.role(of: shown.fields["ownerAccountID"]?.stringValue) == .me { return false }
+        // An earlier version, or a comment, comes from where its memory does.
+        let words = [record.key] + record.anchorKeys(includingTrip: false).filter { $0.type != .mediaItem }
+        return words.contains { ownZone.version($0) != nil || ownZoneDropped?($0) == true }
+    }
+
+    public func hasPrivatePhotoOfTheirs() -> Bool {
+        guard space == .shared, let ownZone else { return false }
+        var found = false
+        state.forEachBase { (theirs: SyncRecord) in
+            guard !found, theirs.type == .mediaItem, accounts.role(of: theirs.fields["ownerAccountID"]?.stringValue) != .me else { return }
+            found = ownZone.version(theirs.key) != nil
+                || local.record(for: theirs.key).map { accounts.role(of: $0.fields["ownerAccountID"]?.stringValue) == .me } == true
         }
-        guard let tripID = known.string("tripID") else { return true }
-        return !isInZone(SyncRecordKey(.trip, tripID)) || isLeavingZone(tripID: tripID)
+        return found
+    }
+
+    /// A note about a day or a place that came from the own zone, where every
+    /// such note is, private or not: the Mac it was written on shares it.
+    func isLeftToTheMac(_ record: SyncRecord) -> Bool {
+        guard space == .shared, let ownZone, PhoneWriteRule.isDayOrPlaceNote(record) else { return false }
+        return !isInZone(record.key) && ownZone.version(record.key) != nil
     }
 
     public func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { pending.hasPendingSave(key) ? local.record(for: key) : nil }
@@ -825,7 +867,7 @@ public final class PhoneSyncWriter {
             for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record) || rule.isPhoneLibraryCandidate(record))
                 && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled)
                 && (!record.type.isVoiceMemoryType || rule.voiceMemoriesEnabled) {
-                guard coordinator.pending.pending(record.key) == nil else { continue }
+                guard coordinator.pending.pending(record.key) == nil, !coordinator.isLeftToTheMac(record) else { continue }
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
@@ -1355,6 +1397,7 @@ private final class PassZoneView: SyncZoneCopy {
     private lazy var days: Set<String> = coordinator.zoneDayKeys()
     private lazy var places: Set<String> = coordinator.zonePlaceNoteKeys()
     private lazy var photos: ZonePhotoIndex = coordinator.zonePhotoIndex()
+    private lazy var privatePhotoOfTheirs: Bool = coordinator.hasPrivatePhotoOfTheirs()
 
     init(_ coordinator: SyncCoordinator, allowedLibraryKeys: Set<SyncRecordKey> = []) {
         self.coordinator = coordinator
@@ -1369,7 +1412,8 @@ private final class PassZoneView: SyncZoneCopy {
     func zonePhotoIndex() -> ZonePhotoIndex { photos }
     func localRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.localRecord(for: key) }
     func isLeavingZone(tripID: String) -> Bool { coordinator.isLeavingZone(tripID: tripID) }
-    func isPrivateInOwnZone(_ photo: SyncRecordKey) -> Bool { coordinator.isPrivateInOwnZone(photo) }
+    func isFromOwnPrivatePhoto(_ record: SyncRecord) -> Bool { coordinator.isFromOwnPrivatePhoto(record) }
+    func hasPrivatePhotoOfTheirs() -> Bool { privatePhotoOfTheirs }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.queuedRecord(for: key) }
     func queuedSaveRecords() -> [SyncRecord] { coordinator.queuedSaveRecords() }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { allowedLibraryKeys.contains(key) }
