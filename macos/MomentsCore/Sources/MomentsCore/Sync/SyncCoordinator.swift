@@ -2894,6 +2894,18 @@ public final class SyncCoordinator {
         return restoredAt < stamp
     }
 
+    /// ``madeOrChangedSinceRestore(_:)`` for a record with words, with some
+    /// room for a clock that was set back a little after the restore. Words
+    /// the backup already held from those minutes count too: at worst they
+    /// become an earlier version nobody needed, but none are lost.
+    private func hasWordsWrittenSinceRestore(_ record: SyncRecord) -> Bool {
+        guard record.type.spec.fields.contains(where: \.isAuthoredText),
+              let restoredAt = state.restoredAt, let stamp = record.stamp else { return false }
+        return restoredAt.addingTimeInterval(-Self.clockRoomAfterRestore) < stamp
+    }
+
+    private static let clockRoomAfterRestore: TimeInterval = 5 * 60
+
     /// Ends the catch-up after a restore once the whole zone is here
     /// (``zoneIsComplete``); does nothing before. `localRecords` is the
     /// library as it is now, `keys` the scope worked out from it.
@@ -4001,6 +4013,9 @@ public final class SyncCoordinator {
         // A change made here since the restore is merged from the restored
         // copy (``restoredCopies``): only what it changed goes over the
         // zone's copy.
+        // Words have no restored copy: written here since the restore, they
+        // are merged even when the zone's are later, and kept as an earlier
+        // version (``hasWordsWrittenSinceRestore(_:)``).
         var mergeBase: SyncRecord? = base
         // A local edit needs a merge even when its live parent no longer
         // authorizes a save. Keep the value independent of queue admission.
@@ -4012,7 +4027,7 @@ public final class SyncCoordinator {
                 if let restored = restoredCopy(ofAChanged: mine) {
                     mergeBase = restored
                     localEdit = mine
-                } else if Self.changedLater(mine, than: server) {
+                } else if Self.changedLater(mine, than: server) || hasWordsWrittenSinceRestore(mine) {
                     localEdit = mine
                 }
             }

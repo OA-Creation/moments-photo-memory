@@ -1534,6 +1534,124 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertEqual(try contents(of: again.folder).filter { $0.hasPrefix("restored") }, [], "nothing of the restore is left")
     }
 
+    // MARK: Words edited while catching up
+
+    private enum Zone { case ofTheOwner, ofThePartner, own }
+
+    /// One person's two devices in a zone. The first is restored (at 1,000),
+    /// makes `edit` before the zone has come down, and the other device
+    /// changes the same words at 2,000. Returns both once they have synced.
+    private func editMeetsALaterOne(
+        in zone: Zone, wordsInBackupAt backupTime: Double = 5, editAt: Double?, passFirst: Bool = false, quits: Bool = false
+    ) throws -> [SimulatedDevice] {
+        server = InMemorySyncServer()
+        let role: SyncStateStore.Role = zone == .ofThePartner ? .participant : .owner
+        let me: String = zone == .ofThePartner ? SyncFixtures.partnerAccount : SyncFixtures.ownerAccount
+        let partner: String = zone == .ofThePartner ? SyncFixtures.ownerAccount : SyncFixtures.partnerAccount
+        let words = SyncRecordKey(.memory, "words")
+        func device(_ root: URL, _ records: [SyncRecord] = []) throws -> SimulatedDevice {
+            guard zone == .own else {
+                let folder: URL = SyncStateStore.accountFolder(root: root, accountID: me)
+                return try SimulatedDevice(
+                    account: me, partner: partner, server: server, database: role == .owner ? .privateDatabase : .sharedDatabase,
+                    records: records, stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role)
+                )
+            }
+            let folder: URL = SyncStateStore.accountFolder(root: root, accountID: me)
+            return try SimulatedDevice(
+                account: me, partner: partner, server: server, database: .privateDatabase, records: records,
+                stateFolder: SyncStateStore.engineFolder(accountFolder: folder, space: .own), space: .own
+            )
+        }
+        func change(_ device: SimulatedDevice, _ text: String, at seconds: Double) throws {
+            var row: SyncRecord = try XCTUnwrap(device.local.record(for: words))
+            row["text"] = .string(text)
+            row["updatedAt"] = .date(SyncFixtures.at(seconds))
+            // As the app writes: the next pass finds it.
+            device.local.write(row)
+        }
+        func syncs(_ device: SimulatedDevice) throws {
+            device.driver.fetch()
+            try reconciles(device)
+            device.driver.send()
+        }
+        if zone == .ofThePartner {
+            try ownerSyncs(try mac(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount, role: .owner, records: shared).device)
+        }
+        let first = try mac(account: me, partner: partner, role: role)
+        let second = try mac(account: me, partner: partner, role: role)
+        var restoring: SimulatedDevice = try device(first.root, zone == .ofThePartner ? [] : shared)
+        let other: SimulatedDevice = try device(second.root)
+        try syncs(restoring)
+        restoring.edit(SyncFixtures.memory("words", media: "m1", text: "words in the backup", at: backupTime))
+        try syncs(restoring)
+        try syncs(other)
+        XCTAssertEqual(other.text(of: "words"), "words in the backup")
+        let backup: [SyncRecord] = Array(restoring.local.records.values)
+
+        try restoring.coordinator.flush()
+        try SyncStateStore.forgetProgressAfterRestore(root: first.root, restoredAt: SyncFixtures.at(1_000))
+        restoring = try device(first.root, backup)
+        XCTAssertTrue(restoring.coordinator.state.isCatchingUpAfterRestore)
+        if passFirst { try reconciles(restoring) }
+        if let editAt { try change(restoring, "earlier edit", at: editAt) }
+        if quits {
+            try reconciles(restoring)
+            try restoring.coordinator.flush(force: true)
+            restoring = try device(first.root, Array(restoring.local.records.values))
+        }
+        try change(other, "later edit", at: 2_000)
+        try syncs(other)
+        for _ in 0..<3 {
+            try syncs(restoring)
+            try syncs(other)
+        }
+        XCTAssertFalse(restoring.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertTrue(restoring.coordinator.pending.isEmpty)
+        return [restoring, other]
+    }
+
+    private func assertWords(on devices: [SimulatedDevice], earlier: [String], _ message: String, line: UInt = #line) {
+        for device in devices {
+            XCTAssertEqual(device.text(of: "words"), "later edit", message, line: line)
+            XCTAssertEqual(revisions(device).map { $0["text"]?.stringValue ?? "" }, earlier, message, line: line)
+        }
+    }
+
+    /// The later edit stays and the one made after the restore is kept as an
+    /// earlier version, on both devices, whether it was made before the
+    /// first pass, after one, or just before the app quit.
+    func testWordsEditedAfterARestoreAreKeptWhenALaterEditWins() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            for (passFirst, quits) in [(false, false), (true, false), (true, true)] {
+                let devices = try editMeetsALaterOne(in: zone, editAt: 1_100, passFirst: passFirst, quits: quits)
+                assertWords(on: devices, earlier: ["earlier edit"], "\(zone), pass first \(passFirst), quits \(quits)")
+            }
+        }
+    }
+
+    /// Words as the backup held them are no edit: nothing is kept of them.
+    func testWordsOnlyInTheBackupLeaveNoEarlierVersion() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            assertWords(on: try editMeetsALaterOne(in: zone, editAt: nil), earlier: [], "\(zone)")
+        }
+    }
+
+    /// The Mac's clock was a little fast at the restore and was set right
+    /// before the edit, which then seems older than the restore.
+    func testWordsEditedAfterTheClockWasSetBackALittleAreKept() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            assertWords(on: try editMeetsALaterOne(in: zone, editAt: 880), earlier: ["earlier edit"], "\(zone)")
+        }
+    }
+
+    /// The clock was fast when the backup's words were written, so they seem
+    /// newer than the restore: the later edit still wins, with one earlier
+    /// version too many.
+    func testWordsTheBackupHeldFromAFastClockDoNotWin() throws {
+        assertWords(on: try editMeetsALaterOne(in: .ofTheOwner, wordsInBackupAt: 1_060, editAt: nil), earlier: ["words in the backup"], "fast clock")
+    }
+
     // MARK: Deleted while catching up
 
     /// After his restore, while his Mac is offline and still catching up,

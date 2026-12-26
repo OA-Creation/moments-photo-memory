@@ -154,13 +154,14 @@ final class SimulatedDevice {
         database: SyncDatabaseScope,
         records: [SyncRecord] = [],
         stateFolder: URL? = nil,
+        space: SyncSpace = .shared,
         transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
     ) throws {
         let folder: URL = stateFolder ?? SyncFixtures.temporaryFolder()
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let local = InMemorySyncLocalStore(records)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
-        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: local)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, space: space, local: local)
         self.folder = folder
         self.ownsFolder = stateFolder == nil
         self.local = local
