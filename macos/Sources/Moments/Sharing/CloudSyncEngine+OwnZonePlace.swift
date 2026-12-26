@@ -110,6 +110,13 @@ extension CloudSyncEngine {
         guard let unread, slot.formats?.needsUpdate != true else { return }
         slot.coordinator.unreadPhotos = unread
         slot.coordinator.noteCompletedRead()
+        // A folder import relies on it: only a read that missed nothing counts.
+        guard slot.kind == .own, unread.isEmpty, missedRecords(of: slot) == [] else { return }
+        do {
+            try OwnLibrary.noteRead(in: slot.state.folder)
+        } catch {
+            MomentsLog.error(.sharing, "own-library-read-not-noted", error: error)
+        }
     }
 
     func noteZoneRead(_ slot: ZoneSlot, missed: Set<String>?) {
@@ -255,6 +262,9 @@ extension CloudSyncEngine {
     }
 
     #if DEBUG
+    var testOwnLibraryReadFile: URL {
+        (slots.first { $0.kind == .own }?.state.folder ?? URL(filePath: "/")).appending(path: OwnLibrary.readFileName)
+    }
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
     /// What a pass has behind it when it sends the shared zone: the own zone
     /// took what waited for it, and was read to its end since. The pass stays

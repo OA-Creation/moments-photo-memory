@@ -321,6 +321,7 @@ public struct PhoneWriteRule {
             guard voiceMemoriesEnabled else { return false }
         }
         if !isPhoneEditable(record) { return isPhoneLibraryWrite(record, in: zoneCopy) }
+        if case .shared = zone, waitsForItsSource(record, in: zoneCopy) { return false }
         if case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(record) {
             guard belongs(record) else { return false }
             if let held = zoneCopy.zoneRecord(for: record.key) {
@@ -466,8 +467,8 @@ public struct PhoneWriteRule {
             return photos.allSatisfy { photoLeavesTheShare($0, in: zoneCopy) }
         }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
-        let source = ref("sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
-        let sourceLeaves = source.map { anchorLeavesTheShare($0, in: zoneCopy) } ?? false
+        let sources = SourceNotes.keys(of: record)
+        let sourceLeaves = !sources.isEmpty && sources.allSatisfy { anchorLeavesTheShare($0, in: zoneCopy) }
         switch record.type {
         case .collectionMemory:
             switch ref("scopeRaw") {
@@ -479,13 +480,28 @@ public struct PhoneWriteRule {
             }
         case .placeNote:
             // Shared through its place or through the note it was taken from.
-            if let source, !sourceLeaves, zoneCopy.isInZone(source) || zoneCopy.isQueuedToSave(source) { return false }
+            if !sourceLeaves, sources.contains(where: { zoneCopy.isInZone($0) || zoneCopy.isQueuedToSave($0) }) { return false }
             guard let photos = ref("placeKey").flatMap({ zoneCopy.zonePhotoIndex().byPlaceNoteKey[$0] }) else { return sourceLeaves }
             return allLeave(photos)
         case .placeOverride where ref("mediaID") == nil:
             return allLeave(ref("placeID").flatMap { zoneCopy.zonePhotoIndex().byPlaceID[$0] })
         default:
             return restsOn(record).contains { anchorLeavesTheShare($0, in: zoneCopy) }
+        }
+    }
+
+    /// ``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)`` as
+    /// this phone knows the zone. This person's own photo is shared only in a
+    /// chapter that is, also when the zone holds the other person's photo of
+    /// the same file.
+    private func waitsForItsSource(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        SharingScopeResolver.waitsForItsSource(record, find: { zoneCopy.localRecord(for: $0) ?? zoneCopy.zoneRecord(for: $0) }) { key in
+            guard let photo = zoneCopy.localRecord(for: key),
+                  zoneCopy.isInZone(key) || isAllowedQueuedSharedParent(key, in: zoneCopy) else { return false }
+            guard accounts.role(of: photo.string("ownerAccountID")) == .me else { return true }
+            guard let trip = photo.string("tripID"), !zoneCopy.isLeavingZone(tripID: trip) else { return false }
+            let tripKey = SyncRecordKey(.trip, trip)
+            return zoneCopy.isInZone(tripKey) || isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
         }
     }
 
@@ -513,7 +529,7 @@ public struct PhoneWriteRule {
             return zoneCopy.isQueuedToSave(key)
         }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
-        func fromNote() -> Bool { ref("sourceNoteID").map { there(SyncRecordKey(.photoNote, $0)) } ?? false }
+        func fromNote() -> Bool { SourceNotes.keys(of: record).contains(where: there) }
         switch record.type {
         case .memoryRevision:
             return restsOn(record).contains(where: there)
@@ -983,7 +999,7 @@ public final class PhoneSyncWriter {
         evidenceDirty = true
     }
 
-    // Same checksum, two libraries. The partner parent deliberately never
+    // One ID in two libraries (folder photos from before `FolderPhotoID`). The partner parent deliberately never
     // becomes a base here. Remember its references across pages and restarts.
     func recordPartnerPhoto(_ row: SyncRecord, recordName: String) {
         evidence.partnerPhotos[row.id] = .init(recordName: recordName, placeID: row.string("placeID"))

@@ -319,10 +319,10 @@ public final class SyncCoordinator {
                 case "day":
                     guard let day = row.string("scopeKey") else { return false }
                     return witnessed(.day(day)) { $0.string("localDayKey") == day }
-                default: return follows(.photoNote, row.string("sourceNoteID"))
+                default: return SourceNotes.keys(of: row).contains { follows(.photoNote, $0.id) }
                 }
             case .placeNote:
-                if follows(.photoNote, row.string("sourceNoteID")) { return true }
+                if SourceNotes.keys(of: row).contains(where: { follows(.photoNote, $0.id) }) { return true }
                 guard let name = row.string("placeKey") else { return false }
                 return witnessed(.placeName(name)) { $0.string("name").map(SharingScopeResolver.placeNoteKey) == name }
             case .person, .peopleGroup, .knownPlaceBook, .faceObservation, .circleMeta:
@@ -567,6 +567,11 @@ public final class SyncCoordinator {
             guard resolvedLinks[key] != nil, let live = liveRow(key), accounts.canEdit(live),
                   matchesResolvedScope(live) else { return }
         }
+        // Looked at again on the next scope update, when its photo may be shared.
+        if Self.mayHaveASource(key), let row = liveRow(key), waitsForItsSource(row) {
+            deferred.insert(key)
+            return
+        }
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         photosWithPrivateWords.remove(key)
         removalWriter?.noteRemovalInput(key)
@@ -577,6 +582,35 @@ public final class SyncCoordinator {
         pending.enqueueSave(key)
         pendingDirty = true
         pendingMustFlushImmediately = true
+    }
+
+    /// Only these can wait for a source: no other record is read for it.
+    private static func mayHaveASource(_ key: SyncRecordKey) -> Bool {
+        key.type == .placeNote || key.type == .collectionMemory || key.type == .memoryRevision
+    }
+
+    /// On the Mac: ``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)``
+    /// against what the last scope update shared and where the photo is now.
+    /// The iPhone asks the same in ``PhoneWriteRule``.
+    private func waitsForItsSource(_ record: SyncRecord) -> Bool {
+        guard space == .shared, !isPhoneMode, Self.mayHaveASource(record.key) else { return false }
+        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) { key in
+            guard let photo = liveRow(key) else { return false }
+            let trip = photo.string("tripID").map { SyncRecordKey(.trip, $0) }
+            guard let shared = scopeKeys ?? sharedKeys else {
+                return state.hasBase(for: key) && trip.map { state.hasBase(for: $0) } == true
+            }
+            return shared.contains(key) && trip.map { shared.contains($0) } == true
+        }
+    }
+
+    /// Whether the photo behind a text's source still waits for the own zone,
+    /// which may know that it is private: the text waits with it.
+    private func sourceWaitsForOwnZone(_ key: SyncRecordKey) -> Bool {
+        guard space == .shared, ownZone != nil, Self.mayHaveASource(key), let record = liveRow(key) else { return false }
+        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) {
+            !waitsForOwnZone($0, deleting: false)
+        }
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
@@ -1742,7 +1776,10 @@ public final class SyncCoordinator {
             return up([.memory, .photoNote, .placeNote, .collectionMemory, .comment], "memoryID")
         case .placeNote, .collectionMemory:
             if accounts.canEdit(record) { return nil }
-            return up([.photoNote], "sourceNoteID")
+            // Words of several photos hang off none of them.
+            let sources = SourceNotes.keys(of: record)
+            guard sources.count == 1, let note = state.base(for: sources[0]) ?? local.record(for: sources[0]) else { return nil }
+            return photoKey(of: note, depth: depth + 1)
         case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
              .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
              .milestoneDate, .wishlistPlace:
@@ -2860,6 +2897,18 @@ public final class SyncCoordinator {
         return restoredAt < stamp
     }
 
+    /// ``madeOrChangedSinceRestore(_:)`` for a record with words, with some
+    /// room for a clock that was set back a little after the restore. Words
+    /// the backup already held from those minutes count too: at worst they
+    /// become an earlier version nobody needed, but none are lost.
+    private func hasWordsWrittenSinceRestore(_ record: SyncRecord) -> Bool {
+        guard record.type.spec.fields.contains(where: \.isAuthoredText),
+              let restoredAt = state.restoredAt, let stamp = record.stamp else { return false }
+        return restoredAt.addingTimeInterval(-Self.clockRoomAfterRestore) < stamp
+    }
+
+    private static let clockRoomAfterRestore: TimeInterval = 5 * 60
+
     /// Ends the catch-up after a restore once the whole zone is here
     /// (``zoneIsComplete``); does nothing before. `localRecords` is the
     /// library as it is now, `keys` the scope worked out from it.
@@ -3123,7 +3172,8 @@ public final class SyncCoordinator {
                 keys += [SyncRecordType.memory, .photoNote, .placeNote, .collectionMemory, .comment].map { SyncRecordKey($0, id) }
             }
         case .placeNote, .collectionMemory:
-            if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
+            let sources = SourceNotes.keys(of: record)
+            if !accounts.canEdit(record), sources.count == 1 { keys += sources }
         case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
              .circleMeta, .dailyMoment,
              .milestoneDate, .wishlistPlace:
@@ -3240,6 +3290,7 @@ public final class SyncCoordinator {
         for change in queued {
             if result.count >= limit { break }
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
+            if change.operation == .save, sourceWaitsForOwnZone(change.key) { continue }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !isHeld(change.key))
             guard valid else { discardPending(change.key); continue }
@@ -3300,6 +3351,7 @@ public final class SyncCoordinator {
         for change in queued {
             if batch.count >= limit { break }
             if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
+            if change.operation == .save, sourceWaitsForOwnZone(change.key) { continue }
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !isHeld(change.key), !isIgnored(change.key) else {
@@ -3339,8 +3391,9 @@ public final class SyncCoordinator {
                         record = kept
                     }
                 }
-                // Queued while its photo was in a shared trip, which it left.
-                if isOnPartnersPrivatePhoto(record) {
+                // Queued while its photo, or its source's, was in a shared
+                // trip, which it left.
+                if isOnPartnersPrivatePhoto(record) || waitsForItsSource(record) {
                     // An upload may have landed: keep where it put the photo.
                     let sent = firstSaves[change.key]
                     discardPending(change.key)
@@ -3765,9 +3818,10 @@ public final class SyncCoordinator {
 
     // MARK: Receiving
 
-    /// A photo imported from a folder is named by its file's checksum, so
-    /// two people who imported the same file (one sent it to the other)
-    /// hold two records with one ID.
+    /// Before ``FolderPhotoID``, a photo imported from a folder was named by
+    /// its file's checksum, and those photos keep that ID: two people who
+    /// imported the same file then (one sent it to the other) hold two
+    /// records with one ID.
     /// The other person's record never overwrites this person's own copy
     /// that was never shared: it would become theirs, leave its trip and
     /// take what was written on it into the share. The incoming record is
@@ -3964,6 +4018,9 @@ public final class SyncCoordinator {
         // A change made here since the restore is merged from the restored
         // copy (``restoredCopies``): only what it changed goes over the
         // zone's copy.
+        // Words have no restored copy: written here since the restore, they
+        // are merged even when the zone's are later, and kept as an earlier
+        // version (``hasWordsWrittenSinceRestore(_:)``).
         var mergeBase: SyncRecord? = base
         // A local edit needs a merge even when its live parent no longer
         // authorizes a save. Keep the value independent of queue admission.
@@ -3975,7 +4032,7 @@ public final class SyncCoordinator {
                 if let restored = restoredCopy(ofAChanged: mine) {
                     mergeBase = restored
                     localEdit = mine
-                } else if Self.changedLater(mine, than: server) {
+                } else if Self.changedLater(mine, than: server) || hasWordsWrittenSinceRestore(mine) {
                     localEdit = mine
                 }
             }
@@ -4094,7 +4151,10 @@ public final class SyncCoordinator {
             return nil
         }
         var taken = server
-        if let mine = local.record(for: key), keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
+        if let mine = local.record(for: key) {
+            if keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
+            if accounts.canEdit(mine) { taken = SourceNotes.keeping(mine, in: taken) }
+        }
         if !local.applyCheckingPresence(taken) {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.

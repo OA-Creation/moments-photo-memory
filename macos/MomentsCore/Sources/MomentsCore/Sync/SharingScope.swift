@@ -158,7 +158,7 @@ public enum SharingScopeResolver {
         }
         var writtenAbout = memories.union(notes)
         for record in all(.placeNote) {
-            let bySource = isIn(ref(record, "sourceNoteID"), notes)
+            let bySource = SourceNotes.ids(ref(record, "sourceNoteID")).contains(where: notes.contains)
             let byPlace = isIn(ref(record, "placeKey"), placeKeys)
             if bySource || byPlace {
                 included.insert(record.key)
@@ -171,7 +171,7 @@ public enum SharingScopeResolver {
             switch ref(record, "scopeRaw") {
             case "trip": belongs = trips.contains(key)
             case "day": belongs = dayKeys.contains(key)
-            default: belongs = isIn(ref(record, "sourceNoteID"), notes)
+            default: belongs = SourceNotes.ids(ref(record, "sourceNoteID")).contains(where: notes.contains)
             }
             if belongs {
                 included.insert(record.key)
@@ -208,6 +208,35 @@ public enum SharingScopeResolver {
         return included
     }
 
+    /// Whether this person's text waits because the photo note it was made
+    /// from is not on a shared photo. A text about a day, a place or a chapter
+    /// that names its source is new to the partner only when that note's photo
+    /// is shared, whatever else is shared of the day or place; so is an earlier
+    /// version of it. A source this device does not know (not read yet, or
+    /// gone) counts as not shared. What the zone already has stays there: only
+    /// new words wait. A text without a source follows its day or place.
+    ///
+    /// The one rule for the Mac (`SyncCoordinator`) and the iPhone
+    /// (``PhoneWriteRule``); each says what it knows as shared.
+    static func waitsForItsSource(
+        _ record: SyncRecord, find: (SyncRecordKey) -> SyncRecord?, photoIsShared: (SyncRecordKey) -> Bool
+    ) -> Bool {
+        switch record.type {
+        case .placeNote, .collectionMemory:
+            return SourceNotes.keys(of: record).contains { (source: SyncRecordKey) -> Bool in
+                guard let photo = find(source)?.string("mediaID") else { return true }
+                return !photoIsShared(SyncRecordKey(.mediaItem, photo))
+            }
+        case .memoryRevision:
+            return record.anchorKeys().contains { (key: SyncRecordKey) -> Bool in
+                guard key.type == .placeNote || key.type == .collectionMemory, let text = find(key) else { return false }
+                return waitsForItsSource(text, find: find, photoIsShared: photoIsShared)
+            }
+        default:
+            return false
+        }
+    }
+
     /// The same normalization as `PlaceNote.key(for:)` in the app.
     public static func placeNoteKey(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -218,5 +247,52 @@ public enum SharingScopeResolver {
     /// from this device), records that joined are uploaded.
     public static func difference(old: Set<SyncRecordKey>, new: Set<SyncRecordKey>) -> (upload: [SyncRecordKey], removeFromZone: [SyncRecordKey]) {
         (new.subtracting(old).sorted(), old.subtracting(new).sorted())
+    }
+}
+
+/// What `sourceNoteID` of a text about a day, a place or a chapter holds: the
+/// photo note AI made it from, or, once that note can't take the text back
+/// (the person rewrote it, or it has words of several notes), `kept:` and the
+/// IDs of all its notes. The source says who may read the text
+/// (``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)``), so it
+/// outlives the AI mark.
+public enum SourceNotes {
+    private static let prefix = "kept:"
+
+    /// For words that may come from a photo nobody can name any more: no note
+    /// has this ID, so the partner gets nothing of them.
+    public static let unknown = "kept:unknown"
+
+    public static func ids(_ source: String?) -> [String] {
+        guard let source, !source.isEmpty else { return [] }
+        guard source.hasPrefix(prefix) else { return [source] }
+        return source.dropFirst(prefix.count).split(separator: ",").map(String.init)
+    }
+
+    /// The source without its AI mark; nil for no notes.
+    public static func kept(_ ids: some Sequence<String>) -> String? {
+        let all = Set(ids).sorted()
+        return all.isEmpty ? nil : prefix + all.joined(separator: ",")
+    }
+
+    /// The note whose Undo takes the text back.
+    public static func undoable(_ source: String?) -> String? {
+        source.flatMap { $0.hasPrefix(prefix) ? nil : $0 }
+    }
+
+    static func keys(of record: SyncRecord) -> [SyncRecordKey] {
+        ids(record.string("sourceNoteID")).map { SyncRecordKey(.photoNote, $0) }
+    }
+
+    /// `result`, with the source `other` names when `result` names none: the
+    /// zone can hold a copy from before its source was named, and up to 1.2.1
+    /// an edit on another device cleared it. Other words than AI wrote have
+    /// no mark.
+    static func keeping(_ other: SyncRecord, in result: SyncRecord) -> SyncRecord {
+        guard result.type == .placeNote || result.type == .collectionMemory, result.string("sourceNoteID") == nil,
+              let source = other.string("sourceNoteID") else { return result }
+        var named = result
+        named.setReference("sourceNoteID", other.string("text") == result.string("text") ? source : kept(ids(source)))
+        return named
     }
 }

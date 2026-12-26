@@ -485,6 +485,7 @@ struct MomentsApp: App {
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
+                        importController.makeOwner = { [sharing] in sharing.folderImportOwner }
                         peopleController.configure(container: modelContainer)
                         photosImportController.configure(container: modelContainer)
                         // New photos from Apple Photos wait for a folder import.

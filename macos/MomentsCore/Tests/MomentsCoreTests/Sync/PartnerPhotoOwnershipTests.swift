@@ -1472,13 +1472,18 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             "text": .string("a note under his unshared photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
         ]))
         var fromNote: SyncRecord = placeNote("his-pn", place: "Old Town", text: "his words about the place")
-        fromNote["sourceNoteID"] = .reference("his-own-note")
+        // An earlier version sent it: only new words wait for their source.
         owner.edit(fromNote)
         owner.edit(placeNote("his-pn2", place: "Old Town", text: "typed by hand"))
         ownerReconciles()
         owner.driver.send()
         XCTAssertTrue(zoneHas(.placeNote, "his-pn"))
         XCTAssertTrue(zoneHas(.placeNote, "his-pn2"))
+        fromNote["sourceNoteID"] = .reference("his-own-note")
+        owner.edit(fromNote)
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertTrue(zoneHas(.placeNote, "his-pn"), "what is there stays while the place is shared")
 
         // He unshares and the app quits before the scope update runs.
         try owner.coordinator.flush()

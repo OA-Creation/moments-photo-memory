@@ -843,6 +843,55 @@ final class SharingController {
     }
     #endif
 
+    /// What one line of folder imports asks about this person's own library.
+    var folderImportOwner: FolderImportOwner {
+        #if DEBUG
+        // UI tests: the library is still coming from iCloud, for good.
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLibraryComing") {
+            return FolderImportOwner(mayStart: { false }, person: { nil })
+        }
+        #endif
+        let line = FolderImportLineWait()
+        return FolderImportOwner(
+            mayStart: { [weak self] in
+                guard let self, self.cloud != nil, let root = Self.stateRoot else { return true }
+                let batches: Int = await self.privateEngine?.fetchedBatchCount ?? 0
+                return line.wait.isOver(wasRead: self.ownLibraryIsHere(root: root), batches: batches, now: ProcessInfo.processInfo.systemUptime)
+            },
+            person: { [weak self] in
+                guard self?.cloud != nil else { return nil }
+                return Self.stateRoot.flatMap { OwnLibrary.person(root: $0) }
+            }
+        )
+    }
+
+    /// Whether all of this person's own library is here, or none will come.
+    func ownLibraryIsHere(root: URL) -> Bool {
+        switch phase {
+        case .unavailable, .signedOut:
+            return true
+        case .checking where accountProblem == nil:
+            // The account in use may have changed: the answer comes in a moment.
+            return false
+        default:
+            return OwnLibrary.wasRead(root: root)
+        }
+    }
+
+    /// Keeps whose photos this device imports for when iCloud can't be asked;
+    /// nil once the person signed out.
+    private func noteOwnPerson(_ accountID: String?, root: URL) {
+        do {
+            if let accountID {
+                try OwnLibrary.setPerson(accountID: accountID, root: root)
+            } else {
+                try OwnLibrary.forgetPerson(root: root)
+            }
+        } catch {
+            MomentsLog.error(.sharing, "own-person-not-kept", error: error)
+        }
+    }
+
     /// Opaque SHA-256 prefix matching `PhoneAccount.mark(of:)`.
     nonisolated static func accountMark(of recordName: String) -> String {
         SHA256.hash(data: Data(recordName.utf8))
@@ -1024,6 +1073,7 @@ final class SharingController {
             return false
         }
 
+        if answer == .signedOut { noteOwnPerson(nil, root: root) }
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
         let liveEngineRunning = activeShareEngine != nil
@@ -1132,6 +1182,7 @@ final class SharingController {
             settingsStore = store
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
+            noteOwnPerson(accountID, root: root)
             if case .selectedTrips(let ids) = settings.scope {
                 sharedTripIDs = ids
             } else {
@@ -3463,8 +3514,10 @@ final class SharingController {
         }
 
         for memory in try context.fetch(FetchDescriptor<CollectionMemory>()) {
-            let fromRemovedNote = memory.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
             let isPartner = !AuthorNames.isLocal(memory.authorAccountID)
+            // This person's own line stays once they rewrote it.
+            let fromRemovedNote = memory.aiNoteID.map(removedPhotoNoteIDs.contains) == true
+                || (isPartner && SourceNotes.ids(memory.sourceNoteID).contains(where: removedPhotoNoteIDs.contains))
             let shouldRemove: Bool
             if fromRemovedNote {
                 shouldRemove = true
@@ -3486,8 +3539,10 @@ final class SharingController {
         }
 
         for note in try context.fetch(FetchDescriptor<PlaceNote>()) {
-            let fromRemovedNote = note.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
-            let orphanPartner = !AuthorNames.isLocal(note.authorAccountID) && !survivingPlaceKeys.contains(note.placeKey)
+            let isPartner = !AuthorNames.isLocal(note.authorAccountID)
+            let fromRemovedNote = note.aiNoteID.map(removedPhotoNoteIDs.contains) == true
+                || (isPartner && SourceNotes.ids(note.sourceNoteID).contains(where: removedPhotoNoteIDs.contains))
+            let orphanPartner = isPartner && !survivingPlaceKeys.contains(note.placeKey)
             if fromRemovedNote || orphanPartner {
                 context.delete(note)
             }
