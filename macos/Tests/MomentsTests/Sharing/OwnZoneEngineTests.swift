@@ -347,8 +347,9 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertTrue(output.didReconcileOwn)
         XCTAssertEqual(output.desiredOwnMediaIDs, ["m-own-shared", "m-own-private"], "partner's photo must never enter own previews")
 
-        let sharedBatch = await engine.testBuildOutgoingRecords(for: .shared)
         let ownBatch = await engine.testBuildOutgoingRecords(for: .own)
+        await engine.testPassOverOwnZone()
+        let sharedBatch = await engine.testBuildOutgoingRecords(for: .shared)
 
         // Shared batch contains plain Trip (t-shared) + ownSharedPhoto; never t-private.
         let sharedTypes = Set(sharedBatch.saves.map(\.recordType))
@@ -379,6 +380,11 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(ownMIDs.contains("m-partner"), "partner's photo must never enter own zone")
 
         // Forgetting `.shared` leaves `.own`'s pending/state folder intact.
+        let laterTrip = Trip(id: "t-later", name: "Later Trip", updatedAt: t0)
+        ctx.insert(laterTrip)
+        try ctx.save()
+        await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]),
+                               localChanges: SyncLocalChanges(saved: [laterTrip.persistentModelID]))
         try await engine.forget(space: .shared)
         let sharedStatusAfterForget = await engine.status(for: .shared)
         let ownStatusAfterForget = await engine.status(for: .own)
@@ -449,6 +455,56 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertTrue(tripsAfterOwnDrop.isEmpty, "when the last holding zone drops it via OwnTrip deletion, it leaves locally")
     }
 
+    /// His photo left the shared zone and the partner's Mac took the partner's
+    /// words out after it. The fetch lists the words first; they stay on it.
+    @MainActor
+    func testWhatThePartnerWroteOnHisPhotoStaysWhenThePhotoLeavesTheShare() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let key = Data(repeating: 0x98, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "words-shared", directoryHint: .isDirectory)),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "words-own", directoryHint: .isDirectory), recordNameKey: key)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "words-previews", directoryHint: .isDirectory))
+        )
+        let photo = SyncRecord(type: .mediaItem, id: "m-his", fields: [
+            SyncSchema.idField: .string("m-his"), "ownerAccountID": .string("_synthetic-owner"),
+            "kindRaw": .string(MediaKind.photo.rawValue), "width": .int(100), "height": .int(100), "updatedAt": .date(t0)
+        ])
+        func words(_ id: String, _ type: SyncRecordType, on parent: String, _ field: String) -> SyncRecord {
+            SyncRecord(type: type, id: id, fields: [
+                SyncSchema.idField: .string(id), field: .reference(parent), "authorAccountID": .string("_synthetic-partner"),
+                "text": .string("partner's words"), "createdAt": .date(t0), "updatedAt": .date(t0)
+            ])
+        }
+        let shared: [SyncRecord] = [photo, words("w", .memory, on: "m-his", "mediaID"), words("r", .comment, on: "w", "memoryID")]
+        var arriving: [CKRecord] = []
+        for record in shared {
+            let name = SyncRecordName.make(type: record.type, id: record.id)
+            arriving.append(try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .shared, recordName: name, zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil })))
+        }
+        let ownName = OwnZoneRecordName.make(type: .mediaItem, wireID: "m-his", key: key)
+        arriving.append(try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: photo, space: .own, recordName: ownName, zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil })))
+        await engine.testApplyFetched(modifications: arriving)
+        XCTAssertEqual(try modelContainer.mainContext.fetch(FetchDescriptor<Memory>()).map(\.id), ["w"])
+
+        let gone: [(id: CKRecord.ID, type: CKRecord.RecordType)] = shared.reversed().map { record in
+            (id: CKRecord.ID(recordName: SyncRecordName.make(type: record.type, id: record.id), zoneID: sharedZoneID), type: record.type.rawValue)
+        }
+        await engine.testApplyFetched(modifications: [], deletions: gone)
+        let context = ModelContext(modelContainer)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-his"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).map(\.text), ["partner's words"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Comment>()).map(\.id), ["r"])
+    }
+
     @MainActor
     func testOwnZoneEngineInjectsPersonAvatarFilesForRoundTripAndBlocksSharedLeakage() async throws {
         let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
@@ -503,11 +559,13 @@ final class OwnZoneEngineTests: XCTestCase {
         )
 
         await macEngine.reconcile(sharingScope: .wholeLibrary)
-        let sharedBatch = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
         let ownBatch = await macEngine.testBuildOutgoingRecords(for: .own, now: t0)
+        await macEngine.testPassOverOwnZone(now: t0)
+        let sharedBatch = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
 
         // Shared zone must NEVER contain Person or FaceObservation.
         let sharedTypes = Set(sharedBatch.saves.map(\.recordType))
+        XCTAssertTrue(sharedTypes.contains("MediaItem"), "photos no longer wait, so a face would show")
         XCTAssertFalse(sharedTypes.contains("Person"))
         XCTAssertFalse(sharedTypes.contains("OwnPerson"))
         XCTAssertFalse(sharedTypes.contains("FaceObservation"))
@@ -3830,6 +3888,10 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
 
 final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
     let nextRecordError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
+    /// Records the zone names but does not hand over.
+    let unreadable = OSAllocatedUnfairLock<Set<CKRecord.ID>>(initialState: [])
+    /// While set, every save is refused with it.
+    let saveError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
     /// Runs before a point read answers; throwing fails the whole request.
     let pointReadHook = OSAllocatedUnfairLock<(@Sendable () async throws -> Void)?>(initialState: nil)
     private struct State {
@@ -3946,13 +4008,14 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         zoneID: CKRecordZone.ID,
         desiredKeys: [CKRecord.FieldKey]?
     ) async throws -> (modifications: [CKRecord], presentIDs: [CKRecord.ID]) {
-        try state.withLock { s in
+        let hidden = unreadable.withLock { $0 }
+        return try state.withLock { s in
             s.directReadAttempts[zoneID, default: 0] += 1
             guard s.zones.contains(zoneID) else {
                 throw CKError(.zoneNotFound)
             }
             let zoneRecords = s.recordsByID.values.filter { $0.recordID.zoneID == zoneID }
-            return (Array(zoneRecords), zoneRecords.map(\.recordID))
+            return (zoneRecords.filter { !hidden.contains($0.recordID) }, zoneRecords.map(\.recordID))
         }
     }
 
@@ -3962,12 +4025,15 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         try await pointReadHook.withLock { $0 }?()
+        let hidden = unreadable.withLock { $0 }
         return state.withLock { s in
             s.recordLookups += ids.count
             if s.omitPointReads { return [:] }
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
             for id in ids {
-                if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
+                if hidden.contains(id) {
+                    results[id] = .failure(CKError(.serviceUnavailable))
+                } else if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
                     results[id] = .failure(error)
                 } else if let record = s.recordsByID[id] {
                     results[id] = .success(record)
@@ -3998,10 +4064,15 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         deleted: [CKRecord.ID],
         failedDeletes: [(CKRecord.ID, CKError)]
     ) {
-        state.withLock { s in
+        let refusal = saveError.withLock { $0 }
+        return state.withLock { s in
             var saved: [CKRecord] = []
             var failedSaves: [(CKRecord, CKError)] = []
             for record in saving {
+                if let refusal {
+                    failedSaves.append((record, refusal))
+                    continue
+                }
                 guard s.zones.contains(record.recordID.zoneID) else {
                     failedSaves.append((record, CKError(.zoneNotFound)))
                     continue

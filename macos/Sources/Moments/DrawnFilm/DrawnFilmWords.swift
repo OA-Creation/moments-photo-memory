@@ -63,6 +63,15 @@ enum DrawnFilmWords {
         case .nothingToDraw:
             (String(localized: "No photos to draw from yet", table: "Review"),
              String(localized: "Once this chapter has photos, it can become a film.", table: "Review"))
+        case .onlyTheirs:
+            (String(localized: "Only your partner's photos are here", table: "Review"),
+             String(localized: "A film uses them only while it is certain that this chapter is shared.", table: "Review"))
+        case .picturesAway:
+            (String(localized: "Couldn't get the photos", table: "Review"),
+             String(localized: "Check your internet connection and that Moments is allowed to see Apple Photos, then open this page again.", table: "Review"))
+        case .unreadable:
+            (String(localized: "Couldn't read this chapter", table: "Review"),
+             String(localized: "Open this page again in a moment.", table: "Review"))
         }
     }
 

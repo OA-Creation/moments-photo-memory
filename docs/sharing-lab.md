@@ -26,6 +26,8 @@ The app's lab commands:
 - `setFavorite`: marks or clears a photo's favorite flag (`photo`, `favorite` `true`/`false`).
 - `deletePhoto`: removes a photo locally (`photo`), used to verify the iPhone write-back guard never deletes Mac photos in `moments-own`.
 - `invite`: adds the partner to the share by the email address or phone number of their Apple Account, as the sharing panel does.
+- `inviteByLink`: the one-time link the Invite button hands to any app, for an account nobody named (`SharingController.invitationLink`).
+- `plainLink`: the share's own link with nobody added, which is what a chat app got from the system panel up to 1.2.0.
 - `accept`: opens the link in code; CloudKit supports this "in-process" acceptance.
 - `sync`: what the Sharing page's Sync now button does, nothing more.
   It reads the zone straight from CloudKit, at most every 15 seconds, then runs the engine's pass, because without a push the engine's own fetch asks the server nothing.
@@ -90,7 +92,7 @@ The scenario:
 1. Both signed in on the development environment; leftovers removed from iCloud, then both apps started again from an empty library and confirmed empty (an app that started before the wipe may already have fetched an earlier run's trips; `scenario` does not start them again and stops if a library is not empty); synthetic trips on both sides, with every trip's photo count checked.
 2. Invite, accept in code, and the owner sees the partner joined.
 3. The shared trip arrives with its previews; her memory reaches him and his reaches her.
-4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared, and after one more read of the zone his Mac still holds that trip and its photos (iCloud may hand his own removals back); unshared trips and her own trips never cross.
+4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared, and after one more read of the zone his Mac still holds that trip, its photos and the memory she wrote in it (iCloud may hand his own removals back), and shared once more it shows her memory on her Mac again, then unshared again; unshared trips and her own trips never cross.
 5. Owner's second device: clears local sharing settings and sync state (`resetLocalShareSettings`) without touching iCloud or re-inviting, infers the owner role and shared trips from iCloud, keeps the zone intact, and exchanges memories both ways.
 6. Partner's second device: clears local sharing settings, sync state and previously received shared trips (`resetLocalShareSettings removeReceived=true`) without touching iCloud or re-accepting an invitation, infers the participant role from iCloud, downloads the shared trip with previews and earlier memories, and exchanges new memories both ways while her own trip stays local.
 7. His iCloud is "full": the memory he writes waits on his Mac and his page says so.
@@ -299,6 +301,24 @@ Regions: Apple does not document whether CloudKit sharing works between every
 pair of iCloud regions (iCloud in China mainland is operated separately). If
 the lab's two accounts are in two different regions and a step fails only
 there, try two accounts in one region before reading it as a bug in Moments.
+
+## The invitation link (`invite-link`)
+
+`scripts/sharing_lab.py run --scenario invite-link` checks the link itself, with the partner's account never given to the owner's app:
+
+1. The share's plain link, with nobody added, is refused on her Mac.
+2. The owner invites her by address, as 1.2.0 did, then makes a one-time link: the invitation by address ends, so only one person can join.
+   Making the link again gives the same one, so an earlier message keeps working.
+3. The owner opens his own link first: he stays the owner, nothing changes, and the link is not used up.
+4. She opens it and joins, he sees it, and the shared trip arrives.
+5. She leaves: once his app has seen it, the link she had used is refused, before he presses Invite.
+   Then he makes a new link: it is another one and works, and hers stays refused.
+   Up to 2691b8ab iCloud let her back in with the used link: a place someone left reads as waiting again (`acceptanceStatus` pending), only its `userIdentity` still names an account.
+6. He stops sharing: she is out, and the link is refused.
+7. Sharing again gives a different link, which works.
+
+The link needs the entitlement `com.apple.developer.icloud-extended-share-access` with `InProcessOneTimeLinks` in the build.
+A third account opening a link already used is not run (the lab has two accounts), nor is opening it from a chat app.
 
 ## Same-account Mac + iPhone (`own-zone-mac-iphone`)
 

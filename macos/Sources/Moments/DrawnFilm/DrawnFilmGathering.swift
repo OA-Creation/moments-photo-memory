@@ -19,6 +19,8 @@ enum DrawnFilmGathering {
         var packet: DrawnFilmPacket
         /// One for each of the packet's photos, by code.
         var pictures: [String: DrawnFilmPicture]
+        /// Why there is no photo in it; nil when there is one.
+        var obstacle: DrawnFilmObstacle?
     }
 
     /// Photos tried in vain before the film does with the pictures it has.
@@ -106,38 +108,69 @@ enum DrawnFilmGathering {
         return Chapter(source: source, thumbnails: thumbnails)
     }
 
-    /// The packet with its pictures, from thumbnails already on the device:
-    /// nothing is downloaded. A photo that cannot be read gives its place to
-    /// the next best one. `keeping`: the codes of a film already begun.
+    /// The small pictures a film is drawn from: what this device has, or what
+    /// comes from the person's own iCloud within `patience`, for all together.
+    static func thumbnails(patience: Duration = .seconds(20), cache: ThumbnailCache? = nil) -> @Sendable (ThumbnailSource) async -> CGImage? {
+        let end: ContinuousClock.Instant = .now + patience
+        return { (source: ThumbnailSource) async -> CGImage? in
+            let pixels: Int = DrawnFilmPacket.maximumPixels
+            var thumbnails: ThumbnailCache? = cache
+            if thumbnails == nil { thumbnails = await ThumbnailCache.shared }
+            return await thumbnails?.filmImage(for: source, width: pixels, height: pixels, patience: end - .now)
+        }
+    }
+
+    /// The packet with its pictures. A photo that cannot be read gives its
+    /// place to the next best one. `keeping`: the codes of a film already begun.
     static func pack(
         _ chapter: Chapter,
         keeping known: [String: String]? = nil,
-        thumbnail: @Sendable (ThumbnailSource) async -> CGImage? = { (source: ThumbnailSource) async -> CGImage? in
-            await ThumbnailCache.shared.lookImage(for: source, width: DrawnFilmPacket.maximumPixels, height: DrawnFilmPacket.maximumPixels)
-        }
+        thumbnail: @escaping @Sendable (ThumbnailSource) async -> CGImage? = thumbnails()
     ) async throws -> Packed {
         var made: [String: DrawnFilmPicture] = [:]
         var unreadable: Set<String> = []
         while true {
             let packet = DrawnFilmPacket.make(chapter.source, unreadable: unreadable, keeping: known)
             let missing: [String] = packet.photoIDs.values.filter { made[$0] == nil }.sorted()
-            for id in missing {
-                try Task.checkCancellation()
-                if unreadable.count < unreadableLimit, let source = chapter.thumbnails[id], let image = await thumbnail(source),
-                   let jpeg = ChapterCoverLooks.jpeg(image, maximumPixels: DrawnFilmPacket.maximumPixels),
-                   let picture = DrawnFilmPicture(cleaning: jpeg) {
-                    made[id] = picture
-                } else {
-                    unreadable.insert(id)
+            if unreadable.count < unreadableLimit {
+                // At most twelve, together: each may have to come from iCloud.
+                await withTaskGroup(of: (id: String, picture: DrawnFilmPicture?).self) { group in
+                    for id in missing {
+                        guard let source = chapter.thumbnails[id] else { continue }
+                        group.addTask {
+                            guard let image = await thumbnail(source),
+                                  let jpeg = ChapterCoverLooks.jpeg(image, maximumPixels: DrawnFilmPacket.maximumPixels) else { return (id, nil) }
+                            return (id, DrawnFilmPicture(cleaning: jpeg))
+                        }
+                    }
+                    for await one in group { made[one.id] = one.picture }
                 }
             }
+            try Task.checkCancellation()
+            unreadable.formUnion(missing.filter { made[$0] == nil })
             if missing.allSatisfy({ made[$0] != nil }) {
-                return Packed(packet: packet, pictures: packet.photoIDs.compactMapValues { made[$0] })
+                return Packed(
+                    packet: packet, pictures: packet.photoIDs.compactMapValues { made[$0] },
+                    obstacle: packet.facts.photos.isEmpty ? chapter.source.obstacle : nil
+                )
             }
             if unreadable.count >= unreadableLimit {
                 unreadable = Set(chapter.source.photos.map(\.id)).subtracting(made.keys)
             }
         }
+    }
+
+    /// The same pictures for the chapter as it is now: a photo that left it
+    /// leaves the packet, and one without a picture does not join.
+    static func packed(_ chapter: Chapter, from before: Packed, keeping known: [String: String]?) -> Packed {
+        var made: [String: DrawnFilmPicture] = [:]
+        for (code, id) in before.packet.photoIDs { made[id] = before.pictures[code] }
+        let without: Set<String> = Set(chapter.source.photos.map(\.id)).subtracting(made.keys)
+        let packet = DrawnFilmPacket.make(chapter.source, unreadable: without, keeping: known)
+        return Packed(
+            packet: packet, pictures: packet.photoIDs.compactMapValues { made[$0] },
+            obstacle: packet.facts.photos.isEmpty ? chapter.source.obstacle : nil
+        )
     }
 
     // MARK: Pieces

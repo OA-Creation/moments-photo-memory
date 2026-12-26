@@ -361,12 +361,14 @@ struct MacVoiceRecorderBar: View {
 /// Partner plum voice memories in `PhotoInfoPanel` (read-only + translated).
 struct MacPartnerVoiceSection: View {
     let mediaIDs: [String]; let showsPartnerHeader: Bool; let partnerName: String; let glossary: TranslationGlossary; var session: MacVoiceSession? = nil
+    /// The partner's written memory is still sealed: their voice says the same, so it waits with it.
+    var isSealed = false
     @Environment(\.modelContext) private var modelContext; @State private var columnWidth: CGFloat = 0
 
     var body: some View {
         if VoiceMemoriesFlag.isEnabled {
             let activeSession = session ?? .shared; let _ = activeSession.dataRevision
-            let voices = activeSession.cachedVoiceMemories(for: mediaIDs, in: modelContext).filter { !AuthorNames.isLocal($0.authorAccountID) }
+            let voices = Self.visible(activeSession.cachedVoiceMemories(for: mediaIDs, in: modelContext), isSealed: isSealed)
             if !voices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     if showsPartnerHeader { Text(partnerName).font(.caption).foregroundStyle(Paper.partner).lineLimit(1) }
@@ -374,6 +376,11 @@ struct MacPartnerVoiceSection: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if $0 > 0 { columnWidth = $0 } }
             }
         }
+    }
+
+    /// The partner's voices to show, none while their memory is sealed (as on the iPhone).
+    static func visible(_ voices: [VoiceMemory], isSealed: Bool) -> [VoiceMemory] {
+        isSealed ? [] : voices.filter { !AuthorNames.isLocal($0.authorAccountID) }
     }
 }
 

@@ -153,6 +153,7 @@ final class ModelDevice {
     func fetch(_ link: ZoneLink) {
         link.driver.fetch()
         let isMac: Bool = kind == .mac
+        link.coordinator.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
         link.library.settleDropped { [unowned link] (record: SyncRecord) -> Bool in
             isMac && !link.isOwnZone && ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: link.coordinator.isInZone)
         }

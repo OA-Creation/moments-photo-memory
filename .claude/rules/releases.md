@@ -16,6 +16,7 @@ paths:
 - `scripts/release_mac.sh` and `scripts/release_ios.sh` are local fallbacks.
   A DMG from `scripts/release_mac.sh` never goes on a GitHub Release: without `appcast.xml` every installed copy's update check breaks.
   For the same reason the secret `SPARKLE_ED_PRIVATE_KEY` must be set before any `v*` tag.
+- A release is called plain "Moments"; `scripts/build_name.py check-release` stops every release path when the test name ("测试版") is anywhere in the app.
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
 - Release notes live in `docs/release-notes/<version>.md`, under the headings `## 中文`, `## English` and `## Deutsch` exactly, in that order; the release stops when the file or a language is missing.
   Write for the app's two users in plain language, each item one or two sentences saying what it was like before and what it is like now.

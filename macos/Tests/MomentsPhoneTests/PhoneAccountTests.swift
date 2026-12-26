@@ -201,7 +201,46 @@ final class PhoneAccountTests: XCTestCase {
         XCTAssertEqual(LibraryOwnership.decide(owner: library.owner, account: "account-b"), .moveAside(newOwner: "account-b"))
     }
 
+    /// The person's slideshow songs go the way of the films: aside with another
+    /// account, also after a move cut short, and kept when only the store is damaged.
+    func testAnotherAccountDoesNotFindTheSongsOfTheOneBefore() throws {
+        let library: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        try keepSong(in: library)
+        let backup: URL = try XCTUnwrap(library.apply(.moveAside(newOwner: "account-b")))
+        XCTAssertEqual(songTitles(in: library.folder), [])
+        XCTAssertEqual(songTitles(in: backup), ["Synthetic song"], "moved, not deleted")
+    }
+
+    func testSongsLeftByAMoveCutShortGoAsideAtTheNextLaunch() throws {
+        let library: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        try keepSong(in: library)
+        _ = try MomentsPersistence.backUpStoreSet(at: library.storeURL, now: .now)
+        let backup: URL = try XCTUnwrap(library.apply(LibraryOwnership.decide(owner: library.owner, account: "account-b")))
+        XCTAssertEqual(songTitles(in: library.folder), [])
+        XCTAssertEqual(songTitles(in: backup), ["Synthetic song"])
+    }
+
+    func testADamagedStoreKeepsTheSongs() throws {
+        let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder())
+        try library.prepare()
+        try Data("not a database".utf8).write(to: library.storeURL)
+        try keepSong(in: library)
+        _ = try library.open(notices: defaults)
+        XCTAssertEqual(songTitles(in: library.folder), ["Synthetic song"])
+    }
+
     // MARK: Helpers
+
+    private func keepSong(in library: PhoneLibrary) throws {
+        let song: SlideshowSong = SlideshowSong(id: "s1", title: "Synthetic song", fileName: "s1.m4a", duration: 1, sha256: "x", addedAt: Date(timeIntervalSince1970: 1))
+        try FileManager.default.createDirectory(at: library.songsURL, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: library.songsURL.appending(path: song.fileName))
+        try JSONEncoder().encode(song).write(to: library.songsURL.appending(path: "s1.json"))
+    }
+
+    private func songTitles(in folder: URL) -> [String] {
+        SlideshowSongStore(folder: SlideshowSongStore.folder(inLibrary: folder)).songs.map(\.title)
+    }
 
     private func drawFilm(in library: PhoneLibrary) throws {
         try DrawnFilmShelf(library: library.folder).save(DrawnFilmShelf.Making(

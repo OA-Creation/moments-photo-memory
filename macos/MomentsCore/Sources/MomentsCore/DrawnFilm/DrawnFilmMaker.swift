@@ -12,8 +12,9 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     public struct App {
         /// The AI of Settings › AI; nil when none is set up.
         public var endpoint: () -> AIEndpoint?
-        /// What would go out for a chapter; nil when it is not there.
-        public var packet: (String) async -> DrawnFilmPacket?
+        /// What would go out for a chapter; throws a `DrawnFilmObstacle` when
+        /// it has no photo to draw from.
+        public var packet: (String) async throws -> DrawnFilmPacket
         /// `changed` is the maker's own and is replaced.
         public var tools: (String, AIEndpoint) -> DrawnFilmDrawing.Tools
         /// A film is done or stopped by itself: for the system notification.
@@ -22,7 +23,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         public var defaults: UserDefaults
 
         public init(
-            endpoint: @escaping () -> AIEndpoint?, packet: @escaping (String) async -> DrawnFilmPacket?,
+            endpoint: @escaping () -> AIEndpoint?, packet: @escaping (String) async throws -> DrawnFilmPacket,
             tools: @escaping (String, AIEndpoint) -> DrawnFilmDrawing.Tools, ended: @escaping (String, DrawnFilmStatus) -> Void, defaults: UserDefaults
         ) {
             self.endpoint = endpoint
@@ -73,11 +74,17 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     // MARK: What the page reads
 
     public func offer(for chapterID: String) async -> DrawnFilmOffer {
-        let packet = await app.packet(chapterID)
+        var packet: DrawnFilmPacket?
+        var obstacle = DrawnFilmOffer.Readiness.nothingToDraw
+        do {
+            packet = try await app.packet(chapterID)
+        } catch {
+            obstacle = (error as? DrawnFilmObstacle)?.readiness ?? .unreadable
+        }
         let endpoint = app.endpoint()
         let readiness: DrawnFilmOffer.Readiness
         if packet?.facts.photos.isEmpty != false {
-            readiness = .nothingToDraw
+            readiness = obstacle
         } else if let endpoint {
             readiness = blind.contains(Self.name(endpoint)) ? .blindModel(endpoint.model) : .ready
         } else {

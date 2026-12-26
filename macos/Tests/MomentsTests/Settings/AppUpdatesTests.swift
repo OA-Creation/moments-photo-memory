@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Moments
 
@@ -96,6 +97,18 @@ final class AppUpdatesTests: XCTestCase {
                       "Only a separator may sit between About and Check for Updates…: \(titles)")
     }
 
+    // MARK: - Settings › About
+
+    /// The button is the only thing in About that follows whether a check can
+    /// start, so the drawn section changes with it only when it is there.
+    func testAboutInSettingsShowsCheckForUpdates() async throws {
+        let unavailable: Data = try await drawnAbout(canCheck: false)
+        let unavailableAgain: Data = try await drawnAbout(canCheck: false)
+        let available: Data = try await drawnAbout(canCheck: true)
+        XCTAssertEqual(unavailable, unavailableAgain, "The same state draws the same picture")
+        XCTAssertNotEqual(unavailable, available, "Settings › About has no Check for Updates… button")
+    }
+
     // MARK: - Only a release build starts it
 
     func testTestsAndProbesNeverStartTheUpdater() {
@@ -130,6 +143,16 @@ final class AppUpdatesTests: XCTestCase {
                                                 signedWithDeveloperID: { XCTFail("signature checked"); return true }()))
     }
 
+    /// The commit count goes into the name and a key of its own: with it in
+    /// CFBundleVersion only the signature would hold the updater back.
+    func testATestBuildSaysSoInItsNameAndKeepsBuildNumberOne() throws {
+        let info: [String: Any] = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["CFBundleVersion"] as? String, "1")
+        let version: String = try XCTUnwrap(info["CFBundleShortVersionString"] as? String)
+        let shown: String = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+        XCTAssertTrue(shown.hasPrefix("Moments 测试版 \(version) ("), shown)
+    }
+
     func testThisTestBuildIsNotSignedWithDeveloperID() {
         // The test host is built without signing (or ad hoc), like every
         // build that is not a release; the real check must say so.
@@ -139,6 +162,24 @@ final class AppUpdatesTests: XCTestCase {
             buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
             signedWithDeveloperID: AppUpdates.isSignedWithDeveloperID()
         ))
+    }
+
+    /// Settings › About drawn off screen: no window, no focus.
+    private func drawnAbout(canCheck: Bool) async throws -> Data {
+        let updates = AppUpdates(updater: StandInUpdater(canCheck: canCheck))
+        await drainMainQueue()
+        XCTAssertEqual(updates.canCheckForUpdates, canCheck)
+        let form = Form { AboutSettingsSection(hasStore: false) }
+            .formStyle(.grouped)
+            .environment(BackupController())
+            .environment(updates)
+        let view = NSHostingView(rootView: form)
+        view.appearance = NSAppearance(named: .aqua)
+        view.frame = NSRect(x: 0, y: 0, width: SettingsLayout.width, height: 400)
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
 
     private func drainMainQueue() async {

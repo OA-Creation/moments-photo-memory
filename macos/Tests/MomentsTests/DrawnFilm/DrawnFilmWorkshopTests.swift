@@ -123,6 +123,99 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(try DrawnFilmWorkshop.trip("trip-2", container: container))
     }
 
+    /// A chapter synced from the Mac: its photo has no Photos identifier of
+    /// this device, and no small picture here until somebody asks for it.
+    private func syncedChapter(isOwn: Bool = true, isShared: Bool = false) throws -> DrawnFilmGathering.Chapter {
+        let (container, photo) = try library()
+        let context: ModelContext = container.mainContext
+        photo.id = "synced-\(UUID().uuidString)"
+        photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+        photo.ownerAccountID = isOwn ? MomentsAccount.localID : "partner"
+        photo.photosCloudIdentifier = "cloud-1"
+        let trip = Trip(id: "trip-1", name: "Synthetic trip")
+        context.insert(trip)
+        photo.trip = trip
+        try context.save()
+        let read: TimelineTrip = try XCTUnwrap(DrawnFilmWorkshop.trip("trip-1", container: container))
+        return try DrawnFilmGathering.chapter(read, isShared: isShared, container: container, relations: PersonRelations(), knownPlaces: KnownPlaceBook())
+    }
+
+    private func pack(_ chapter: DrawnFilmGathering.Chapter, _ cache: ThumbnailCache, patience: Duration = .seconds(20)) async throws -> DrawnFilmGathering.Packed {
+        try await DrawnFilmGathering.pack(chapter, thumbnail: DrawnFilmGathering.thumbnails(patience: patience, cache: cache))
+    }
+
+    func testAPhotoFromTheMacIsDrawnFromICloudPhotos() async throws {
+        let photos = CloudOnlyPhotos()
+        let cache = ThumbnailCache(directory: nil, photos: photos, fetchOwnPreview: { _ in nil })
+        let packed = try await pack(try syncedChapter(), cache)
+        XCTAssertEqual(packed.packet.facts.photos.count, 1)
+        XCTAssertEqual(packed.pictures.count, 1)
+        XCTAssertNil(packed.obstacle)
+        XCTAssertEqual(photos.asked, ["local-1", "local-1", "local-1 iCloud"], "what is on the device comes first")
+
+        let away = ThumbnailCache(directory: nil, photos: CloudOnlyPhotos(isOffline: true), fetchOwnPreview: { _ in nil })
+        let none = try await pack(try syncedChapter(), away)
+        XCTAssertEqual(none.obstacle?.readiness, .picturesAway, "the chapter has a photo, so the page may not say it has none")
+    }
+
+    /// Fetching takes a while: what is deleted meanwhile does not go.
+    func testAPhotoDeletedWhileThePicturesComeStaysHome() async throws {
+        let (container, photo) = try library()
+        let context: ModelContext = container.mainContext
+        let other = MediaItem(id: "photo-2", captureDate: Date(timeIntervalSince1970: 952_084_800), width: 1200, height: 800, title: "two", localDayKey: "2000-03-03")
+        let trip = Trip(id: "trip-1", name: "Synthetic trip")
+        context.insert(other)
+        context.insert(trip)
+        for item in [photo, other] { item.trip = trip }
+        context.insert(Memory(text: "Gone", authorAccountID: MomentsAccount.localID, mediaItem: photo))
+        try context.save()
+        let packed = try await DrawnFilmWorkshop.packed("trip-1", isShared: false, keeping: nil, container: container) { (source: ThumbnailSource) async -> CGImage? in
+            if source.id == "photo-1" {
+                await MainActor.run {
+                    photo.deletedAt = .now
+                    try? context.save()
+                }
+            }
+            return CloudOnlyPhotos.image()
+        }
+        XCTAssertEqual(Array(packed.packet.photoIDs.values), ["photo-2"])
+        XCTAssertEqual(packed.pictures.count, 1)
+        XCTAssertFalse(try packed.packet.json().contains("Gone"))
+    }
+
+    /// Without access to Photos a cell shows the preview in one's own iCloud; so does a film.
+    func testAPhotoFromTheMacIsDrawnFromItsPreview() async throws {
+        let file: URL = FileManager.default.temporaryDirectory.appending(path: "preview-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try XCTUnwrap(ChapterCoverLooks.jpeg(try XCTUnwrap(CloudOnlyPhotos.image()), maximumPixels: 1024)).write(to: file)
+        let cache = ThumbnailCache(directory: nil, photos: nil, fetchOwnPreview: { _ in file })
+        let packed = try await pack(try syncedChapter(), cache)
+        XCTAssertEqual(packed.pictures.count, 1)
+    }
+
+    func testThePartnersPhotoIsNeverFetched() async throws {
+        let cache = ThumbnailCache(directory: nil, photos: CloudOnlyPhotos(), fetchOwnPreview: { _ in
+            XCTFail("asked for the partner's photo")
+            return nil
+        })
+        let shared = try await pack(try syncedChapter(isOwn: false, isShared: true), cache)
+        XCTAssertEqual(shared.obstacle?.readiness, .picturesAway)
+        let alone = try await pack(try syncedChapter(isOwn: false), cache)
+        XCTAssertEqual(alone.obstacle?.readiness, .onlyTheirs)
+    }
+
+    func testAnICloudThatNeverAnswersDoesNotHoldThePage() async throws {
+        let cache = ThumbnailCache(directory: nil, photos: nil, fetchOwnPreview: { _ in
+            // Not even cancelling ends it, as with a request already under way.
+            await Task.detached { try? await Task.sleep(for: .seconds(30)) }.value
+            return nil
+        })
+        let start: ContinuousClock.Instant = .now
+        let packed = try await pack(try syncedChapter(), cache, patience: .milliseconds(200))
+        XCTAssertEqual(packed.obstacle?.readiness, .picturesAway)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(15))
+    }
+
     func testFilmsGoThirtyDaysAfterTheirChapter() throws {
         let (container, _) = try library()
         let context: ModelContext = container.mainContext
@@ -200,4 +293,36 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(DrawnFilmWords.notification(.stopped(.interrupted)))
         XCTAssertNil(DrawnFilmWords.notification(.drawing))
     }
+}
+
+/// Apple Photos on a device where the photo itself is still in iCloud.
+private final class CloudOnlyPhotos: PhotosAssetSource, DirectThumbnailImageSource, @unchecked Sendable {
+    private let isOffline: Bool
+    private let lock = NSLock()
+    private var requests: [String] = []
+
+    init(isOffline: Bool = false) { self.isOffline = isOffline }
+
+    var asked: [String] { lock.withLock { requests } }
+    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { [] }
+    func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation { NoObservation() }
+    func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? { nil }
+    func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String] {
+        identifiers.contains("cloud-1") ? ["cloud-1": "local-1"] : [:]
+    }
+    func thumbnailImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
+        lock.withLock { requests.append(localIdentifier + (networkAccessAllowed ? " iCloud" : "")) }
+        return networkAccessAllowed && !isOffline ? Self.image() : nil
+    }
+
+    static func image() -> CGImage? {
+        CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+    }
+}
+
+private final class NoObservation: PhotosChangeObservation {
+    func invalidate() {}
 }

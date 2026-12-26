@@ -30,6 +30,22 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
 
     // MARK: 1→6 line floating capsule & fixed-viewport invariance
 
+    /// The typing box is as tall as its content, and stops at the cap. (That it
+    /// stays open while it grows is `testTypingBoxStaysOpenByItselfAtLargeTextSizes`.)
+    func testCappedHeightLayoutHugsItsContentUpToTheCap() {
+        func height(ofContent content: CGFloat) -> CGFloat {
+            let box = CappedHeightLayout(maxHeight: 200) {
+                ScrollView(.vertical) { Color.clear.frame(height: content) }
+            }
+            let host = UIHostingController(rootView: box)
+            host.safeAreaRegions = []
+            return host.sizeThatFits(in: CGSize(width: 300, height: 800)).height
+        }
+        XCTAssertEqual(height(ofContent: 120), 120, accuracy: 0.5)
+        XCTAssertEqual(height(ofContent: 200), 200, accuracy: 0.5)
+        XCTAssertEqual(height(ofContent: 460), 200, accuracy: 0.5)
+    }
+
     func testFixedViewportAndClaudeComposerMetricsStayInvariantAcrossModes() {
         let screen = CGSize(width: 393, height: 852)
         let viewport = WritingComposerMetrics.mediaViewportDimensions(
@@ -995,6 +1011,14 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
             controller.setActiveTab(.chapters)
             XCTAssertFalse(controller.hasPendingExpandRetry)
         }
+    }
+
+    /// The shrunken bar's button was missing from the accessibility tree on a
+    /// real iPhone, so the bar stays open for VoiceOver and Switch Control.
+    func testTabBarShrinksOnlyWithoutVoiceOverAndSwitchControl() {
+        XCTAssertTrue(PhoneTabBarShrinking.shrinks(voiceOver: false, switchControl: false, arguments: []))
+        XCTAssertFalse(PhoneTabBarShrinking.shrinks(voiceOver: true, switchControl: false, arguments: []))
+        XCTAssertFalse(PhoneTabBarShrinking.shrinks(voiceOver: false, switchControl: true, arguments: []))
     }
 
     /// Drives a REAL live SwiftUI `TabView` + `.phoneTabBar()` (`.tabBarMinimizeBehavior(.onScrollDown)`)

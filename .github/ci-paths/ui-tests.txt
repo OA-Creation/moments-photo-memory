@@ -14,6 +14,7 @@ macos/Tests/MomentsUITests/**
 macos/project.yml
 macos/Config/**
 demo/sample-data.json
+scripts/build_name.py
 scripts/make_synthetic_import_fixtures.swift
 scripts/make_synthetic_photo_folder.swift
 scripts/make_synthetic_trip_folders.swift

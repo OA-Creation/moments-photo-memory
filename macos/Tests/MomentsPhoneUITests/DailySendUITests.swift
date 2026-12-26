@@ -38,14 +38,14 @@ final class DailySendUITests: PhoneUITestCase {
         // Saving keeps the words with the photo without showing the daily undo banner.
         XCTAssertNil(find("daily.undo.banner", timeout: 1.5), "Only Me save must not trigger daily undo banner")
 
-        // Re-enter typing and observe the morph (pill -> "Just here", send circle -> checkmark "Keep with the photo").
+        // Re-enter typing and observe the morph (pill -> "Not in Daily", send circle -> checkmark "Keep with the photo").
         if let editAgain = find("writing.memory.own", timeout: 5) {
             editAgain.tap()
         } else if let prompt = find("writing.prompt", timeout: 3) {
             prompt.tap()
         }
         let pillAgain = expect("writing.recipient.pill", "Recipient pill did not reappear when editing")
-        XCTAssertEqual(pillAgain.label, "Just here", "Recipient pill must not promise privacy in a shared chapter")
+        XCTAssertEqual(pillAgain.label, "Not in Daily", "Recipient pill must not promise privacy in a shared chapter")
         let sendCheckmark = expect("writing.recipient.send", "Save-for-only-me checkmark button did not appear")
         XCTAssertEqual(sendCheckmark.label, "Keep with the photo", "Send button must morph to checkmark when nothing is sent")
         pillAgain.tap()

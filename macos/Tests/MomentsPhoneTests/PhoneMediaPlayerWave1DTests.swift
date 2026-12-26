@@ -1,11 +1,12 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import MomentsCore
 import Photos
 import XCTest
 @testable import MomentsPhone
 
-private final class Wave1DMockAudioSessionBackend: PhoneAudioSessionBackend {
+private final class Wave1DMockAudioSessionBackend: PhoneAudioSessionBackend, @unchecked Sendable {
     var activeCalls: [(active: Bool, options: AVAudioSession.SetActiveOptions)] = []
 
     func setCategory(
@@ -106,12 +107,14 @@ final class PhoneMediaPlayerWave1DTests: XCTestCase {
 
         controller.beginScrubbing()
         XCTAssertFalse(controller.isPlaying)
+        AudioSessionOrder.shared.waitForEarlier()
         let activationsBeforeEndScrub = backend.activeCalls.filter(\.active).count
 
         controller.scrub(to: 20, fallbackDuration: 20)
         controller.endScrubbing(at: 20, fallbackDuration: 20)
         XCTAssertTrue(controller.hasEnded)
         XCTAssertFalse(controller.isPlaying)
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertEqual(
             backend.activeCalls.filter(\.active).count,
             activationsBeforeEndScrub,

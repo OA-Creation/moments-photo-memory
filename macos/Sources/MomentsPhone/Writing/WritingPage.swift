@@ -339,6 +339,18 @@ struct WritingPage: View {
     @State private var weatherSettingsToken = 0
     @State private var localDraftText = ""
     @State private var localDraftBaseline = ""
+    /// The Recent photo being typed under. The photo may join the library
+    /// meanwhile; the page follows only once the box is left, so the open text
+    /// field keeps its words.
+    @State private var localSittingPhotoID: String?
+    @State private var boxSittings = BoxSittings()
+    /// The background settled the page to reading. Typing on goes on in the
+    /// same box (`PhoneActions.commitForBackground`).
+    @State private var isBoxSetAside = false
+    /// What a Recent field held before the background saved it.
+    @State private var localWordsBeforeBox: String?
+    /// The page photo last shown from the library (`showRecentWordsIfPhotoLeft`).
+    @State private var libraryShownPhotoID: String?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -388,6 +400,12 @@ struct WritingPage: View {
     @State private var isScrubbingFilmstrip = false
 
     @FocusState private var isEditorFocused: Bool
+    /// Height of everything in the typing box, also of what it has no room for.
+    @State private var typingContentHeight: CGFloat = 0
+    /// The last change was at the end of the words, where the cursor then is.
+    @State private var typesAtTheEnd = true
+    @State private var typingFieldHeight: CGFloat = 0
+    private static let typingFieldID = "writing.typing.field"
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
     init(
@@ -440,6 +458,7 @@ struct WritingPage: View {
     /// a `localDeck`). `nil` for local-only Apple Photos assets not yet in the library.
     private var activeLibraryPhotoID: String? {
         if let localDeck {
+            guard localSittingPhotoID != activePhotoID else { return nil }
             return localDeck.libraryPhotoID(for: activePhotoID, in: shelf)
         }
         return activePhotoID
@@ -896,6 +915,7 @@ struct WritingPage: View {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
@@ -907,6 +927,7 @@ struct WritingPage: View {
         }
         .onChange(of: activeLibraryPhoto?.id) {
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: isEditorFocused) { (wasFocused: Bool, focused: Bool) in
@@ -919,15 +940,15 @@ struct WritingPage: View {
         quickSendErrorMessage = nil
                     zoomResetToken += 1
                 }
-            } else if wasFocused && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
-                commitWritingIfNeeded(settleToReading: true)
+            } else if wasFocused && !isBoxSetAside && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
         .modifier(pageStateChanges)
         .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
             if wasShowing && !isShowing {
-                commitWritingIfNeeded(settleToReading: true)
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
@@ -946,7 +967,7 @@ struct WritingPage: View {
             case .inactive:
                 videoController.pause()
                 if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
-                    flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+                    flushLocalDraftIfDirty(for: deckPhoto, stage: .pause, markSavedIndicator: false)
                 } else if !isCurrentlyAnsweringBlindBox {
                     actions.saveDraft(for: ownWritingTargetID)
                 }
@@ -1022,13 +1043,14 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 },
                 onClose: { isShowingRecipientPicker = false }
             )
             .presentationDetents([.medium, .large])
+            .onAppear { boxSittings.sheetOpened(on: isLocalOnlyPhoto ? nil : ownWritingTargetID) }
         }
         .sheet(item: $circleSheet) { presentation in
             CircleManageSheet(
@@ -1063,7 +1085,7 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 }
@@ -1437,7 +1459,7 @@ struct WritingPage: View {
                         quickSendManualFlag.setManual(true)
                         quickSendState = updated
                     },
-                    onSend: triggerQuickSend
+                    onSend: { triggerQuickSend() }
                 )
                 .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                 .opacity(trailingShown ? 1 : 0)
@@ -1595,7 +1617,9 @@ struct WritingPage: View {
             description: supplementary.placeDescription
         )
         let isOrganizing: Bool = actions.isOrganizingMemory(for: writingTargetID) || actions.isOrganizingMemory(for: currentID)
-        let aiFailure: AIFailure? = actions.aiFailure(for: writingTargetID) ?? actions.aiFailure(for: currentID)
+        // As while typing: an old failure's Retry would send words that wait.
+        let aiFailure: AIFailure? = actions.hasWordsWaitingForAI(for: writingTargetID)
+            ? nil : actions.aiFailure(for: writingTargetID) ?? actions.aiFailure(for: currentID)
         let aiOrganizedCount: Int = max(
             actions.aiOrganizedCount(for: writingTargetID),
             actions.aiOrganizedCount(for: currentID)
@@ -1776,7 +1800,10 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != localDraftText else { return }
                 localDraftText = newText
+                localSittingPhotoID = deckPhoto.id
+                boxSittings.startAnew()
                 draftHasUnsavedEdits = true
+                localDeck?.typingContinued(for: deckPhoto)
                 scheduleLocalAutosave(for: deckPhoto)
             }
         )
@@ -1795,6 +1822,7 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != actions.memoryText(for: targetID) else { return }
                 draftHasUnsavedEdits = true
+                boxSittings.typed(on: targetID)
                 actions.updateDraft(newText, for: targetID, deferAutosave: isCurrentlyAnsweringBlindBox)
             }
         )
@@ -1821,56 +1849,70 @@ struct WritingPage: View {
             )
         )
 
-        let capsuleContent = VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                WritingPlaceMetadataRow(
-                    placeState: placeState,
-                    dateText: dateText,
-                    isShowingDescription: false,
-                    skipPlaceAnimation: skipNextPlaceAnimation,
-                    badgeNamespace: aiBadgeNamespace,
-                    onToggleDescription: togglePlaceDescription,
-                    onUndoPlaceFix: undoAI
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if showsDraftSaved {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark")
-                            .accessibilityHidden(true)
-                        Text("Draft saved")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("writing.draftSaved")
-                    .transition(.opacity)
-                } else {
-                    WritingAIStatusMark(
-                        state: aiStatusMark,
-                        lastOrganizedAt: aiLastOrganizedAt
-                    )
+        let placeRow = WritingPlaceMetadataRow(
+            placeState: placeState,
+            dateText: dateText,
+            isShowingDescription: false,
+            skipPlaceAnimation: skipNextPlaceAnimation,
+            badgeNamespace: aiBadgeNamespace,
+            onToggleDescription: togglePlaceDescription,
+            onUndoPlaceFix: undoAI
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let statusMark = Group {
+            if showsDraftSaved {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .accessibilityHidden(true)
+                    Text("Draft saved")
                 }
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("writing.draftSaved")
+                .transition(.opacity)
+            } else {
+                WritingAIStatusMark(
+                    state: aiStatusMark,
+                    lastOrganizedAt: aiLastOrganizedAt
+                )
+            }
+        }
+        let expandButton = CompactInlineHitArea(visualMinHeight: 28, alignment: .center) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.caption.weight(.semibold))
+                .frame(width: 28, height: 28)
+        } control: {
+            Button {
+                isShowingExpandedEditor = true
+                isEditorFocused = false
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Paper.muted)
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Expand editor")
+            .accessibilityIdentifier("writing.composer.expand")
+        }
 
-                CompactInlineHitArea(visualMinHeight: 28, alignment: .center) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 28, height: 28)
-                } control: {
-                    Button {
-                        isShowingExpandedEditor = true
-                        isEditorFocused = false
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Paper.muted)
-                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Expand editor")
-                    .accessibilityIdentifier("writing.composer.expand")
+        let capsuleContent = VStack(alignment: .leading, spacing: 8) {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Beside the status, large text leaves the place only a few letters a line.
+                placeRow
+                HStack(alignment: .center, spacing: 8) {
+                    Spacer(minLength: 0)
+                    statusMark
+                    expandButton
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    placeRow
+                    statusMark
+                    expandButton
                 }
             }
 
@@ -1901,13 +1943,21 @@ struct WritingPage: View {
                     )
                     .allowsHitTesting(false)
                 )
-            if actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto {
-                PhoneVoiceRecorderControl(photoID: ownWritingTargetID, onWillStartRecording: {
-                    isEditorFocused = false; videoController.pause()
-                }) { editorField }
-            } else {
-                editorField
+            Group {
+                if actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto {
+                    PhoneVoiceRecorderControl(photoID: ownWritingTargetID, onWillStartRecording: {
+                        isEditorFocused = false; videoController.pause()
+                    }) { editorField }
+                } else {
+                    editorField
+                }
             }
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.height
+            } action: { (height: CGFloat) in
+                typingFieldHeight = height
+            }
+            .id(Self.typingFieldID)
 
             if ritual.isAnsweringBlindBox {
                 if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1950,15 +2000,48 @@ struct WritingPage: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        return ViewThatFits(in: .vertical) {
-            capsuleContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                capsuleContent
+        // One text field for every height. Choosing between a plain and a
+        // scrolling copy (`ViewThatFits`) swaps the field when the box outgrows
+        // its room; that drops the keyboard, and losing it saves the words.
+        // The box scrolls only when it holds more than fits above the keyboard.
+        // Worked out here, not kept: a box that fades out must not change this
+        // for the one that replaces it.
+        let overflows: Bool = typingContentHeight > maxCapsuleHeight + 0.5
+        return CappedHeightLayout(maxHeight: maxCapsuleHeight) {
+            ScrollViewReader { (reader: ScrollViewProxy) in
+                ScrollView(.vertical, showsIndicators: false) {
+                    capsuleContent
+                        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                            proxy.size.height
+                        } action: { (height: CGFloat) in
+                            typingContentHeight = height
+                        }
+                }
+                .onDisappear { typesAtTheEnd = true }
+                .scrollBounceBehavior(.basedOnSize)
+                // While everything fits, a downward drag belongs to the gesture
+                // that puts the keyboard away, and nothing is cut at the edge.
+                .scrollDisabled(!overflows)
+                .scrollClipDisabled(!overflows)
+                // Reading back must not end the writing: that saves the words.
+                .scrollDismissesKeyboard(.never)
+                // "Draft saved" makes the top taller; the words stay where they are.
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                // The keyboard, or a button below the first words, takes room
+                // from the words: bring them back into sight.
+                .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
+                    geometry.containerSize.height
+                } action: { (_: CGFloat, _: CGFloat) in
+                    showTypingEnd(reader)
+                }
+                // A full box no longer grows: follow the words themselves, and
+                // once more when a new line has its height.
+                .onChange(of: activeDraftBinding.wrappedValue) { (old: String, new: String) in
+                    typesAtTheEnd = WritingComposerMetrics.changedAtTheEnd(from: old, to: new)
+                    showTypingEnd(reader)
+                }
+                .onChange(of: typingFieldHeight) { showTypingEnd(reader) }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: maxCapsuleHeight)
         }
         .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
         .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
@@ -1975,7 +2058,7 @@ struct WritingPage: View {
             )
             .allowsHitTesting(false)
         )
-        .simultaneousGesture(capsuleKeyboardDismissGesture)
+        .simultaneousGesture(capsuleKeyboardDismissGesture(boxScrolls: overflows))
         .onAppear {
             if pendingFocusOnTypingAppear {
                 pendingFocusOnTypingAppear = false
@@ -1986,10 +2069,17 @@ struct WritingPage: View {
         .accessibilityIdentifier("writing.panel.typing")
     }
 
-    private var capsuleKeyboardDismissGesture: some Gesture {
+    /// Someone who corrects a word further up keeps their place.
+    private func showTypingEnd(_ reader: ScrollViewProxy) {
+        guard isEditorFocused, typesAtTheEnd else { return }
+        reader.scrollTo(Self.typingFieldID, anchor: .bottom)
+    }
+
+    private func capsuleKeyboardDismissGesture(boxScrolls: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onEnded { (value: DragGesture.Value) in
-                guard isEditorFocused else { return }
+                // A box that scrolls uses the drag for scrolling.
+                guard isEditorFocused, !boxScrolls else { return }
                 let absX: CGFloat = abs(value.translation.width)
                 let absY: CGFloat = abs(value.translation.height)
                 guard absY > absX,
@@ -2521,6 +2611,7 @@ struct WritingPage: View {
             )
             mode = initial
             if initial == .typing {
+                boxSittings.begin(on: writingTargetID)
                 actions.beginWriting(for: writingTargetID)
                 giveBackUnsentWords()
                 hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
@@ -2552,6 +2643,7 @@ struct WritingPage: View {
         localDraftText = initial
         localDraftBaseline = initial
         localUnsentWords = nil
+        Task { await showWordsFoundLater() }
         unsentWordsRecipients = nil
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
@@ -2584,11 +2676,16 @@ struct WritingPage: View {
         actions.finishVoiceRecordingIfActive()
         actions.stopVoicePlayback()
         if isLocalOnlyPhoto, let previousDeckPhoto = activeDeckPhoto {
-            flushLocalDraftIfDirty(for: previousDeckPhoto, markSavedIndicator: false)
+            flushLocalDraftIfDirty(for: previousDeckPhoto, stage: .finished, markSavedIndicator: false)
+            localSittingPhotoID = nil
         } else {
             let previousWritingTargetID: String = ownWritingTargetID
             actions.leaveWriting(for: previousWritingTargetID)
         }
+        finishOtherSittings()
+        boxSittings.begin(on: nil)
+        isBoxSetAside = false
+        localWordsBeforeBox = nil
         photoBrightness = nil
         pendingFocusOnTypingAppear = false
         if consumeInitialWriteEntry, opensForWriting {
@@ -2609,7 +2706,9 @@ struct WritingPage: View {
         zoomSession?.isZoomed = false
         zoomSession?.isEditorFocused = false
         configuredPhotoID = nil
+        libraryShownPhotoID = nil
         configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+        showRecentWordsIfPhotoLeft()
         syncZoomSessionState()
     }
 
@@ -2651,6 +2750,13 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
+        if boxLostItsPhoto || isBoxSetAside {
+            boxSittings.startAnew()
+        } else {
+            finishOtherSittings()
+            boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
+        }
+        isBoxSetAside = false
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
         }
@@ -2672,24 +2778,54 @@ struct WritingPage: View {
         }
     }
 
+    /// A Recent photo in no chapter may still have a memory in the library.
+    /// Its words fill the box when they are found, unless someone typed first.
+    private func showWordsFoundLater() async {
+        guard let localDeck, let deckPhoto = activeDeckPhoto,
+              await localDeck.findCloudIdentifier(for: deckPhoto),
+              activePhotoID == deckPhoto.id, isLocalOnlyPhoto,
+              localSittingPhotoID == nil, localUnsentWords == nil,
+              !draftHasUnsavedEdits, localDraftText == localDraftBaseline else { return }
+        let words: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        localDraftText = words
+        localDraftBaseline = words
+    }
+
     private func scheduleLocalAutosave(for deckPhoto: RecentLocalPhoto) {
         localAutosaveTask?.cancel()
         let photoID: String = deckPhoto.id
         localAutosaveTask = Task { @MainActor in
             try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
             guard !Task.isCancelled, activePhotoID == photoID, let currentDeckPhoto = activeDeckPhoto else { return }
-            flushLocalDraftIfDirty(for: currentDeckPhoto, markSavedIndicator: true)
+            flushLocalDraftIfDirty(for: currentDeckPhoto, stage: .pause, markSavedIndicator: true)
         }
     }
 
     @discardableResult
-    private func flushLocalDraftIfDirty(for deckPhoto: RecentLocalPhoto, markSavedIndicator: Bool) -> Bool {
+    private func flushLocalDraftIfDirty(
+        for deckPhoto: RecentLocalPhoto,
+        stage: RecentDraftStage,
+        markSavedIndicator: Bool
+    ) -> Bool {
         localAutosaveTask?.cancel()
         localAutosaveTask = nil
+        defer {
+            if stage == .finished {
+                localWordsBeforeBox = nil
+                actions.leaveRecentWriting(localIdentifier: deckPhoto.localAssetID ?? deckPhoto.id)
+            }
+        }
         let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
-        localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
+        let mustFinish: Bool = stage != .pause && localDeck?.hasUnfinishedDraft(for: deckPhoto) == true
+        guard draftHasUnsavedEdits || trimmed != baselineTrimmed || mustFinish else { return false }
+        localDeck?.saveDraft(
+            localDraftText,
+            for: deckPhoto,
+            stage: stage,
+            openedWith: localUnsentWords?.previous ?? localDraftBaseline,
+            actions: actions
+        )
         if let localUnsentWords {
             daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
             localDraftBaseline = localUnsentWords.previous
@@ -2731,7 +2867,49 @@ struct WritingPage: View {
         activeLibraryPhotoID ?? activePhotoID
     }
 
-    private func commitWritingIfNeeded(settleToReading: Bool) {
+    private var boxLostItsPhoto: Bool {
+        boxSittings.lostItsPhoto(
+            isLocalOnly: isLocalOnlyPhoto,
+            isTypedUnderRecent: localSittingPhotoID != nil,
+            isOpen: { actions.isWriting(photoID: $0) || actions.isSetAside(photoID: $0) }
+        )
+    }
+
+    /// A Recent photo's library copy left while the page is open: the Recent
+    /// field starts with this photo's own words, not those of a photo shown
+    /// earlier. Words of the open box stay with the box.
+    private func showRecentWordsIfPhotoLeft() {
+        guard isLocalOnlyPhoto, let localDeck, let deckPhoto = activeDeckPhoto else {
+            if activeLibraryPhoto != nil { libraryShownPhotoID = activePhotoID }
+            return
+        }
+        guard libraryShownPhotoID == activePhotoID, localSittingPhotoID == nil else { return }
+        libraryShownPhotoID = nil
+        localWordsBeforeBox = nil
+        localAutosaveTask?.cancel()
+        localAutosaveTask = nil
+        let words: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        let isOpenBox: Bool = boxSittings.photoIDs.contains { actions.memoryText(for: $0) == words }
+        localDraftText = isOpenBox ? "" : words
+        localDraftBaseline = localDraftText
+        localUnsentWords = nil
+        draftHasUnsavedEdits = false
+    }
+
+    /// The box was left: words typed in it before the page turned to another
+    /// photo are finished too.
+    private func finishOtherSittings() {
+        let current: String? = isLocalOnlyPhoto ? nil : ownWritingTargetID
+        for photoID in boxSittings.photoIDs where photoID != current { actions.leaveWriting(for: photoID) }
+        boxSittings.begin(on: current.flatMap { actions.isWriting(photoID: $0) ? $0 : nil })
+    }
+
+    /// `fieldClosed`: only the field went away, which a photo that leaves can
+    /// cause too. The box then stays open until the person finishes or leaves.
+    private func commitWritingIfNeeded(settleToReading: Bool, fieldClosed: Bool = false) {
+        let staysOpen: Bool = fieldClosed && boxLostItsPhoto
+        isBoxSetAside = false
+        defer { if !staysOpen { finishOtherSittings() } }
         pendingFocusOnTypingAppear = false
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             if let words = untouchedLocalUnsentWords {
@@ -2742,8 +2920,9 @@ struct WritingPage: View {
             let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
             let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
             let didCommitChangedText: Bool = trimmed != baselineTrimmed
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .finished, markSavedIndicator: false)
             localDraftBaseline = localDraftText
+            localSittingPhotoID = nil
             if !didCommitChangedText {
                 hasSavedDraftInSitting = false
             }
@@ -2809,13 +2988,28 @@ struct WritingPage: View {
         }
     }
 
+    /// Saves the open box and settles the page. The person has not left the
+    /// box: until they do, a daily-only send takes it all back, and the AI
+    /// reads none of it.
     private func commitForBackground() {
+        for photoID in boxSittings.photoIDs where isLocalOnlyPhoto || photoID != ownWritingTargetID {
+            actions.commitForBackground(for: photoID)
+        }
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             guard untouchedLocalUnsentWords == nil else { return }
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            // An empty box stays open, as in `PhoneActions.commitForBackground`.
+            guard !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .pause, markSavedIndicator: false)
+                return
+            }
+            let wordsBefore: String = localWordsBeforeBox ?? localUnsentWords?.previous ?? localDraftBaseline
+            if flushLocalDraftIfDirty(for: deckPhoto, stage: .background, markSavedIndicator: false) {
+                localWordsBeforeBox = wordsBefore
+            }
             localDraftBaseline = localDraftText
-            let hasOwnNow: Bool = !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if mode == .typing && hasOwnNow {
+            localSittingPhotoID = nil
+            if mode == .typing {
+                isBoxSetAside = true
                 isEditorFocused = false
                 mode = .reading
             }
@@ -2834,18 +3028,20 @@ struct WritingPage: View {
             lastFinishedCount = finishedNow
         } else {
             hasSavedDraftInSitting = false
-            acknowledgedOrganizedCount = max(
-                acknowledgedOrganizedCount,
-                max(
-                    actions.aiOrganizedCount(for: writingTargetID),
-                    actions.aiOrganizedCount(for: currentID)
-                )
-            )
         }
+        // The AI reads nothing now, so no checkmark of an earlier time shows.
+        acknowledgedOrganizedCount = max(
+            acknowledgedOrganizedCount,
+            max(
+                actions.aiOrganizedCount(for: writingTargetID),
+                actions.aiOrganizedCount(for: currentID)
+            )
+        )
         let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
         if mode == .typing && hasOwnNow {
+            isBoxSetAside = true
             isEditorFocused = false
             mode = .reading
         }
@@ -2926,7 +3122,7 @@ struct WritingPage: View {
     /// sideways drags to the pager and leading-edge swipes to back navigation.
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
-            canBegin: { (start: CGPoint, translation: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
+            canBegin: { (start: CGPoint, translation: CGSize, velocity: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
                 PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                     touchCount: touchCount,
                     hasMultipleTouches: hasMultipleActiveTouches,
@@ -2939,6 +3135,8 @@ struct WritingPage: View {
                     viewportWidth: Double(containerSize.width),
                     translationX: Double(translation.width),
                     translationY: Double(translation.height),
+                    velocityX: Double(velocity.width),
+                    velocityY: Double(velocity.height),
                     isRightToLeft: layoutDirection == .rightToLeft,
                     leadingEdgeBand: Double(PhoneInteractivePopPolicy.leadingEdgeBand)
                 )
@@ -3211,7 +3409,16 @@ struct WritingPage: View {
         quickSendState = state
     }
 
-    private func triggerQuickSend() {
+    /// The library photo whose words are sent; nil for a Recent photo's own.
+    private func sendingPhotoID(fromSheet: Bool) -> String? {
+        boxSittings.sending(
+            shown: isLocalOnlyPhoto ? nil : ownWritingTargetID,
+            fromSheet: fromSheet,
+            isOpen: { actions.isWriting(photoID: $0) }
+        )
+    }
+
+    private func triggerQuickSend(fromSheet: Bool = false) {
         let state = resolvedQuickSendState
         if state.showsCheckmark {
             isEditorFocused = false
@@ -3226,11 +3433,11 @@ struct WritingPage: View {
         }
         guard let quickSend = daily?.quickSend else { return }
         quickSendErrorMessage = nil
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let writtenID: String? = sendingPhotoID(fromSheet: fromSheet)
+        let remark = writtenID.map { actions.memoryText(for: $0) } ?? localDraftText
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
         let capturedID = activePhotoID
-        let snapshotImage = currentDisplayUIImage(for: capturedID)
         let draft = DailySendDraft(
             recipients: targets,
             remarkText: remark,
@@ -3242,7 +3449,16 @@ struct WritingPage: View {
         )
         let names = state.selectedSharedOptions.map(\.name)
         let initials = WritingQuickSendActions.bannerAvatarInitials(for: state.selectedSharedOptions)
-        let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
+        let viewport = WritingComposerMetrics.mediaViewportDimensions(
+            screenWidth: Double(fixedWindowSize.width), screenHeight: Double(fixedWindowSize.height)
+        )
+        let source = DailySendImageSource.photo(
+            id: capturedID,
+            longEdgePixels: PhoneThumbnails.quantizedScreenLongEdge(
+                for: CGSize(width: viewport.width, height: viewport.height), scale: displayScale
+            ),
+            deck: localDeck, thumbnails: thumbnails, shelf: shelf
+        )
         switch quickSend.enqueueSend(
             draft: draft, imageSource: source,
             recipientNames: names, avatarInitials: initials,
@@ -3252,30 +3468,39 @@ struct WritingPage: View {
             didSendDailyQuickSend = true
             // The new draft carries the words given back, edited or not.
             quickSend.discardUnsentWords(
-                draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
+                draftIDs: writtenID.map { actions.unsentDraftIDs(for: $0) } ?? localUnsentWords?.draftIDs ?? []
             )
-            let ownTextBefore: String = localUnsentWords?.previous ?? localDraftBaseline
+            let ownTextBefore: String = localWordsBeforeBox ?? localUnsentWords?.previous ?? localDraftBaseline
             localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
-            if isLocalOnlyPhoto {
+            if writtenID == nil {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
                 // A pause in typing already saved the words with the photo.
                 // Take them out again, as `discardWritingForDailyQuickSend`
                 // does: that draft becomes a memory once the photo is imported.
-                if hasSavedDraftInSitting, let deckPhoto = activeDeckPhoto {
-                    localDeck?.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
+                if let localDeck, let deckPhoto = activeDeckPhoto,
+                   localWordsBeforeBox != nil || hasSavedDraftInSitting || localDeck.hasUnfinishedDraft(for: deckPhoto) {
+                    localDeck.saveDraft(
+                        ownTextBefore, for: deckPhoto, stage: .takenBack, openedWith: ownTextBefore, actions: actions
+                    )
                 }
-                if let localDeck {
-                    router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
-                }
-            } else {
-                actions.discardWritingForDailyQuickSend(for: ownWritingTargetID)
+            }
+            // All of this box goes, also from a photo that left meanwhile.
+            actions.takeBackAfterDailySend(
+                of: remark, photoIDs: Set(boxSittings.photoIDs + [writtenID].compactMap { $0 })
+            ) { (words: String, photoID: String) in
+                quickSend.keepWordsLeftOut(words, photoID: photoID, otherPhotoIDs: samePhotoIDs)
+            }
+            boxSittings.begin(on: nil)
+            if isLocalOnlyPhoto, let localDeck {
+                router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
             }
             sentPlaneTrigger += 1
             dismiss()
         case .failure(let error):
+            boxSittings.sendFailed(on: writtenID)
             quickSendErrorMessage = WritingQuickSendActions.failureMessage(for: error)
             if error == .invalidRecipients {
                 isShowingRecipientPicker = true
@@ -3362,7 +3587,7 @@ struct WritingPage: View {
     private func presentExternalShareCard() {
         guard let quickSend = daily?.quickSend,
               let image = currentDisplayUIImage(for: activePhotoID) else { return }
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let remark = sendingPhotoID(fromSheet: true).map { actions.memoryText(for: $0) } ?? localDraftText
         let content = DailyShareCardContent(
             remarkText: remark,
             placeName: activeLibraryPhoto?.placeHint,
@@ -3703,10 +3928,26 @@ final class WritingMomentsPhotoIDsCache {
     }
 }
 
+/// As tall as its one child wants to be, up to `maxHeight`. The child is the
+/// same view at every height, so a focused text field in it stays focused.
+struct CappedHeightLayout: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let ideal: CGSize = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// Legacy panel height calculations retained solely for backwards compatibility
 /// with existing unit tests (`PhoneUIAndA11yRTLW6cTests`).
 /// `WritingPage` (Item 106 M2) now sizes its bottom overlay via single-pass
-/// `ViewThatFits` + `WritingComposerMetrics` without self-measuring state loops.
+/// `CappedHeightLayout` + `WritingComposerMetrics` without self-measuring state loops.
 enum WritingPanelMetrics {
     static func maxPanelHeight(containerHeight: CGFloat) -> CGFloat {
         max(220, containerHeight - PhoneMetrics.control - 36)

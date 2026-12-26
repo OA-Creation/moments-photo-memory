@@ -262,4 +262,13 @@ final class WritingComposerMetricsM2Tests: XCTestCase {
             topBarBottomY: topBarBottomY
         ))
     }
+
+    func testTypingAndDeletingAtTheEndIsToldFromACorrectionFurtherUp() {
+        XCTAssertTrue(WritingComposerMetrics.changedAtTheEnd(from: "", to: "B"))
+        XCTAssertTrue(WritingComposerMetrics.changedAtTheEnd(from: "By the sea", to: "By the sea\n"))
+        XCTAssertTrue(WritingComposerMetrics.changedAtTheEnd(from: "By the sea", to: "By the"))
+        XCTAssertTrue(WritingComposerMetrics.changedAtTheEnd(from: "海边 ni", to: "海边你"))
+        XCTAssertFalse(WritingComposerMetrics.changedAtTheEnd(from: "By the sea", to: "Down by the sea"))
+        XCTAssertFalse(WritingComposerMetrics.changedAtTheEnd(from: "By the big sea", to: "By the sea"))
+    }
 }

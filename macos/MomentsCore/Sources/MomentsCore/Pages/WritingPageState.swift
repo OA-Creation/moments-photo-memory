@@ -444,13 +444,48 @@ public enum PhotoZoomDismissPolicy {
             || hasPresentedSheet
     }
 
+    /// Which way a drag is heading when its pan asks to begin: its velocity,
+    /// or its translation when it reports no velocity.
+    ///
+    /// The translation at that moment leaves out the 10 points UIKit needed to
+    /// recognise the drag, so a very slow pull has moved well under a point.
+    private static func heading(
+        translationX: Double,
+        translationY: Double,
+        velocityX: Double,
+        velocityY: Double
+    ) -> (x: Double, y: Double) {
+        guard velocityX.isFinite, velocityY.isFinite, velocityX != 0 || velocityY != 0 else {
+            return (translationX, translationY)
+        }
+        return (velocityX, velocityY)
+    }
+
+    private static func isDownwardPull(_ heading: (x: Double, y: Double)) -> Bool {
+        heading.y > 0 && abs(heading.y) >= abs(heading.x) * downwardAxisRatio
+    }
+
+    /// Whether the photo pager's own pan may begin: never for a drag that
+    /// `shouldBeginFallbackPan` reads as a pull down, nor for an upward one.
+    public static func shouldBeginPaging(
+        translationX: Double,
+        translationY: Double,
+        velocityX: Double,
+        velocityY: Double
+    ) -> Bool {
+        let direction = heading(
+            translationX: translationX, translationY: translationY,
+            velocityX: velocityX, velocityY: velocityY
+        )
+        if isDownwardPull(direction) { return false }
+        return direction.y >= 0 || abs(direction.y) <= abs(direction.x)
+    }
+
     /// Pure gesture gating rule for `PhotoDismissPanGesture` (used under Reduce
-    /// Motion from Moments and on `NavigationStack` routes): shares the exact
-    /// single-finger, non-pinching, non-zoomed, non-sheet guards of
-    /// `shouldBegin(...)` (plus the focused-keyboard guard when
-    /// `blocksWhenEditorFocused` is `true`, i.e. the Moments modal route),
-    /// while allowing only downward (including diagonal downward) drags so
-    /// leading-edge back swipes and horizontal paging stay untouched.
+    /// Motion from Moments and on `NavigationStack` routes): blocked by what
+    /// `shouldBlockFallbackPan` blocks, it begins only for downward (including
+    /// diagonal downward) drags, however slow, so leading-edge back swipes and
+    /// horizontal paging stay untouched.
     public static func shouldBeginFallbackPan(
         touchCount: Int,
         hasMultipleTouches: Bool,
@@ -463,37 +498,37 @@ public enum PhotoZoomDismissPolicy {
         viewportWidth: Double,
         translationX: Double,
         translationY: Double,
+        velocityX: Double = 0,
+        velocityY: Double = 0,
         isRightToLeft: Bool,
         leadingEdgeBand: Double = 36
     ) -> Bool {
         guard touchCount == 1,
-              !hasMultipleTouches,
+              !shouldBlockFallbackPan(
+                hasMultipleTouches: hasMultipleTouches,
+                isZoomed: isZoomed,
+                isPinching: isPinching,
+                isEditorFocused: isEditorFocused,
+                blocksWhenEditorFocused: blocksWhenEditorFocused,
+                hasPresentedSheet: hasPresentedSheet
+              ),
               startX.isFinite,
               viewportWidth.isFinite,
               translationX.isFinite,
               translationY.isFinite else {
             return false
         }
+        let direction = heading(
+            translationX: translationX, translationY: translationY,
+            velocityX: velocityX, velocityY: velocityY
+        )
         let leadingDistance: Double = isRightToLeft
             ? max(0, viewportWidth - startX)
             : max(0, startX)
-        if leadingDistance < leadingEdgeBand && abs(translationX) >= abs(translationY) {
+        if leadingDistance < leadingEdgeBand && abs(direction.x) >= abs(direction.y) {
             return false
         }
-        return shouldBegin(
-            willBegin: true,
-            isZoomed: isZoomed,
-            isPinching: isPinching,
-            isEditorFocused: blocksWhenEditorFocused && isEditorFocused,
-            hasPresentedSheet: hasPresentedSheet,
-            locationX: startX,
-            viewportWidth: viewportWidth,
-            velocityX: translationX,
-            velocityY: translationY,
-            isRightToLeft: isRightToLeft,
-            hasMultiplePages: true,
-            leadingEdgeBand: leadingEdgeBand
-        )
+        return isDownwardPull(direction)
     }
 }
 
@@ -509,6 +544,13 @@ public enum WritingComposerMetrics {
     public static let maximumLineLimit: Int = 9
     /// SwiftUI vertical `TextField` line limit range (`1...9`).
     public static let lineLimitRange: ClosedRange<Int> = initialLineLimit...maximumLineLimit
+
+    /// Whether an edit happened at the end of the words. An input method may
+    /// replace the last letters there, so the last character counts too.
+    public static func changedAtTheEnd(from old: String, to new: String) -> Bool {
+        new.hasPrefix(old) || old.hasPrefix(new) || old.last != new.last
+    }
+
     /// Fallback natural aspect ratio (`width / height`) used when a photo's
     /// dimensions are not yet known.
     public static let fallbackAspectRatio: Double = 4.0 / 3.0

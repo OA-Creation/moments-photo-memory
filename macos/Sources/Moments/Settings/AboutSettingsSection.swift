@@ -14,10 +14,14 @@ struct AboutSettingsSection: View {
     var body: some View {
         Section {
             LabeledContent("Moments") {
-                Text(String(format: String(localized: "Version %@ (%@)"), AppVersion.marketing, AppVersion.build))
-                    .foregroundStyle(Paper.muted)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("settings.about-version")
+                HStack(spacing: 8) {
+                    Text(String(format: String(localized: "Version %@ (%@)"), AppVersion.marketing, AppVersion.build))
+                        .foregroundStyle(Paper.muted)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("settings.about-version")
+                    CheckForUpdatesButton(updates: updates)
+                        .accessibilityIdentifier("settings.about-check-for-updates")
+                }
             }
             AutomaticUpdatesToggle(updates: updates)
             LabeledContent(String(localized: "Library location")) {
@@ -48,7 +52,7 @@ enum AppVersion {
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+        ShownBuildNumber.from(Bundle.main.infoDictionary)
     }
 }
 

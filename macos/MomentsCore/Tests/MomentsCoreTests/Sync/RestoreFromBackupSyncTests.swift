@@ -778,21 +778,21 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try ownerSyncs(owner.device)
         try partnerSyncs(partner.device)
         try ownerSyncs(owner.device)
-        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3"), (.memory, "her-on-m2")] {
+        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3")] {
             XCTAssertFalse(zoneHas(type, id), id)
         }
+        XCTAssertTrue(zoneHas(.memory, "her-on-m2"), "her words wait there for his photo")
 
         let mac: SimulatedDevice = try restored(partner.device, root: partner.root, backup: backup, role: .participant)
         try partnerSyncs(mac)
         try partnerSyncs(mac)
         XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
 
-        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3"), (.memory, "her-on-m2")] {
+        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3")] {
             XCTAssertFalse(zoneHas(type, id), "\(id) is not given back to the zone")
         }
         XCTAssertNil(photo(mac, "m2"), "his photo now private leaves her Mac")
-        // Her own words on it are never let go here (the app deletes them
-        // with his photo), and they don't go back into the zone either.
+        // Her own words on it stay, here and in the zone.
         XCTAssertEqual(mac.text(of: "her-on-m2"), "her words on a photo he hides later")
         XCTAssertNil(mac.local.record(for: SyncRecordKey(.trip, "t2")), "so does the trip he stopped sharing")
         XCTAssertNil(photo(mac, "m3"))
@@ -802,7 +802,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
         try ownerSyncs(owner.device)
         XCTAssertEqual(photo(owner.device, "m2")?["tripID"], .reference("his-private"), "his photo stays private")
-        XCTAssertNil(owner.device.text(of: "her-on-m2"))
+        XCTAssertEqual(owner.device.text(of: "her-on-m2"), "her words on a photo he hides later", "with what she wrote on it")
     }
 
     /// After his backup she takes his tag off one of his photos and one of
@@ -1006,6 +1006,38 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         }
         XCTAssertEqual(mac.text(of: "his-first"), "his first words")
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
+    /// He takes a photo out of the share and puts it back: what she wrote on
+    /// it is only on his Mac now. Restoring a backup, twice, keeps it, whether
+    /// it was made before or after.
+    func testARestoreKeepsHerWordsThatStayedWhenThePhotoLeft() throws {
+        for backUpFirst in [true, false] {
+            let (owner, partner) = try shareThenBackUp()
+            partner.device.local.deletesAlongAsTheAppDoes = true
+            try shareMade(at: 5, root: owner.root)
+            write(partner.device, "her-late", on: "m1", "her words", at: 25)
+            try partnerSyncs(partner.device)
+            try ownerSyncs(owner.device)
+            var backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+            owner.device.local.write(SyncFixtures.trip("t2", name: "A trip of his"))
+            for (trip, time) in [("t2", 60.0), ("t1", 90.0)] {
+                try move(owner.device, "m1", to: trip, at: time)
+                for _ in 0..<2 { try ownerSyncs(owner.device); try partnerSyncs(partner.device) }
+            }
+            XCTAssertNil(partner.device.text(of: "her-late"), "her Mac no longer has it")
+            XCTAssertFalse(zoneHas(.memory, "her-late"))
+            XCTAssertEqual(owner.device.text(of: "her-late"), "her words")
+            if !backUpFirst { backup = owner.device.local.records }
+            var mac = owner.device
+            for _ in 0..<2 {
+                mac = try restored(mac, root: owner.root, backup: backup, role: .owner)
+                try ownerSyncs(mac)
+                try ownerSyncs(mac)
+                XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+                XCTAssertEqual(mac.text(of: "her-late"), "her words")
+            }
+        }
     }
 
     /// After his backup she deletes a chapter of hers and two tags, with
@@ -1502,6 +1534,124 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertEqual(try contents(of: again.folder).filter { $0.hasPrefix("restored") }, [], "nothing of the restore is left")
     }
 
+    // MARK: Words edited while catching up
+
+    private enum Zone { case ofTheOwner, ofThePartner, own }
+
+    /// One person's two devices in a zone. The first is restored (at 1,000),
+    /// makes `edit` before the zone has come down, and the other device
+    /// changes the same words at 2,000. Returns both once they have synced.
+    private func editMeetsALaterOne(
+        in zone: Zone, wordsInBackupAt backupTime: Double = 5, editAt: Double?, passFirst: Bool = false, quits: Bool = false
+    ) throws -> [SimulatedDevice] {
+        server = InMemorySyncServer()
+        let role: SyncStateStore.Role = zone == .ofThePartner ? .participant : .owner
+        let me: String = zone == .ofThePartner ? SyncFixtures.partnerAccount : SyncFixtures.ownerAccount
+        let partner: String = zone == .ofThePartner ? SyncFixtures.ownerAccount : SyncFixtures.partnerAccount
+        let words = SyncRecordKey(.memory, "words")
+        func device(_ root: URL, _ records: [SyncRecord] = []) throws -> SimulatedDevice {
+            guard zone == .own else {
+                let folder: URL = SyncStateStore.accountFolder(root: root, accountID: me)
+                return try SimulatedDevice(
+                    account: me, partner: partner, server: server, database: role == .owner ? .privateDatabase : .sharedDatabase,
+                    records: records, stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role)
+                )
+            }
+            let folder: URL = SyncStateStore.accountFolder(root: root, accountID: me)
+            return try SimulatedDevice(
+                account: me, partner: partner, server: server, database: .privateDatabase, records: records,
+                stateFolder: SyncStateStore.engineFolder(accountFolder: folder, space: .own), space: .own
+            )
+        }
+        func change(_ device: SimulatedDevice, _ text: String, at seconds: Double) throws {
+            var row: SyncRecord = try XCTUnwrap(device.local.record(for: words))
+            row["text"] = .string(text)
+            row["updatedAt"] = .date(SyncFixtures.at(seconds))
+            // As the app writes: the next pass finds it.
+            device.local.write(row)
+        }
+        func syncs(_ device: SimulatedDevice) throws {
+            device.driver.fetch()
+            try reconciles(device)
+            device.driver.send()
+        }
+        if zone == .ofThePartner {
+            try ownerSyncs(try mac(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount, role: .owner, records: shared).device)
+        }
+        let first = try mac(account: me, partner: partner, role: role)
+        let second = try mac(account: me, partner: partner, role: role)
+        var restoring: SimulatedDevice = try device(first.root, zone == .ofThePartner ? [] : shared)
+        let other: SimulatedDevice = try device(second.root)
+        try syncs(restoring)
+        restoring.edit(SyncFixtures.memory("words", media: "m1", text: "words in the backup", at: backupTime))
+        try syncs(restoring)
+        try syncs(other)
+        XCTAssertEqual(other.text(of: "words"), "words in the backup")
+        let backup: [SyncRecord] = Array(restoring.local.records.values)
+
+        try restoring.coordinator.flush()
+        try SyncStateStore.forgetProgressAfterRestore(root: first.root, restoredAt: SyncFixtures.at(1_000))
+        restoring = try device(first.root, backup)
+        XCTAssertTrue(restoring.coordinator.state.isCatchingUpAfterRestore)
+        if passFirst { try reconciles(restoring) }
+        if let editAt { try change(restoring, "earlier edit", at: editAt) }
+        if quits {
+            try reconciles(restoring)
+            try restoring.coordinator.flush(force: true)
+            restoring = try device(first.root, Array(restoring.local.records.values))
+        }
+        try change(other, "later edit", at: 2_000)
+        try syncs(other)
+        for _ in 0..<3 {
+            try syncs(restoring)
+            try syncs(other)
+        }
+        XCTAssertFalse(restoring.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertTrue(restoring.coordinator.pending.isEmpty)
+        return [restoring, other]
+    }
+
+    private func assertWords(on devices: [SimulatedDevice], earlier: [String], _ message: String, line: UInt = #line) {
+        for device in devices {
+            XCTAssertEqual(device.text(of: "words"), "later edit", message, line: line)
+            XCTAssertEqual(revisions(device).map { $0["text"]?.stringValue ?? "" }, earlier, message, line: line)
+        }
+    }
+
+    /// The later edit stays and the one made after the restore is kept as an
+    /// earlier version, on both devices, whether it was made before the
+    /// first pass, after one, or just before the app quit.
+    func testWordsEditedAfterARestoreAreKeptWhenALaterEditWins() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            for (passFirst, quits) in [(false, false), (true, false), (true, true)] {
+                let devices = try editMeetsALaterOne(in: zone, editAt: 1_100, passFirst: passFirst, quits: quits)
+                assertWords(on: devices, earlier: ["earlier edit"], "\(zone), pass first \(passFirst), quits \(quits)")
+            }
+        }
+    }
+
+    /// Words as the backup held them are no edit: nothing is kept of them.
+    func testWordsOnlyInTheBackupLeaveNoEarlierVersion() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            assertWords(on: try editMeetsALaterOne(in: zone, editAt: nil), earlier: [], "\(zone)")
+        }
+    }
+
+    /// The Mac's clock was a little fast at the restore and was set right
+    /// before the edit, which then seems older than the restore.
+    func testWordsEditedAfterTheClockWasSetBackALittleAreKept() throws {
+        for zone in [Zone.ofTheOwner, .ofThePartner, .own] {
+            assertWords(on: try editMeetsALaterOne(in: zone, editAt: 880), earlier: ["earlier edit"], "\(zone)")
+        }
+    }
+
+    /// The clock was fast when the backup's words were written, so they seem
+    /// newer than the restore: the later edit still wins, with one earlier
+    /// version too many.
+    func testWordsTheBackupHeldFromAFastClockDoNotWin() throws {
+        assertWords(on: try editMeetsALaterOne(in: .ofTheOwner, wordsInBackupAt: 1_060, editAt: nil), earlier: ["words in the backup"], "fast clock")
+    }
+
     // MARK: Deleted while catching up
 
     /// After his restore, while his Mac is offline and still catching up,
@@ -1779,7 +1929,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertTrue(mac.coordinator.state.isCatchingUpAfterRestore)
 
         let again: SimulatedDevice = try relaunched(mac, records: onDisk)
-        XCTAssertNil(again.text(of: "his-on-h1"))
+        XCTAssertEqual(again.text(of: "his-on-h1"), "his words on her photo", "his own words never left")
         again.driver.fetch()
         try ownerSyncs(again)
         XCTAssertFalse(again.coordinator.state.isCatchingUpAfterRestore)
@@ -1792,9 +1942,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
     }
 
     /// The same, but she leaves her photo out. On his Mac it is gone, with
-    /// her words on it, which her Mac took out of the zone, and his, which
-    /// the app deleted with it: as when that happens between two syncs, his
-    /// stay in the zone for the photo's return, and on her Mac.
+    /// her words on it, which her Mac took out of the zone. His stay on his
+    /// Mac without the photo, in the zone for its return, and on her Mac.
     func testHerPhotoTakenOutWhileHeCatchesUpLeavesHisWordsOnItInTheZone() throws {
         let (_, partner, mac) = try herPhotoWithWordsThenHisRestore()
         let words: [SyncRecordKey] = herPhotosWords
@@ -1805,7 +1954,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner.device)
 
         XCTAssertNil(photo(mac, "h1"))
-        for key in words { XCTAssertNil(mac.local.record(for: key), "\(key.id) is not on his Mac") }
+        XCTAssertNil(mac.local.record(for: words[0]), "her words are not on his Mac")
+        for key in words.dropFirst() { XCTAssertNotNil(mac.local.record(for: key), "\(key.id) is his") }
         XCTAssertFalse(zoneHas(.memory, "her-on-h1"))
         for key in words.dropFirst() {
             XCTAssertTrue(zoneHas(key.type, key.id), "\(key.id) stays in the zone")
@@ -1996,9 +2146,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// Her photo leaves the share and comes back twice while his Mac catches
     /// up. In between he changes his words on it on his other Mac, so they
-    /// come to this Mac again; the second time she takes the photo out, the
-    /// app deletes them with it once more. They still come back with it, and
-    /// stay in the zone and on her Mac.
+    /// come to this Mac again; she then takes the photo out once more. They
+    /// stay here all the while, in the zone and on her Mac.
     func testHisWordsComeBackWhenHerPhotoLeavesAndReturnsTwice() throws {
         let (_, partner, mac) = try herPhotoWithWordsThenHisRestore()
         let hisWords = SyncRecordKey(.memory, "his-on-h1")
@@ -2015,7 +2164,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner.device)
         fetch(mac, until: { photo(mac, "h1") == nil })
         XCTAssertFalse(mac.coordinator.zoneIsComplete, "still catching up")
-        XCTAssertNil(mac.local.record(for: hisWords), "his words left with her photo again")
+        XCTAssertNotNil(mac.local.record(for: hisWords), "his words stay without her photo")
         try reconciles(mac)
         mac.driver.send()
 
@@ -2039,8 +2188,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
     /// His words on her photo come back to his Mac while it catches up
     /// (her photo left the share and came back, and he changed them on his
     /// other Mac), and he deletes them. They leave the zone and her Mac, and
-    /// so does their earlier version, which the app deleted with her photo
-    /// and which never came back here.
+    /// so does their earlier version, which the app deletes with them.
     func testHisWordsHeDeletesAfterTheyCameBackLeaveWithTheirEarlierVersion() throws {
         let (_, partner, mac) = try herPhotoWithWordsThenHisRestore()
         let hisWords = SyncRecordKey(.memory, "his-on-h1")
@@ -2050,9 +2198,9 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner.device)
         fetch(mac, until: { photo(mac, "h1") != nil })
         try hisWordsChangeOnHisOtherMac(mac, partner: partner.device)
-        XCTAssertNil(mac.local.record(for: earlier), "their earlier version is not back")
+        XCTAssertNotNil(mac.local.record(for: earlier))
 
-        mac.local.remove(hisWords)
+        mac.local.applyDeletion(hisWords)
         try reconciles(mac)
         mac.driver.send()
         try ownerSyncs(mac)
@@ -2236,6 +2384,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
         let again: SimulatedDevice = try relaunched(mac, records: Array(mac.local.records.values))
         again.local.deletesAlongAsTheAppDoes = true
+        again.local.keepsOwnMemoriesWithoutPhoto = true
         XCTAssertTrue(again.coordinator.state.isCatchingUpAfterRestore)
         try herPhotoLeavesHisMacWhileItCatchesUp(again, partner: partner.device)
         try ownerSyncs(again)
@@ -2257,8 +2406,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// The same on her Mac: while it catches up after her restore, she
     /// deletes her words on his photo; he takes the photo out of the share
-    /// and puts it back. Her words stay deleted, and leave the zone and his
-    /// Mac; his words on the photo, which left her Mac with it, come back.
+    /// and puts it back. Her words stay deleted, and leave the zone; his
+    /// words on the photo, which left her Mac with it, come back.
     func testHerWordsDeletedBeforeHisPhotoLeftAndCameBackStayDeleted() throws {
         let (owner, partner) = try shareThenBackUp()
         let backup: [SyncRecordKey: SyncRecord] = partner.device.local.records
@@ -2301,7 +2450,9 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertEqual(mac.text(of: "his-first"), "his first words", "with his words")
         XCTAssertNil(mac.text(of: "her-before"), "her words she deleted stay off her Mac")
         XCTAssertFalse(zoneHas(.memory, "her-before"), "and leave the zone")
-        XCTAssertNil(owner.device.text(of: "her-before"), "and his Mac")
+        // Her deletion came after his photo was out and back in: his Mac cannot
+        // tell it from her Mac clearing up after the photo, and keeps them.
+        XCTAssertNotNil(owner.device.text(of: "her-before"))
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
     }
 
@@ -2331,6 +2482,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
         let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
         mac.local.deletesAlongAsTheAppDoes = true
+        mac.local.keepsOwnMemoriesWithoutPhoto = true
         try reconciles(mac)
         let hisWords = SyncRecordKey(.memory, "his-on-h1")
         mac.driver.fetch(limit: try position(of: hisWords) + 1)
@@ -2698,7 +2850,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try ownerSyncs(otherMac)
         write(partner, "her-meanwhile", on: "m2", "her words while his words changed", at: 1_260)
         try partnerSyncs(partner)
-        fetch(mac, until: { mac.local.record(for: hisWords) != nil })
+        fetch(mac, until: { mac.text(of: "his-on-h1") == "his words on her photo, changed on his other Mac" })
         XCTAssertFalse(mac.coordinator.zoneIsComplete, "still catching up")
     }
 
@@ -2760,6 +2912,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
         let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
         mac.local.deletesAlongAsTheAppDoes = true
+        mac.local.keepsOwnMemoriesWithoutPhoto = true
         try reconciles(mac)
         mac.driver.fetch(limit: try words.map { try position(of: $0) }.max()! + 1)
         for key in [SyncRecordKey(.mediaItem, "h1")] + words { XCTAssertTrue(mac.coordinator.isInZone(key), key.id) }
@@ -2773,8 +2926,9 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// She moves h1 to a trip of her own and writes elsewhere; his Mac,
     /// still catching up, fetches until h1 has left it, and the app deletes
-    /// the memories on it (and their earlier versions) with it.
+    /// her memories on it with it. His own stay, without the photo.
     private func herPhotoLeavesHisMacWhileItCatchesUp(_ mac: SimulatedDevice, partner: SimulatedDevice) throws {
+        let his: [SyncRecordKey] = herPhotosWords.dropFirst().filter { mac.local.record(for: $0) != nil }
         try move(partner, "h1", to: "her-trip", at: 1_100)
         try partnerSyncs(partner)
         XCTAssertFalse(zoneHas(.mediaItem, "h1"))
@@ -2784,7 +2938,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner)
         fetch(mac, until: { photo(mac, "h1") == nil })
         XCTAssertFalse(mac.coordinator.zoneIsComplete)
-        for key in herPhotosWords { XCTAssertNil(mac.local.record(for: key), "\(key.id) left with the photo") }
+        XCTAssertNil(mac.local.record(for: herPhotosWords[0]), "her words left with the photo")
+        for key in his { XCTAssertNotNil(mac.local.record(for: key), "\(key.id) is his") }
         try reconciles(mac)
         mac.driver.send()
     }

@@ -3,6 +3,16 @@ import Foundation
 import MomentsCore
 
 extension CloudSyncEngine {
+    /// What a zone still has to send, for its status: words still being written
+    /// are counted apart, as nothing is wrong with them.
+    func notePending(_ slot: ZoneSlot) {
+        let written = slot.coordinator.savesBeingWritten()
+        slot.status.pendingCount = slot.coordinator.pending.count - written.count
+        slot.status.beingWrittenCount = written.count
+        slot.status.pendingMemoryIDs = pendingIDs(.memory, in: slot).subtracting(written.map(\.id))
+        slot.status.pendingCommentIDs = pendingIDs(.comment, in: slot)
+    }
+
     /// The records of one type a zone still has to send.
     func pendingIDs(_ type: SyncRecordType, in slot: ZoneSlot) -> Set<String> {
         Set(slot.coordinator.pending.keys(for: .save).filter { $0.type == type }.map(\.id))

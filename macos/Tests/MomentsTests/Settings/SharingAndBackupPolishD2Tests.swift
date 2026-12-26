@@ -37,6 +37,17 @@ final class SharingAndBackupPolishD2Tests: XCTestCase {
 
     // MARK: - #10: Select All / Clear, owner unshare safety & direct single-chapter invite
 
+    func testChaptersWithoutADateKeepTheirOrder() throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
+        let context = ModelContext(container)
+        for id in ["c", "a", "d", "b"] { context.insert(Trip(id: id, name: id)) }
+        context.insert(Trip(id: "z", name: "z", startDate: Date(timeIntervalSince1970: 2_000)))
+        context.insert(Trip(id: "y", name: "y", startDate: Date(timeIntervalSince1970: 1_000)))
+        try context.save()
+        let ids: [String] = try context.fetch(FetchDescriptor<Trip>(sortBy: SharingSettingsSections.tripOrder)).map(\.id)
+        XCTAssertEqual(ids, ["z", "y", "a", "b", "c", "d"])
+    }
+
     func testChapterSelectionSelectAllClearAndStaleIDFiltering() {
         let own = ["trip-1", "trip-2", "trip-3", "trip-4"]
 

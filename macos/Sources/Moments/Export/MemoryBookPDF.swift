@@ -134,7 +134,34 @@ enum MemoryBookPDF {
 
     /// How tall `text` is when wrapped at `width`, in points.
     static let measure: MemoryBookLayout.Measure = { text, width in
-        let setter = CTFramesetterCreateWithAttributedString(attributed(text))
+        height(CTFramesetterCreateWithAttributedString(attributed(text)), width: width)
+    }
+
+    /// The same heights as `measure`, for planning one book: a text is set
+    /// once, and each width its page is tried at is asked for once.
+    static func planningMeasure() -> MemoryBookLayout.Measure {
+        let texts = SetTexts()
+        return { text, width in texts.height(text, width: width) }
+    }
+
+    private final class SetTexts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var texts: [MemoryBookText: (setter: CTFramesetter, heights: [Double: Double])] = [:]
+
+        func height(_ text: MemoryBookText, width: Double) -> Double {
+            lock.withLock {
+                // Words cut to many lengths are asked for once each.
+                if texts.count >= 2_000 { texts.removeAll() }
+                if let known = texts[text]?.heights[width] { return known }
+                let setter = texts[text]?.setter ?? CTFramesetterCreateWithAttributedString(attributed(text))
+                let height = MemoryBookPDF.height(setter, width: width)
+                texts[text, default: (setter, [:])].heights[width] = height
+                return height
+            }
+        }
+    }
+
+    private static func height(_ setter: CTFramesetter, width: Double) -> Double {
         let size = CTFramesetterSuggestFrameSizeWithConstraints(
             setter, CFRange(location: 0, length: 0), nil,
             CGSize(width: width, height: .greatestFiniteMagnitude), nil
@@ -819,7 +846,7 @@ extension MemoryBookPDF {
     static func yearRecapPlan(
         data: YearRecapPDFData, options: YearRecapPDFOptions = YearRecapPDFOptions(),
         locale: Locale = .autoupdatingCurrent, calendar: Calendar = .autoupdatingCurrent,
-        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.measure
+        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.planningMeasure()
     ) -> YearRecapPDFPlan {
         let year = data.year
         let title = String(format: localizedReview("Our %lld", locale: locale), Int64(year))

@@ -107,7 +107,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
     }
 
     func testCacheMissDownloadsFixedAssetCachesLocallyAndPlays() async throws {
-        let expectedURL = try XCTUnwrap(SlideshowMusicCatalog.asset(for: .lightPiano)?.remoteURL)
+        let expectedURL = try XCTUnwrap(SlideshowMusicCatalog.asset(for: .acousticGuitar)?.remoteURL)
         let fakeAudioBytes = Data("M4A-SYNTHETIC-AUDIO-PAYLOAD".utf8)
         StubSlideshowURLProtocol.reset { request in
             let response = HTTPURLResponse(
@@ -130,13 +130,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         )
 
         XCTAssertFalse(player.isMuted, "Mac should play light music by default")
-        XCTAssertFalse(player.isCached(.lightPiano))
+        XCTAssertFalse(player.isCached(.acousticGuitar))
 
         player.start()
         await player.waitForCurrentLoad()
 
-        XCTAssertEqual(player.state, .playing(.lightPiano))
-        XCTAssertTrue(player.isCached(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+        XCTAssertTrue(player.isCached(.acousticGuitar))
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
         let request = try XCTUnwrap(StubSlideshowURLProtocol.requests.first)
         XCTAssertEqual(request.url, expectedURL)
@@ -154,7 +154,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         // Second start hits local cache with zero additional network requests.
         player.stop()
         player.start()
-        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
     }
 
@@ -268,7 +268,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         await player.waitForCurrentLoad()
 
         XCTAssertEqual(player.state, .silent)
-        XCTAssertFalse(player.isCached(.lightPiano))
+        XCTAssertFalse(player.isCached(.acousticGuitar))
         XCTAssertTrue(backend.playedURLs.isEmpty)
         XCTAssertTrue(SlideshowAudioPlayer.isTestEnvironment(arguments: ["app", "-MomentsUITesting"], environment: [:]))
         XCTAssertTrue(SlideshowAudioPlayer.isTestEnvironment(arguments: ["app", "-MomentsPhoneScenario"], environment: [:]))
@@ -276,7 +276,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
     }
 
     func testCacheEvictionRedownloadsOnStartAndResume() async throws {
-        let payload = Data("EVICTABLE-PIANO-AUDIO".utf8)
+        let payload = Data("EVICTABLE-GUITAR-AUDIO".utf8)
         let hash = SlideshowAudioPlayer.sha256Hex(of: payload)
         StubSlideshowURLProtocol.reset { request in
             let response = HTTPURLResponse(
@@ -296,22 +296,22 @@ final class SlideshowAudioPlayerTests: XCTestCase {
             backend: backend,
             expectedSHA256: { _ in hash }
         )
-        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
 
         player.start()
         await player.waitForCurrentLoad()
-        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
 
         // Simulate OS Caches eviction and restart.
         player.stop()
         try FileManager.default.removeItem(at: cachedURL)
-        XCTAssertFalse(player.isCached(.lightPiano))
+        XCTAssertFalse(player.isCached(.acousticGuitar))
 
         player.start()
         await player.waitForCurrentLoad()
-        XCTAssertEqual(player.state, .playing(.lightPiano))
-        XCTAssertTrue(player.isCached(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+        XCTAssertTrue(player.isCached(.acousticGuitar))
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 2)
 
         // Simulate eviction while paused, then resume.
@@ -319,8 +319,8 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         try FileManager.default.removeItem(at: cachedURL)
         player.resume()
         await player.waitForCurrentLoad()
-        XCTAssertEqual(player.state, .playing(.lightPiano))
-        XCTAssertTrue(player.isCached(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+        XCTAssertTrue(player.isCached(.acousticGuitar))
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 3)
     }
 
@@ -407,13 +407,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
             session: makeStubSession(),
             backend: backend
         )
-        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         try Data("VALID-CACHED-AUDIO".utf8).write(to: cachedURL, options: .atomic)
 
         player.start()
         XCTAssertEqual(player.state, .silent)
-        XCTAssertTrue(player.isCached(.lightPiano), "transient audio session error must not wipe a valid cache")
+        XCTAssertTrue(player.isCached(.acousticGuitar), "transient audio session error must not wipe a valid cache")
     }
 
     func testCorruptCachedFileIsRemovedAndFallsBackToSilence() async throws {
@@ -425,13 +425,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
             session: makeStubSession(),
             backend: backend
         )
-        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         try Data("NOT-REAL-AUDIO".utf8).write(to: cachedURL, options: .atomic)
 
         player.start()
         XCTAssertEqual(player.state, .silent)
-        XCTAssertFalse(player.isCached(.lightPiano), "corrupt cache entry should be removed")
+        XCTAssertFalse(player.isCached(.acousticGuitar), "corrupt cache entry should be removed")
     }
 
     func testPausedSelectionWaitsForPlayAndPlayingSelectionSwitchesImmediately() throws {
@@ -495,7 +495,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
             session: makeStubSession(),
             backend: backend
         )
-        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         try Data("AUDIO".utf8).write(to: cachedURL, options: .atomic)
 
@@ -507,15 +507,15 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         // Single toggleMute() must restore playback on the default track.
         player.toggleMute()
         XCTAssertFalse(player.isMuted)
-        XCTAssertEqual(player.selectedTrack, .lightPiano)
-        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertEqual(player.selectedTrack, .acousticGuitar)
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
 
         player.pause()
-        XCTAssertEqual(player.state, .paused(.lightPiano))
+        XCTAssertEqual(player.state, .paused(.acousticGuitar))
         XCTAssertEqual(backend.pauseCount, 1)
 
         player.resume()
-        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
         XCTAssertEqual(backend.resumeCount, 1)
 
         player.toggleMute()
@@ -568,7 +568,7 @@ final class SlideshowAudioPlayerTests: XCTestCase {
             backend: backend
         )
         XCTAssertFalse(player.isMuted, "iOS starts unmuted and delegates muting to AVAudioSession .ambient")
-        XCTAssertEqual(player.selectedTrack, SlideshowMusicCatalog.defaultTrack)
+        XCTAssertEqual(player.selectedTrack, .acousticGuitar)
     }
 
     func testPrivacySafeSessionSendsNoCookiesOrCredentials() {

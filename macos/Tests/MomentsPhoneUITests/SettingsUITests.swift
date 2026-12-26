@@ -114,6 +114,42 @@ final class SettingsUITests: PhoneUITestCase {
         _ = scrollToElement("settings.language.engine.cloudAI", message: "My AI translation option is missing")
     }
 
+    /// The German name of Apple's translation takes two lines; the second one
+    /// starts where the first does, as in the rows around it.
+    func testALongTranslationNameStaysAtTheLeft() throws {
+        let appearance: XCUIDevice.Appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = appearance }
+        launch(language: "de", more: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"])
+        expect("settings.open", "the settings button is missing").tap()
+        let row: XCUIElement = scrollToElement("settings.language.engine.apple", message: "Apple offline translation option is missing")
+        if row.frame.maxY > app.frame.maxY - 60 { app.swipeUp(velocity: .slow) }
+        settle(0.5)
+        XCTAssertGreaterThan(row.frame.height, 50, "The name fits on one line, so this shows nothing")
+        let shot: XCUIScreenshot = row.screenshot()
+        // Past the circle in front of the name (20 pt and 12 pt of space).
+        let first: CGFloat = try XCTUnwrap(leftmostInk(in: shot, rows: 0.1...0.45, from: 28))
+        let last: CGFloat = try XCTUnwrap(leftmostInk(in: shot, rows: 0.55...0.9, from: 28))
+        XCTAssertEqual(first, last, accuracy: 4, "The lines of the name do not start at the same place")
+    }
+
+    /// Where the first dark pixel lies, in points, in a band of a light picture.
+    private func leftmostInk(in shot: XCUIScreenshot, rows: ClosedRange<CGFloat>, from start: CGFloat) -> CGFloat? {
+        guard let image: CGImage = shot.image.cgImage else { return nil }
+        let width: Int = image.width, height: Int = image.height
+        let scale: CGFloat = shot.image.scale
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ), let gray = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let band: Range<Int> = Int(CGFloat(height) * rows.lowerBound)..<Int(CGFloat(height) * rows.upperBound)
+        for x in Int(start * scale)..<width where band.contains(where: { (y: Int) -> Bool in gray[y * width + x] < 128 }) {
+            return CGFloat(x) / scale
+        }
+        return nil
+    }
+
     func testSettingsWeatherDefaultsOnShowsPrivacyNoteTogglesOffAndRespectsKillSwitch() {
         // 1. Default ON (without kill switch): switch is ON and calm privacy note is visible.
         launch(weatherKillSwitch: false)
@@ -474,16 +510,11 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "adding chapters should save immediately without confirmation dialog")
         _ = scrollToElement("sharing.chapter.journeyA", message: "journeyA should appear in shared chapters after saving", listIdentifier: "settings.sharing.page")
 
-        // Reopen picker, Clear all, then keep journeyB/journeyC and uncheck journeyA -> confirmation dialog must appear.
+        // Reopen picker, Clear all, then keep journeyB/journeyC and uncheck journeyA -> after Done the confirmation dialog must appear.
         let addAgain = scrollToTopAndExpect("sharing.chapters.add", listIdentifier: "settings.sharing.page")
         addAgain.tap()
         _ = expect("sharing.picker.sheet", "Chapter picker sheet did not reopen")
         expect("sharing.picker.clear", "Clear button is missing").tap()
-        _ = scrollToElement("sharing.picker.unshare-hint", message: "Unshare hint should appear when shared chapters are unchecked", listIdentifier: "sharing.picker.sheet")
-
-        // The Clear button is above the first row: with it back in view, the
-        // row is no longer half under the navigation bar.
-        _ = scrollToTopAndExpect("sharing.picker.clear", listIdentifier: "sharing.picker.sheet")
         choose(expect("sharing.picker.row.journeyC", "journeyC missing from picker"))
         choose(scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet"))
         expect("sharing.picker.done", "Done button missing in picker").tap()

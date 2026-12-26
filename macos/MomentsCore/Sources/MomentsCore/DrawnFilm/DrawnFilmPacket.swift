@@ -98,6 +98,13 @@ public struct DrawnFilmSource: Sendable {
         self.chapterWords = chapterWords
         self.ownPlaces = ownPlaces
     }
+
+    /// Why the packet has no photo, when it has none.
+    public var obstacle: DrawnFilmObstacle {
+        let pictures: [Photo] = photos.filter { $0.isPicture && !$0.isDeleted }
+        if pictures.isEmpty { return DrawnFilmObstacle(.nothingToDraw) }
+        return DrawnFilmObstacle(isShared || pictures.contains(where: \.isOwn) ? .picturesAway : .onlyTheirs)
+    }
 }
 
 /// Everything about a chapter that goes to the person's AI for a drawn

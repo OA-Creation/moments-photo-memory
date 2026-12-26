@@ -4,8 +4,9 @@ import Foundation
 /// answer is read.
 ///
 /// The model sees a short text sheet only: dates, counts, distances in
-/// kilometres, the place's name and words for what the photos show. No photo
-/// and no coordinate is ever part of it.
+/// kilometres, the place's name, words for what the photos show and a few of
+/// the words written on the chapter (``ChapterWords``). No photo and no
+/// coordinate is ever part of it.
 public struct JudgePrompt: Equatable, Sendable {
     public var system: String
     public var user: String
@@ -22,12 +23,14 @@ public struct JudgePrompt: Equatable, Sendable {
     ///   - language: the language the reason is written in, such as "Chinese".
     ///   - privateNames: the names of the person's own places; a place name
     ///     or title holding one stays out of the prompt.
+    ///   - words: what is written on the chapter; it goes as it was written.
     public static func make(
         evidence: SegmentEvidence,
         book: ChapterJudgeBook,
         language: String,
         calendar: Calendar,
-        privateNames: [String] = []
+        privateNames: [String] = [],
+        words: ChapterWords = ChapterWords()
     ) -> JudgePrompt {
         let names = privateNames + [evidence.baseName].compactMap { $0 }
         let kinds = book.candidates + [.daily]
@@ -48,11 +51,12 @@ public struct JudgePrompt: Equatable, Sendable {
         choose what they chose. Dates and distances alone rarely say why someone went: when the facts point both \
         ways, answer with low confidence, and the person will be asked.
 
-        Reply with JSON only: {"kind": one of the keys listed, "confidence": "high", "medium" or "low", \
+        \(words.isEmpty ? "" : ChapterWords.guidance + "\n\n")Reply with JSON only: {"kind": one of the keys listed, "confidence": "high", "medium" or "low", \
         "reason": one short sentence in \(language), at most 20 words, naming the facts that decided it}.
         """
         var lines: [String] = ["Stretch to judge:"]
         lines += sheet(evidence, calendar: calendar, privateNames: names).map { "- " + $0 }
+        if let line = words.line { lines.append("- " + line) }
         let examples = book.nearestExamples(to: evidence)
         if !examples.isEmpty {
             lines.append("")

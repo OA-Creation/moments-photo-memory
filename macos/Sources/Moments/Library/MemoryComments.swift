@@ -54,19 +54,6 @@ enum CommentThreads {
     }
 }
 
-/// What is being typed in each comment field, so moving to another photo or
-/// page never loses it. Kept for this run of the app only.
-@MainActor
-@Observable
-final class CommentDrafts {
-    static let shared = CommentDrafts()
-    var texts: [String: String] = [:]
-
-    static func key(memoryID: String, parentID: String?) -> String {
-        "\(memoryID)|\(parentID ?? "")"
-    }
-}
-
 /// The line over a memory: whose it is (when both people wrote one) and a
 /// link to its edit history once it has been changed.
 struct MemoryByline: View {
@@ -466,7 +453,6 @@ private struct CommentThreadList: View {
                     .accessibilityIdentifier("library.comment.new.\(memoryID)")
             }
         }
-        .accessibilityIdentifier("library.comments.\(memoryID)")
         .onAppear {
             MemoryComments.applyAutoFocusReply(
                 autoFocusReply,
@@ -576,7 +562,6 @@ private struct CommentRow: View {
                 }
             }
         }
-        .accessibilityIdentifier("library.comment.\(comment.id)")
         .confirmationDialog(String(localized: "Delete this reply?"), isPresented: $confirmsDelete) {
             Button(String(localized: "Delete"), role: .destructive) { delete() }
             Button(String(localized: "Cancel"), role: .cancel) {}
@@ -638,14 +623,17 @@ private struct CommentComposer: View {
     let memoryID: String
     let parentID: String?
     let done: () -> Void
+    @State private var isFinished = false
     @FocusState private var isFocused: Bool
 
     private var key: String { CommentDrafts.key(memoryID: memoryID, parentID: parentID) }
 
     private var text: Binding<String> {
         Binding(
-            get: { CommentDrafts.shared.texts[key] ?? "" },
-            set: { CommentDrafts.shared.texts[key] = $0 }
+            get: { CommentDrafts.shared.text(for: key) },
+            // The field reports its words once more while it closes: words
+            // that were sent or cancelled must not wait there again.
+            set: { if !isFinished { CommentDrafts.shared.setText($0, for: key) } }
         )
     }
 
@@ -686,12 +674,12 @@ private struct CommentComposer: View {
     }
 
     private var canSend: Bool {
-        !(CommentDrafts.shared.texts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !CommentDrafts.shared.text(for: key).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {
-        let value = (CommentDrafts.shared.texts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        CommentDrafts.shared.texts[key] = nil
+        let value = CommentDrafts.shared.text(for: key).trimmingCharacters(in: .whitespacesAndNewlines)
+        finish()
         defer { done() }
         guard !value.isEmpty else { return }
         modelContext.insert(Comment(memoryID: memoryID, parentCommentID: parentID, text: value))
@@ -699,7 +687,12 @@ private struct CommentComposer: View {
     }
 
     private func cancel() {
-        CommentDrafts.shared.texts[key] = nil
+        finish()
         done()
+    }
+
+    private func finish() {
+        isFinished = true
+        CommentDrafts.shared.clear(key)
     }
 }

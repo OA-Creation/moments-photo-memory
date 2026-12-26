@@ -189,15 +189,20 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         XCTAssertEqual(legOut.desiredOwnMediaIDs, ["m-own-shared", "m-own-private"])
         XCTAssertEqual(Set(legOut.ownPreviewSources.map(\.mediaID)), Set(zoneOut.ownPreviewSources.map(\.mediaID)))
 
+        let legOwn1 = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .own, now: t0))
+        let zoneOwn1 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: ownZoneID, now: t0))
+        XCTAssertEqual(legOwn1, zoneOwn1)
+        // The own zone takes its own first: the shared zone waits for its answer.
+        let legSavedO = Set(await legacyEngine.testPassOverOwnZone(now: t0))
+        let zoneSavedO = Set(await zoneEngine.testPassOverOwnZone(now: t0))
+        XCTAssertEqual(legSavedO, zoneSavedO)
+        XCTAssertFalse(zoneSavedO.isEmpty)
+
         let legShared1 = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .shared, now: t0))
         let zoneShared1 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: sharedZoneID, now: t0))
         let kindShared1 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forKind: .partnerShared, now: t0))
         XCTAssertEqual(legShared1, zoneShared1)
         XCTAssertEqual(zoneShared1, kindShared1)
-
-        let legOwn1 = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .own, now: t0))
-        let zoneOwn1 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: ownZoneID, now: t0))
-        XCTAssertEqual(legOwn1, zoneOwn1)
 
         let sharedMIDs = Set(zoneShared1.saves.compactMap { $0.plainFields[SyncSchema.idField] })
         XCTAssertTrue(sharedMIDs.isSuperset(of: ["t-shared", "m-own-shared", "mem-own", "dm-couple"]))
@@ -211,10 +216,6 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         let zoneSavedS = Set(await zoneEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0))
         XCTAssertEqual(legSavedS, zoneSavedS)
         XCTAssertFalse(zoneSavedS.isEmpty)
-        let legSavedO = Set(await legacyEngine.testSendAndConfirmNextBatch(for: .own, now: t0))
-        let zoneSavedO = Set(await zoneEngine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0))
-        XCTAssertEqual(legSavedO, zoneSavedO)
-        XCTAssertFalse(zoneSavedO.isEmpty)
 
         let legSharedKeys = await legacyEngine.currentZoneKeys(space: .shared)
         let zoneSharedKeys = await zoneEngine.currentZoneKeys(zoneID: sharedZoneID)
@@ -341,19 +342,19 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         await legacyEngine.phoneSyncPrepare(saved: [memKey], deleted: [])
         await zoneEngine.phoneSyncPrepare(saved: [memKey], deleted: [])
 
-        let legSharedSaves = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .shared, now: t0))
-        let zoneSharedSaves = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: sharedZoneID, now: t0))
         let legOwnSaves = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .own, now: t0))
         let zoneOwnSaves = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: ownZoneID, now: t0))
+        await legacyEngine.testPassOverOwnZone(now: t0)
+        await zoneEngine.testPassOverOwnZone(now: t0)
+        let legSharedSaves = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .shared, now: t0))
+        let zoneSharedSaves = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: sharedZoneID, now: t0))
         XCTAssertEqual(legSharedSaves, zoneSharedSaves)
         XCTAssertEqual(zoneSharedSaves.saves.count, 1)
         XCTAssertEqual(legOwnSaves, zoneOwnSaves)
         XCTAssertEqual(zoneOwnSaves.saves.count, 1)
 
         _ = await legacyEngine.testSendAndConfirmNextBatch(for: .shared, now: t0)
-        _ = await legacyEngine.testSendAndConfirmNextBatch(for: .own, now: t0)
         _ = await zoneEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
-        _ = await zoneEngine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
 
         for container in [legacyContainer, zoneContainer] {
             if let mem = try container.mainContext.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-phone-1" })).first {

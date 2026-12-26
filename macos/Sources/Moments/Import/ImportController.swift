@@ -91,6 +91,10 @@ final class ImportController {
     @ObservationIgnored private var endedOnItsOwn = false
     @ObservationIgnored private var relocated = false
     private var modelContainer: ModelContainer?
+    /// Whose photos the imports make; the app sets it, tests that need it too.
+    /// Made anew for each line, so that Resume waits again.
+    @ObservationIgnored var makeOwner: (() -> FolderImportOwner)?
+    @ObservationIgnored private var lineOwner: FolderImportOwner?
     private let userDefaults: UserDefaults
     private let makeImporter: () -> FolderImporter
     /// How long "Imported N photos" stays.
@@ -303,6 +307,7 @@ final class ImportController {
         lastOutcome = .idle
         endedOnItsOwn = false
         relocated = false
+        lineOwner = makeOwner?()
         // Running from now on, before the first import's task gets going.
         state = .importing
         progress = Self.startingProgress(of: entry)
@@ -337,6 +342,7 @@ final class ImportController {
         if made.sameTrip == nil, SameTripImport.isOn {
             made.sameTrip = SameTripImport.setting(context: modelContainer.mainContext)
         }
+        if made.owner == nil { made.owner = lineOwner }
         let importer: FolderImporter = made
         let id = entry.id
         runningEntryID = id

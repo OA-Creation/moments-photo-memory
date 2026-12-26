@@ -19,9 +19,9 @@ import UIKit
 /// pinch in the zoom container, which may recognise alongside it.
 struct PhotoDismissPanGesture: UIGestureRecognizerRepresentable {
     /// Whether a single-finger drag that has just moved past the pan's start
-    /// threshold should close the photo: `start` and `translation` in window
-    /// points, plus live touch count and first-responder text-input state.
-    let canBegin: (_ start: CGPoint, _ translation: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool
+    /// threshold should close the photo: `start`, `translation` and `velocity`
+    /// in window points, plus live touch count and first-responder text-input state.
+    let canBegin: (_ start: CGPoint, _ translation: CGSize, _ velocity: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool
     /// Checked during `.began` / `.changed` so a second finger, active pinch,
     /// zoom, focused keyboard, or modal sheet cancels an in-flight pull-down.
     let shouldCancel: () -> Bool
@@ -69,9 +69,9 @@ struct PhotoDismissPanGesture: UIGestureRecognizerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var canBegin: (_ start: CGPoint, _ translation: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool
+        var canBegin: (_ start: CGPoint, _ translation: CGSize, _ velocity: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool
 
-        init(canBegin: @escaping (_ start: CGPoint, _ translation: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool) {
+        init(canBegin: @escaping (_ start: CGPoint, _ translation: CGSize, _ velocity: CGSize, _ touchCount: Int, _ hasActiveTextInput: Bool) -> Bool) {
             self.canBegin = canBegin
         }
 
@@ -81,11 +81,18 @@ struct PhotoDismissPanGesture: UIGestureRecognizerRepresentable {
             guard touchCount == 1 else { return false }
             let location: CGPoint = pan.location(in: nil)
             let translation: CGPoint = pan.translation(in: nil)
+            let velocity: CGPoint = pan.velocity(in: nil)
             let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
             let hasActiveTextInput: Bool = PhoneInteractivePopCoordinator.hasActiveTextInputFirstResponder(
                 in: pan.view?.window ?? pan.view
             )
-            return canBegin(start, CGSize(width: translation.x, height: translation.y), touchCount, hasActiveTextInput)
+            return canBegin(
+                start,
+                CGSize(width: translation.x, height: translation.y),
+                CGSize(width: velocity.x, height: velocity.y),
+                touchCount,
+                hasActiveTextInput
+            )
         }
 
         func gestureRecognizer(

@@ -38,6 +38,8 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///     (``loadDeletedHereSinceRestore()``), and
 ///     `restored-copies.json`, the restored copies of records changed since
 ///     then (``loadRestoredCopies()``).
+///   - `own-library-read`, in the own zone's folder: that zone was read to its
+///     end (``OwnLibrary``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -64,6 +66,10 @@ public final class SyncStateStore {
         /// from an earlier one. Nil until the owner's Mac has read the share
         /// (settings saved before this was kept).
         public var sharingSince: Date?
+        /// On the owner's devices: the share's participants who have joined,
+        /// so that one who leaves is known from one who has not joined yet.
+        /// Nil in settings saved before this was kept.
+        public var joinedParticipantIDs: [String]?
 
         public init(
             scope: SharingScope = .selectedTrips([]),
@@ -71,7 +77,8 @@ public final class SyncStateStore {
             zoneName: String = SyncStateStore.defaultZoneName,
             role: Role? = nil,
             zoneOwnerName: String? = nil,
-            sharingSince: Date? = nil
+            sharingSince: Date? = nil,
+            joinedParticipantIDs: [String]? = nil
         ) {
             self.scope = scope
             self.partnerAccountID = partnerAccountID
@@ -79,6 +86,7 @@ public final class SyncStateStore {
             self.role = role
             self.zoneOwnerName = zoneOwnerName
             self.sharingSince = sharingSince
+            self.joinedParticipantIDs = joinedParticipantIDs
         }
     }
 
@@ -119,6 +127,8 @@ public final class SyncStateStore {
     public let scaleEnabled: Bool
     public let maxResidentShards: Int
     private let fileManager = FileManager.default
+    /// What the file of drops holds (``Dropped``).
+    private(set) var droppedOnDisk = Dropped()
     private var baseLRU = ShardLRU<[String: BaseEntry]>()
     private var baseIndex: [SyncRecordKey: BaseMeta]?
     private var nonLocalMediaCount = 0
@@ -263,6 +273,9 @@ public final class SyncStateStore {
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
+    private static let droppedFileName = "dropped.json"
+    private static let keptWordsFileName = "kept-words.json"
+    private static let sameFileFileName = "same-file-as-theirs.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
 
@@ -364,8 +377,8 @@ public final class SyncStateStore {
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
-        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName
+        takenOutFileName, deletedHereFileName, heldBackFileName, droppedFileName, authorizedZoneRemovalsFileName,
+        firstSavesFileName, sameFileFileName, OwnLibrary.readFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -379,7 +392,8 @@ public final class SyncStateStore {
         let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
         if mark?.forgotten == true { return }
         let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
-            $0 != restoredFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+            // No cursor: what a restore must not let go of.
+            $0 != restoredFileName && $0 != keptWordsFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
         }.sorted()
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
@@ -652,6 +666,43 @@ public final class SyncStateStore {
         }
     }
 
+    /// What fetches took out of this zone and no finished fetch has settled.
+    struct Dropped: Codable, Equatable {
+        var keys = Set<SyncRecordKey>()
+        /// The list, or that of the held-back keys, could not be read once,
+        /// and nothing has made up for it yet.
+        var unread = false
+    }
+
+    func loadDropped() -> Dropped {
+        func isDamaged<T: Decodable>(_ name: String, _ type: T.Type) -> Bool {
+            fileManager.fileExists(atPath: folder.appendingPathComponent(name).path) && load(type, from: name) == nil
+        }
+        droppedOnDisk = load(Dropped.self, from: Self.droppedFileName) ?? Dropped()
+        var found = droppedOnDisk
+        if isDamaged(Self.droppedFileName, Dropped.self) || isDamaged(Self.heldBackFileName, [SyncRecordKey].self) { found.unread = true }
+        if found.unread, !droppedOnDisk.unread { try? saveDropped(found) }
+        return found
+    }
+
+    func saveDropped(_ dropped: Dropped) throws {
+        if dropped == Dropped() { try removeIfPresent(folder.appendingPathComponent(Self.droppedFileName)) } else { try save(dropped, to: Self.droppedFileName) }
+        droppedOnDisk = dropped
+    }
+
+    /// Keys of the partner's words that stay on the owner's devices though the
+    /// zone no longer has them. Survives a restore from a backup.
+    func loadKeptWords() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.keptWordsFileName).map(Set.init) ?? [] }
+    func saveKeptWords(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.keptWordsFileName) }
+
+    /// Keys of the partner's photos that this person has here as their own.
+    func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
+    func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
+
+    private func saveKeys(_ keys: Set<SyncRecordKey>, to file: String) throws {
+        if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(file)) } else { try save(keys.sorted(), to: file) }
+    }
+
     /// Keys explicitly authorized for removal from the owner's `moments-shared` zone.
     public func loadAuthorizedZoneRemovals() -> Set<SyncRecordKey> {
         load([SyncRecordKey].self, from: Self.authorizedZoneRemovalsFileName).map(Set.init) ?? []
@@ -766,6 +817,16 @@ public final class SyncStateStore {
 
     // MARK: Server versions (merge bases)
 
+    /// Told of each server version set or removed; without a key, that all are gone.
+    var onBaseChanged: ((SyncRecordKey?, SyncRecord?) -> Void)?
+
+    /// Looks at every server version once, without keeping it in memory.
+    func forEachBase(_ body: (SyncRecord) -> Void) {
+        for index in 0..<Self.shardCount {
+            for entry in (baseLRU.entries[index] ?? readBaseShardFromDisk(index)).values { body(entry.record) }
+        }
+    }
+
     public func base(for key: SyncRecordKey) -> SyncRecord? {
         baseEntry(for: key)?.record
     }
@@ -824,6 +885,7 @@ public final class SyncStateStore {
         contents[keyString] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        onBaseChanged?(record.key, record)
         if baseIndex != nil {
             let oldNonLocal = baseIndex?[record.key]?.isNonLocalMedia ?? false
             let newNonLocal = Self.isNonLocalMediaRecord(record)
@@ -847,6 +909,7 @@ public final class SyncStateStore {
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        onBaseChanged?(key, nil)
         if baseIndex?.removeValue(forKey: key)?.isNonLocalMedia == true {
             nonLocalMediaCount -= 1
         }
@@ -1188,7 +1251,9 @@ public final class SyncStateStore {
     /// Forget everything this account synced. Local photos and memories are
     /// not touched; they live in the app's own store.
     public func reset() throws {
+        droppedOnDisk = Dropped()
         baseLRU.removeAll()
+        onBaseChanged?(nil, nil)
         baseIndex = nil
         nonLocalMediaCount = 0
         dirtyShards.removeAll()

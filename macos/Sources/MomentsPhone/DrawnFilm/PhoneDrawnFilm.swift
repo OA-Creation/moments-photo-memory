@@ -78,7 +78,7 @@ struct PhoneDrawnFilmPage: View {
             if let offer = page.offer {
                 if let obstacle = DrawnFilmWords.obstacle(offer.readiness) {
                     PhoneNotice(obstacle.title, symbol: "sparkles", message: Text(verbatim: obstacle.text)) {
-                        if offer.readiness != .nothingToDraw {
+                        if offer.readiness.isAboutAI {
                             PhoneActionButton("Open Settings…", size: .small, action: openAISettings)
                                 .accessibilityIdentifier("drawnFilm.settings")
                         }

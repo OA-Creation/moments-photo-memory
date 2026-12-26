@@ -21,6 +21,38 @@ final class QuickSendManualFlag: @unchecked Sendable {
     }
 }
 
+extension DailySendImageSource {
+    /// The picture of the photo on the page. iOS empties the memory cache while
+    /// the app is in the background, so a picture that is not there now is
+    /// loaded again when the send goes out. The closure holds `deck` itself:
+    /// the page is closed by then.
+    @MainActor
+    static func photo(
+        id: String, longEdgePixels: Int,
+        deck: PhoneRecentPhotoDeck?, thumbnails: PhoneThumbnails, shelf: ChapterShelf
+    ) -> DailySendImageSource {
+        let cached: @MainActor @Sendable () -> UIImage? = {
+            deck?.bestCachedImage(for: id, thumbnails: thumbnails, shelf: shelf)
+                ?? thumbnails.bestCachedImage(for: deck?.libraryPhotoID(for: id, in: shelf) ?? id)
+        }
+        let shown: UIImage? = cached()
+        let load: @MainActor @Sendable () async -> UIImage? = {
+            if let deck {
+                let loader: PhoneLocalPhotoImageLoader = deck.makeImageLoader(thumbnails: thumbnails, shelf: shelf)
+                if let image = await loader.loadImage(id, longEdgePixels) { return image }
+            }
+            let libraryID: String = deck?.libraryPhotoID(for: id, in: shelf) ?? id
+            if let image = await thumbnails.image(for: libraryID, longEdgePixels: longEdgePixels) { return image }
+            return cached()
+        }
+        return .deferred {
+            var picture: UIImage? = shown
+            if picture == nil { picture = await load() }
+            return picture?.jpegData(compressionQuality: 0.9)
+        }
+    }
+}
+
 /// Compact quick-send footer inside `WritingPage`'s typing capsule (behind `DailyCirclesFlag`):
 /// displays on-device face-match preselect notice, group-photo degrade badge, and calm
 /// 5-second undo / chapter-isolation reminder.

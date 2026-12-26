@@ -13,8 +13,24 @@ public struct DrawnFilmOffer: Equatable, Sendable {
         case noAI
         /// The AI set up in Settings cannot look at pictures.
         case blindModel(String)
-        /// The chapter has no photo that may be sent.
+        /// The chapter has no photo: none at all, or only videos and screenshots.
         case nothingToDraw
+        /// All its photos are the partner's, and it is not shared for certain.
+        case onlyTheirs
+        /// It has photos, but no small picture of any could be had right now.
+        case picturesAway
+        /// The chapter could not be read.
+        case unreadable
+
+        /// Settings › AI can put it right.
+        public var isAboutAI: Bool {
+            switch self {
+            case .noAI, .blindModel: true
+            case .ready, .nothingToDraw, .onlyTheirs, .picturesAway, .unreadable: false
+            }
+        }
+        /// May be over the next time the page asks.
+        public var passes: Bool { [.onlyTheirs, .picturesAway, .unreadable].contains(self) }
     }
 
     public var readiness: Readiness
@@ -31,6 +47,23 @@ public struct DrawnFilmOffer: Equatable, Sendable {
         self.memories = memories
         self.minutes = minutes
         self.dollars = dollars
+    }
+}
+
+/// Why there is nothing to draw a chapter from.
+public struct DrawnFilmObstacle: CustomNSError, Equatable, Sendable {
+    public var readiness: DrawnFilmOffer.Readiness
+
+    public init(_ readiness: DrawnFilmOffer.Readiness) { self.readiness = readiness }
+
+    /// Tells the kinds apart in the log.
+    public var errorCode: Int {
+        switch readiness {
+        case .nothingToDraw: 1
+        case .onlyTheirs: 2
+        case .picturesAway: 3
+        case .unreadable, .ready, .noAI, .blindModel: 4
+        }
     }
 }
 

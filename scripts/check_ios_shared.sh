@@ -72,7 +72,7 @@ if [[ "$mode" == "--build" ]]; then
   done
   mkdir -p "$derived_data/project"
 
-  # The generated project refers to Config and ../demo relative to its root.
+  # The generated project refers to Config, ../demo and ../scripts relative to its root.
   ensure_link() {
     local link="$1" target="$2"
     if [[ ! -d "$target" || -L "$target" ]]; then
@@ -96,6 +96,7 @@ if [[ "$mode" == "--build" ]]; then
   }
   ensure_link "$derived_data/project/Config" "$root/macos/Config"
   ensure_link "$derived_data/demo" "$root/demo"
+  ensure_link "$derived_data/scripts" "$root/scripts"
   SECONDS=0
   python3 "$root/scripts/ios_shared_sources.py" --check
   xcodegen generate --spec "$root/macos/project.yml" \

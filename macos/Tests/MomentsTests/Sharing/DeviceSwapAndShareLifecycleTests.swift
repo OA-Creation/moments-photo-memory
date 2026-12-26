@@ -360,6 +360,11 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         let ownPhotoNote = PhotoNote(id: "pnote-own", mediaID: ownPhoto.id, authorAccountID: MomentsAccount.localID, text: "Own note", status: .done)
         let ownTripCollectionMem = CollectionMemory(id: "cm-own-trip", scope: .trip, scopeKey: ownTrip.id, text: "My trip memory", authorAccountID: MomentsAccount.localID)
         let ownDayCollectionMem = CollectionMemory(id: "cm-own-day", scope: .day, scopeKey: "2026-05-01", text: "My day memory", authorAccountID: MomentsAccount.localID)
+        // Made from this person's note on the partner's photo: rewritten since, or as AI wrote it.
+        let ownNoteThere = PhotoNote(id: "pnote-own-there", mediaID: partnerPhoto.id, authorAccountID: MomentsAccount.localID, text: "Own note there", status: .done)
+        let ownRewritten = CollectionMemory(id: "cm-own-rewritten", scope: .day, scopeKey: "2026-04-01", text: "In my words", authorAccountID: MomentsAccount.localID, createdAt: t0, sourceNoteID: ownNoteThere.id)
+        ownRewritten.rewrite("In my own words", now: t0.addingTimeInterval(60))
+        let ownAsWritten = CollectionMemory(id: "cm-own-as-written", scope: .day, scopeKey: "2026-04-01", text: "As written", authorAccountID: MomentsAccount.localID, createdAt: t0, sourceNoteID: ownNoteThere.id)
         let ownPlaceNote = PlaceNote(id: "placenote-own", placeName: "My Home Cafe", text: "Own place note", authorAccountID: MomentsAccount.localID)
         let ownGroupItem = UserGroupItem(id: "ugi-own", groupID: "g-1", mediaID: ownPhoto.id, addedBy: MomentsAccount.localID)
         let ownFace = FaceObservation(id: "face-own", mediaID: ownPhoto.id, rect: (0, 0, 0.5, 0.5), embedding: Data(), cropData: Data(), quality: 0.9)
@@ -370,6 +375,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
             partnerPlace, ownPlace, partnerTrip, ownTrip, partnerPhoto, ownPhoto,
             partnerMemory, ownMemory, commentOnPartnerMem, orphanPartnerComment, ownComment,
             partnerPhotoNote, ownPhotoNote, partnerTripCollectionMem, partnerDayCollectionMem,
+            ownNoteThere, ownRewritten, ownAsWritten,
             ownTripCollectionMem, ownDayCollectionMem, partnerPlaceNote, standalonePartnerPlaceNote,
             ownPlaceNote, partnerGroupItem, ownGroupItem, partnerFace, ownFace,
             partnerFaceScan, ownFaceScan, partnerFavorite, ownFavorite, partnerTag, partnerPlaceOverride
@@ -391,7 +397,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(try verify.fetch(FetchDescriptor<Memory>()).map(\.id), ["mem-own"])
         XCTAssertEqual(try verify.fetch(FetchDescriptor<Comment>()).map(\.id), ["comment-own"])
         XCTAssertEqual(try verify.fetch(FetchDescriptor<PhotoNote>()).map(\.id), ["pnote-own"])
-        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<CollectionMemory>()).map(\.id)), ["cm-own-trip", "cm-own-day"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<CollectionMemory>()).map(\.id)), ["cm-own-trip", "cm-own-day", "cm-own-rewritten"])
         XCTAssertEqual(try verify.fetch(FetchDescriptor<PlaceNote>()).map(\.id), ["placenote-own"])
         XCTAssertEqual(try verify.fetch(FetchDescriptor<UserGroupItem>()).map(\.id), ["ugi-own"])
         XCTAssertEqual(try verify.fetch(FetchDescriptor<FaceObservation>()).map(\.id), ["face-own"])

@@ -195,6 +195,8 @@ public enum SyncMerger {
                 ?? (localWins ? server : local).fields[editorField]
         }
 
+        merged = SourceNotes.keeping(server, in: SourceNotes.keeping(local, in: merged))
+
         return SyncMergeResult(
             merged: merged,
             keptRevisions: revisions,

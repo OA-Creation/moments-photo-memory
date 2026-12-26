@@ -249,17 +249,18 @@ final class PhoneStatus {
     func prepareShareInvitation(tripIDs: Set<String>) async {
         guard !isExiting else { return }
         unsharingTripIDs.subtract(tripIDs)
-        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
+        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.invitationLink(tripIDs: tripIDs) }
     }
     /// Prepares the invitation and keeps what it made on this object, so the
     /// share survives leaving the page mid-save and a second tap cannot start
-    /// a concurrent `shareForInvitation`.
+    /// a concurrent `invitationLink`.
     func startShareInvitation(tripIDs: Set<String>) async {
-        guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
+        guard var payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
         if payload.isSimulatedForTesting {
             simulatedInvitationTripIDs = payload.tripIDs
             simulatedInvitationCount += 1
-        } else if payload.itemProvider != nil {
+        } else if let link = payload.link {
+            payload.card = InvitationCard.picture(for: link)
             pendingInvitation = payload
         }
     }
@@ -271,11 +272,10 @@ final class PhoneStatus {
         if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs) }
         if fixed != nil {
             await onPrepareShareInvitation?(tripIDs)
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
-        guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
-              let provider = sharing.invitationItem(for: share) else { return nil }
-        return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+        guard let sharing, let link = await sharing.invitationLink(tripIDs: tripIDs) else { return nil }
+        return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
     }
     func updateFixedSharing(
         facts: SyncStatusFacts? = nil, role: PhoneSharingManageModel.Role? = nil, partnerJoinedAt: Date?? = nil,
@@ -379,6 +379,13 @@ final class PhoneStatus {
     private(set) var isPreparingInvitation = false
     /// A prepared system share-sheet invitation not yet presented.
     var pendingInvitation: PhoneShareInvitationPayload?
+    /// The same, only while the invitation waits for someone: withdrawn, taken
+    /// or ended on another device, its link is dead.
+    var offeredInvitation: PhoneShareInvitationPayload? { facts.sharing == .invited ? pendingInvitation : nil }
+    /// Forgets an invitation that ended, so it can't come back with the next one.
+    func dropEndedInvitation() {
+        if facts.sharing != .invited { pendingInvitation = nil }
+    }
     /// Demo and UI-test record of simulated invitations (no system sheet).
     private(set) var simulatedInvitationCount = 0
     private(set) var simulatedInvitationTripIDs: Set<String> = []
@@ -476,6 +483,7 @@ final class PhoneStatus {
         if case .failed = invitationState {
             invitationState = .idle
         }
+        sharing?.dismissJoinFailure()
         isJoinFailureDismissed = true
     }
 

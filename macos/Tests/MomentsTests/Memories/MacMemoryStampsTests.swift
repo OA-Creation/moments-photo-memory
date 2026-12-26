@@ -33,6 +33,32 @@ final class MacMemoryStampsTests: XCTestCase {
         XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
     }
 
+    func testThePartnersVoiceWaitsWithTheirSealedMemory() throws {
+        let store = try makeInMemoryStore()
+        defer { _ = store.container }
+        let photo = MediaItem(id: "photo-sealed-voice", kind: .photo)
+        let sealed = Memory(
+            id: "mem-sealed-voice", text: "Synthetic sealed words.", author: .partner,
+            authorAccountID: "acct-partner", mediaItem: photo, sealedUntilBothWritten: true
+        )
+        let own = Memory(
+            id: "mem-own-voice", text: "Synthetic own words.", author: .me,
+            authorAccountID: MomentsAccount.localID, mediaItem: photo
+        )
+        let voices: [VoiceMemory] = [("voice-partner", "acct-partner"), ("voice-own", MomentsAccount.localID)].map { (id: String, author: String) -> VoiceMemory in
+            VoiceMemory(
+                id: id, mediaID: photo.id, authorAccountID: author, durationSeconds: 4, byteCount: 1, audioSHA256: id,
+                waveformBins: Data(), transcript: "Synthetic sealed words."
+            )
+        }
+
+        let before = MacCoupleRitualPolicy.isAnsweringBlindBox(own: nil, others: [sealed], enabled: true)
+        XCTAssertEqual(MacPartnerVoiceSection.visible(voices, isSealed: before).map(\.id), [])
+
+        let after = MacCoupleRitualPolicy.isAnsweringBlindBox(own: own, others: [sealed], enabled: true)
+        XCTAssertEqual(MacPartnerVoiceSection.visible(voices, isSealed: after).map(\.id), ["voice-partner"])
+    }
+
     func testMemoryStampStoreToggleAddSwitchSoftClearAndPreservesPartnerStamp() throws {
         let store = try makeInMemoryStore()
         let context = store.context

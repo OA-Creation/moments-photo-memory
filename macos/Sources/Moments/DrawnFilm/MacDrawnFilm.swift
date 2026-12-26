@@ -94,7 +94,7 @@ struct MacDrawnFilmSheet: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("drawnFilm.start")
-                } else if offer.readiness != .nothingToDraw {
+                } else if offer.readiness.isAboutAI {
                     Button(String(localized: "Open Settings…")) { openAISettings() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)

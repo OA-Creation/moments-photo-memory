@@ -1,6 +1,7 @@
 // high-risk: sharing: notifications for what the other person wrote
 import Foundation
 import MomentsCore
+import SwiftData
 import UserNotifications
 
 /// Mac notifications for what the other person wrote (issue #28): a new
@@ -240,6 +241,34 @@ enum PartnerNotifier {
             info[PageLink.notificationMemoryKey] = memoryID
         }
         return (info, "moments.partner")
+    }
+
+    /// Takes the transcript out of a voice arrival while the other person's
+    /// memory on the same photo still waits to open together. Call it once
+    /// the fetch is saved: the voice and that memory can come in one fetch,
+    /// in either order. A voice that cannot be looked up keeps its words back.
+    static func sealingVoices(
+        _ arrivals: [SyncArrival],
+        in container: ModelContainer,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [SyncArrival] {
+        guard coupleRitualsEnabled, arrivals.contains(where: { $0.kind == .voiceMemory }) else { return arrivals }
+        let context = ModelContext(container)
+        return arrivals.map { arrival in
+            guard arrival.kind == .voiceMemory else { return arrival }
+            let voiceID = arrival.recordID
+            guard let voice = try? SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == voiceID }, in: context) else {
+                return arrival.sealed
+            }
+            let mediaID = voice.mediaID
+            guard let item = try? SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == mediaID }, in: context) else {
+                return arrival.sealed
+            }
+            let waits = item.memories.contains { memory in
+                BlindBoxVisibility.shouldMask(memory, among: item.memories, surface: .detail, enabled: true)
+            }
+            return waits ? arrival.sealed : arrival
+        }
     }
 
     /// Posts the arrivals of one fetch, coalescing rapid bursts across engines

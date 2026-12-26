@@ -1,0 +1,281 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// A text about a day, a place or a chapter that was made from a photo note
+/// goes to the partner only when that note's photo is shared, whatever else
+/// is shared of the day or the place. The same on the Mac and the iPhone, for
+/// both people, with everything the partner could read looked at after every
+/// sync.
+final class SourceNoteShareTests: XCTestCase {
+    private typealias F = SyncFixtures
+    private typealias R = PhoneRuleFixtures
+    private static let day = "2023-11-14"
+
+    /// One person's Mac and iPhone, and the partner's Mac. `writer` is the
+    /// owner of the share or the invited person.
+    private final class World: CustomStringConvertible {
+        let zone = InMemorySyncServer(), ownZone = InMemorySyncServer()
+        let mac: ModelDevice, phone: ModelDevice, partner: ModelDevice, invited: Bool
+        /// Every text that was in the shared zone at some time.
+        private(set) var seen = Set<String>()
+
+        /// "shared" and "beside" are in the shared trip, "private" is not,
+        /// "moving" starts outside; all are of one day and one place.
+        init(invited: Bool) throws {
+            self.invited = invited
+            let trip: [SyncRecord] = [F.trip("t1"), F.place("spot", name: "Spot")]
+            func photo(_ id: String, _ trip: String) -> SyncRecord { F.media(id, trip: trip, place: "spot", day: SourceNoteShareTests.day) }
+            let mine: [SyncRecord] = [F.trip("t2"), photo("private", "t2"), photo("moving", "t2")]
+            mac = try ModelDevice(kind: .mac, isOwner: !invited, sharedZone: zone, ownZone: ownZone, records: invited ? mine : trip + mine)
+            phone = try ModelDevice(kind: .phone, isOwner: !invited, sharedZone: zone, ownZone: ownZone)
+            partner = try ModelDevice(kind: .mac, isOwner: invited, sharedZone: zone, ownZone: InMemorySyncServer(), records: invited ? trip : [])
+            (invited ? partner : mac).sharedTrips = ["t1"]
+            (invited ? partner : mac).macEdit(photo("beside", "t1"))
+            sync()
+            mac.macEdit(photo("shared", "t1"))
+            sync()
+        }
+
+        var description: String { invited ? "invited person" : "owner" }
+
+        func sync(_ devices: [ModelDevice]? = nil, times: Int = 3) {
+            for _ in 0..<times {
+                for device in devices ?? [mac, phone, partner] {
+                    if device.kind == .mac { device.macSync() } else {
+                        device.phoneSync()
+                        device.phoneCatchUp()
+                        device.links.forEach { $0.driver.send() }
+                    }
+                    seen.formUnion(shown)
+                }
+            }
+        }
+
+        /// Every text in the shared zone now.
+        var shown: Set<String> {
+            Set(SyncRecordType.allCases.flatMap { zone.records(of: $0) }.compactMap { $0.string("text") })
+        }
+
+        func write(_ row: SyncRecord, _ text: String, on device: ModelDevice, at seconds: Double) {
+            var row = row
+            row["text"] = .string(text)
+            row["updatedAt"] = .date(F.at(seconds))
+            if device.kind == .mac { device.macEdit(row) } else { device.phoneWrite(row) }
+        }
+
+        func move(_ photo: String, to trip: String, at seconds: Double) {
+            var row = mac.local.record(for: SyncRecordKey(.mediaItem, photo))!
+            row["tripID"] = .reference(trip)
+            row["updatedAt"] = .date(F.at(seconds))
+            mac.macEdit(row)
+        }
+    }
+
+    /// Each kind of text that can come from a note.
+    private static func texts(_ id: String, from source: String?) -> [SyncRecord] {
+        [
+            R.collectionMemory("day-" + id, scope: "day", key: day, source: source),
+            R.collectionMemory("trip-" + id, scope: "trip", key: "t1", source: source),
+            R.placeNote("place-" + id, placeKey: "spot", source: source)
+        ]
+    }
+
+    /// Runs `body` for both people, writing on the Mac and on the iPhone.
+    private func everywhere(_ body: (World, ModelDevice, String) throws -> Void) throws {
+        for invited in [false, true] {
+            for onPhone in [false, true] {
+                let world = try World(invited: invited)
+                try body(world, onPhone ? world.phone : world.mac, "\(world), \(onPhone ? "iPhone" : "Mac")")
+            }
+        }
+    }
+
+    func testOnlyATextFromASharedPhotoGoes() throws {
+        try everywhere { world, device, name in
+            for photo in ["private", "shared"] {
+                world.write(R.photoNote("note-" + photo, media: photo), photo + " note", on: device, at: 10)
+                for row in Self.texts(photo, from: "note-" + photo) {
+                    world.write(row, photo + " " + row.id, on: device, at: 11)
+                    let revision = R.revision("earlier-" + row.id, of: row.id, by: SyncAccountMap.localAlias)
+                    world.write(revision, photo + " earlier " + row.id, on: device, at: 11)
+                }
+            }
+            for row in Self.texts("typed", from: nil) { world.write(row, "typed " + row.id, on: device, at: 12) }
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("private") }, [], name)
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("shared") }.count, 7, "\(name): the note, three texts, their earlier versions")
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("typed") }.count, 3, "\(name): without a source, as before")
+            // A line about the other person's trip has only the shared zone to
+            // travel through (``OwnZoneScope``): held, it stays where it was written.
+            for row in Self.texts("private", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                XCTAssertTrue(world.mac.has(row.type, row.id) && world.phone.has(row.type, row.id), "\(name): on the person's own devices")
+            }
+        }
+    }
+
+    func testItGoesOnceItsPhotoIsShared() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "private"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: "note") { world.write(row, "from it " + row.id, on: device, at: 11) }
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("from it") }, [], name)
+            world.move("private", to: "t1", at: 20)
+            world.sync()
+            XCTAssertEqual(world.shown.filter { $0.hasPrefix("from it") }.count, 3, name)
+        }
+    }
+
+    /// What the partner has stays; what is written after the photo went
+    /// private waits, and nothing is lost for the writer.
+    func testWhatIsThereStaysAndLaterEditsWait() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "shared"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: "note") { world.write(row, "first " + row.id, on: device, at: 11) }
+            world.sync()
+            world.move("shared", to: "t2", at: 20)
+            world.sync()
+            for row in Self.texts("x", from: "note") { world.write(row, "later " + row.id, on: device, at: 21) }
+            world.sync()
+            XCTAssertEqual(world.shown.filter { $0.hasPrefix("first") }.count, 3, name)
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("later") }, [], name)
+            for own in [world.mac, world.phone] {
+                // Held, a line about the other person's trip stays where it was written.
+                for row in Self.texts("x", from: nil) where own === device || !(world.invited && row.id.hasPrefix("trip")) {
+                    XCTAssertEqual(own.local.record(for: row.key)?.string("text"), "later " + row.id, name)
+                }
+            }
+        }
+    }
+
+    /// Up to 1.2.1 an edit on one device cleared the source; it arrives after
+    /// the update at the device that still knows it.
+    func testAnEditThatClearedTheSourceDoesNotOpenTheText() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "private"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: "note") { world.write(row, "secret first", on: device, at: 11) }
+            world.sync([world.mac, world.phone])
+            let other = device === world.mac ? world.phone : world.mac
+            for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                var cut = row
+                cut["text"] = .string("secret edited")
+                cut["updatedAt"] = .date(F.at(20))
+                if other.kind == .mac { other.macEdit(cut) } else { other.phoneWrite(cut) }
+            }
+            if other.kind == .mac { other.syncOwnZone() } else { other.own.driver.send() }
+            device.fetch(device.own)
+            for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                let here = device.local.record(for: row.key)
+                XCTAssertEqual(here?.string("text"), "secret edited", "\(name), \(row.id)")
+                XCTAssertEqual(here?.string("sourceNoteID"), "kept:note", "\(name), \(row.id)")
+            }
+            world.sync([device])
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("secret") }, [], name)
+        }
+    }
+
+    /// Words of several notes wait for all their photos, and what the partner
+    /// has of them stays, also when only the source shares it.
+    func testWordsOfSeveralNotesWaitForAllTheirPhotos() throws {
+        try everywhere { world, device, name in
+            for photo in ["private", "shared"] { world.write(R.photoNote("n-" + photo, media: photo), photo, on: device, at: 10) }
+            let both = SourceNotes.kept(["n-private", "n-shared"])
+            for row in Self.texts("both", from: both) { world.write(row, "both " + row.id, on: device, at: 11) }
+            world.write(R.placeNote("named", placeKey: "a name no place has", source: "n-shared"), "first words", on: device, at: 11)
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("both") }, [], name)
+            XCTAssertTrue(world.shown.contains("first words"), name)
+
+            world.write(R.placeNote("named", placeKey: "a name no place has", source: both), "later words", on: device, at: 12)
+            world.sync()
+            XCTAssertTrue(world.shown.contains("first words"), "\(name): nothing is taken from the partner")
+            XCTAssertFalse(world.seen.contains("later words"), name)
+            world.move("private", to: "t1", at: 20)
+            world.sync()
+            XCTAssertEqual(world.shown.filter { $0.hasPrefix("both") }.count, 3, name)
+            XCTAssertTrue(world.shown.contains("later words"), name)
+        }
+    }
+
+    /// The shared zone has a text from before its source was named. A device
+    /// that reads its own zone and then that copy keeps the source.
+    func testAnOldSharedCopyDoesNotEraseTheSource() throws {
+        try everywhere { world, device, name in
+            world.write(R.photoNote("note", media: "private"), "note", on: device, at: 10)
+            for row in Self.texts("x", from: nil) { world.write(row, "old", on: device, at: 11) }
+            world.sync()
+            let named = SourceNotes.kept(["note"])
+            for row in Self.texts("x", from: named) { world.write(row, "old", on: world.mac, at: 11) }
+            world.sync()
+            for kind in [ModelDevice.Kind.mac, .phone] {
+                let fresh = try ModelDevice(kind: kind, isOwner: !world.invited, sharedZone: world.zone, ownZone: world.ownZone)
+                fresh.sharedTrips = world.mac.sharedTrips
+                fresh.fetch(fresh.own)
+                fresh.fetch(fresh.shared)
+                world.sync([fresh])
+                // The invited person's line about the other's trip has no own copy.
+                for row in Self.texts("x", from: nil) where !(world.invited && row.id.hasPrefix("trip")) {
+                    XCTAssertEqual(fresh.local.record(for: row.key)?.string("sourceNoteID"), named, "\(name), new \(kind), \(row.id)")
+                    world.write(fresh.local.record(for: row.key) ?? row, "secret " + row.id, on: fresh, at: 30)
+                }
+                world.sync([fresh, world.mac, world.phone, world.partner])
+                XCTAssertEqual(world.seen.filter { $0.hasPrefix("secret") }, [], "\(name), new \(kind)")
+            }
+        }
+    }
+
+    func testATextWaitsWhileItsSourceIsUnknownHere() throws {
+        try everywhere { world, device, name in
+            for row in Self.texts("x", from: "note") { world.write(row, "from it " + row.id, on: device, at: 11) }
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("from it") }, [], name)
+            world.write(R.photoNote("note", media: "shared"), "note", on: device, at: 12)
+            world.sync()
+            XCTAssertEqual(world.shown.filter { $0.hasPrefix("from it") }.count, 3, name)
+        }
+    }
+
+    /// Random days: notes, texts and edits on both devices, syncs in any
+    /// order, an unreachable zone, and a third photo that moves in and out of
+    /// the share meanwhile.
+    func testRandomDays() throws {
+        for seed in 0..<80 {
+            var random = OwnZoneRandom(seed: UInt64(seed))
+            let world = try World(invited: seed % 2 == 1)
+            var written: [(SyncRecord, String, ModelDevice)] = []
+            for step in 0..<30 {
+                let device = random.chance(0.5) ? world.mac : world.phone, now = Double(100 + step)
+                switch random.pick(Array(0..<8)) {
+                case 0, 1, 2:
+                    let photo = random.pick(["private", "shared"])
+                    let note = R.photoNote("note\(step)", media: photo), text = "\(photo) \(step)"
+                    if random.chance(0.8) { world.write(note, photo + " note \(step)", on: device, at: now) }
+                    let row = random.pick(Self.texts("\(step)", from: note.id))
+                    world.write(row, text, on: device, at: now)
+                    // Written after the text, as when a zone brings them in that order.
+                    if device.local.record(for: note.key) == nil { world.write(note, photo + " note \(step)", on: device, at: now) }
+                    written.append((row, text, device))
+                case 3:
+                    guard !written.isEmpty else { continue }
+                    let index = random.pick(Array(written.indices)), old = written[index]
+                    written[index].1 = "\(old.1.split(separator: " ")[0]) \(step)"
+                    world.write(old.0, written[index].1, on: old.2, at: now)
+                case 4: world.move("moving", to: random.pick(["t1", "t2"]), at: now)
+                case 5:
+                    world.ownZone.isReachable = false
+                    world.sync([device], times: 1)
+                    world.ownZone.isReachable = true
+                default: world.sync([random.pick([world.mac, world.phone, world.partner])], times: 1)
+                }
+            }
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.hasPrefix("private") }, [], "seed \(seed), \(world)")
+            for (row, text, _) in written where text.hasPrefix("shared") {
+                XCTAssertTrue(world.shown.contains(text), "seed \(seed), \(world): \(row.id) of a shared photo arrives")
+            }
+            for (row, text, device) in written {
+                XCTAssertEqual(device.local.record(for: row.key)?.string("text"), text, "seed \(seed), \(world)")
+            }
+        }
+    }
+}

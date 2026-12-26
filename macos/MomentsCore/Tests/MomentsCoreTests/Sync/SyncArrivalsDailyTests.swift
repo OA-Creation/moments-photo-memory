@@ -140,4 +140,10 @@ final class SyncArrivalsDailyTests: XCTestCase {
             isParentMomentDeleted: { $0 == "dm-deleted" }
         ))
     }
+
+    func testSealedArrivalKeepsWhereItLeadsButNotItsWords() {
+        let voice = SyncArrival(kind: .voiceMemory, recordID: "voice", memoryID: nil, text: "What I said")
+        XCTAssertEqual(voice.sealed, SyncArrival(kind: .voiceMemory, recordID: "voice", memoryID: nil, text: "", isSealed: true))
+        XCTAssertEqual(voice.sealed.text, "")
+    }
 }

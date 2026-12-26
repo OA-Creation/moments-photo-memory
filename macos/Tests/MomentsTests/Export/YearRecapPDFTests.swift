@@ -1024,4 +1024,26 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return url
     }
+
+    /// Planning sets each text once for all widths, and remembers each width.
+    func testPlanningHeightsAreThoseOfTheFile() {
+        let texts: [[MemoryBookRun]] = [
+            [.plain("We walked along the river, had an extraordinarily long lunch and talked until it got dark.")],
+            [.plain("傍晚的海边风很大,我们一直等到灯塔亮起来才回去。(第二天又来了一次)")],
+            [.author("Robin", isOwn: true), .plain(" Donaudampfschifffahrtsgesellschaft – so ein Wort!\nZweite Zeile\n\n")],
+            [.bold("A place"), .plain(" 👩‍👩‍👧 1234567890 https://example.com/a/very/long/address/without/spaces")],
+            [.plain("We ate 烤鱼 🐟 by the sea 🌊 and then 冰淇淋 🍦 on the way 回家 🏠, twice 👩‍👩‍👧 that day.")],
+        ]
+        let planning = MemoryBookPDF.planningMeasure()
+        for runs in texts {
+            for style in [MemoryBookTextStyle.body, .comment, .albumCaption] {
+                let text = MemoryBookText(runs, style: style)
+                for width in stride(from: 480.0, through: 60, by: -1.7) {
+                    let height = MemoryBookPDF.measure(text, width)
+                    XCTAssertEqual(planning(text, width), height, "\(text.string) at \(width)")
+                    XCTAssertEqual(planning(text, width), height, "again: \(text.string) at \(width)")
+                }
+            }
+        }
+    }
 }

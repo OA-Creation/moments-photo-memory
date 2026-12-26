@@ -13,7 +13,7 @@ enum MacPhotoAudience {
         photos: [MediaItem], sharing: SharingController?, sentPhotoIDs: Set<String>?,
         saysOnlyMe: Bool = PhotoAudience.saysOnlyMe
     ) -> PhotoAudience? {
-        guard let sharing, let photo = photos.first, sharing.joining == nil else { return nil }
+        guard let sharing, let photo = photos.first, !sharing.mayJoinAnotherShare else { return nil }
         let state: SyncStatusFacts.Sharing
         switch sharing.phase {
         case .invited: state = .invited

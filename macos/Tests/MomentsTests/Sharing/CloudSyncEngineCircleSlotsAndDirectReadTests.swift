@@ -386,8 +386,8 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
 
         // Populate base records + archived systemFields on shared and own.
         let initialReconcile = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await engine.testPassOverOwnZone(now: t0)
         _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
-        _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
 
         // Create fresh pending changes on both shared and own, plus a fetch trouble on shared.
         let extraSharedTrip = Trip(id: "t-pending-shared", name: "Pending Shared", updatedAt: t0.addingTimeInterval(60), updatedBy: MomentsAccount.localID)

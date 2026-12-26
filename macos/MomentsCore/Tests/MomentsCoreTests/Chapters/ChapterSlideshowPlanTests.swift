@@ -213,7 +213,7 @@ final class ChapterSlideshowPlanTests: XCTestCase {
         XCTAssertNil(SlideshowMusicCatalog.asset(for: .none))
         XCTAssertTrue(SlideshowMusicCatalog.macPlaysByDefault)
         XCTAssertTrue(SlideshowMusicCatalog.iOSFollowsSilentSwitch)
-        XCTAssertEqual(SlideshowMusicCatalog.defaultTrack, .lightPiano)
+        XCTAssertEqual(SlideshowMusicCatalog.defaultTrack, .acousticGuitar)
 
         let fileNames = Set(SlideshowMusicCatalog.assets.map(\.fileName))
         XCTAssertEqual(fileNames.count, 3)

@@ -168,17 +168,6 @@ struct PhoneShareChaptersPickerView: View {
                 } footer: {
                     Text("Only your own chapters are listed here.", tableName: "Settings").font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true).textCase(nil)
                 }
-                if delta.requiresUnshareConfirmation {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label { Text("Unchecking a shared chapter asks to confirm", tableName: "Settings").font(.subheadline.weight(.semibold)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true) }
-                                icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Paper.accent).accessibilityHidden(true) }
-                            Text("After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters.", tableName: "Settings").font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 4).accessibilityElement(children: .combine).accessibilityIdentifier("sharing.picker.unshare-hint")
-                        .listRowBackground(Paper.accent.opacity(0.09)).listRowSeparatorTint(Paper.line)
-                    }
-                }
             }
             .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(Paper.raised.ignoresSafeArea())
             .navigationTitle(Text("Choose chapters to share", tableName: "Settings")).navigationBarTitleDisplayMode(.inline)
@@ -212,7 +201,7 @@ struct PhoneShareChaptersPickerView: View {
 
     private func handleDone() {
         if delta.isEmpty { dismiss(); return }
-        if delta.toUnshare.isEmpty { onCommit(delta.toShare, []); dismiss(); return }
+        if !delta.requiresUnshareConfirmation { onCommit(delta.toShare, []); dismiss(); return }
         asked = delta
     }
     private func chapterSubtitle(_ card: ChapterCard) -> String {

@@ -343,8 +343,24 @@ struct PhoneChapterRouteSection: View {
     @State private var loadedRoute: PhoneChapterRoute?
 
     private var cacheKey: String {
-        let count = visibleDays.reduce(0) { $0 + $1.media.photos + $1.media.videos }
-        return "\(chapter.id)|\(shelfRevision)|\(visibleDays.count)|\(visibleDays.first?.id ?? "")|\(visibleDays.last?.id ?? "")|\(count)|\(calendar.identifier)"
+        Self.cacheKey(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelfRevision, calendar: calendar)
+    }
+
+    /// Two filters can leave as many photos between the same days, so with a
+    /// filter on, the key names the photos themselves.
+    static func cacheKey(chapter: TimelineTrip, visibleDays: [TimelineDay], shelfRevision: Int, calendar: Calendar) -> String {
+        let count: Int = visibleDays.reduce(0) { $0 + $1.media.photos + $1.media.videos }
+        var photos = "all"
+        if count != chapter.itemCount {
+            var hasher = Hasher()
+            for day in visibleDays {
+                for place in day.places {
+                    for item in place.items { hasher.combine(item.id) }
+                }
+            }
+            photos = "\(count)-\(hasher.finalize())"
+        }
+        return "\(chapter.id)|\(shelfRevision)|\(photos)|\(calendar.identifier)"
     }
 
     private var isResolved: Bool {

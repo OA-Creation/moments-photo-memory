@@ -230,6 +230,27 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertNil(PhoneChapterRouteCache.layout(for: otherKey))
     }
 
+    /// Two filters that leave as many photos between the same first and last day
+    /// are two routes: one by way of Uji, one that never went there.
+    @MainActor
+    func testTwoFiltersWithAsManyPhotosAndTheSameEndsDoNotShareARoute() throws {
+        let trip = makeKyotoChapter()
+        func days(_ ids: Set<String>) -> [TimelineDay] { trip.days.compactMap { $0.passing(ids) } }
+        func key(_ days: [TimelineDay], revision: Int = 1) -> String {
+            PhoneChapterRouteSection.cacheKey(chapter: trip, visibleDays: days, shelfRevision: revision, calendar: Self.utcCalendar)
+        }
+        func stops(_ days: [TimelineDay]) throws -> [String] {
+            try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, visibleDays: days, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en")).stops.map(\.name)
+        }
+        let byUji = days(["k1", "u1", "o1"]), pastUji = days(["k1", "k3", "o1"])
+        XCTAssertEqual(try stops(byUji), ["Kyoto", "Uji", "Osaka"])
+        XCTAssertEqual(try stops(pastUji), ["Kyoto", "Osaka"])
+        XCTAssertNotEqual(key(byUji), key(pastUji), "The second filter shows the first one's route")
+        XCTAssertNotEqual(key(byUji), key(trip.days))
+        XCTAssertEqual(key(byUji), key(days(["k1", "u1", "o1"])), "The same filter again finds its route")
+        XCTAssertNotEqual(key(byUji), key(byUji, revision: 2))
+    }
+
     /// The page as the iPhone 17 Pro shows it: the anchor counts in what the bar
     /// at the bottom leaves free, 780 pt with normal text and 692 pt with the largest.
     func testDayJumpLandsBelowTheTopBarWhateverTheBottomBarTakes() throws {

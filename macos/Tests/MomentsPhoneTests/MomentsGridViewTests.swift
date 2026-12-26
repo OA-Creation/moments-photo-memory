@@ -1840,7 +1840,7 @@ final class MomentsGridViewTests: XCTestCase {
         var isPinching = false
         var isZoomed = false
         var isEditorFocused = false
-        let coordinator = PhotoDismissPanGesture.Coordinator { start, translation, touchCount, hasActiveTextInput in
+        let coordinator = PhotoDismissPanGesture.Coordinator { start, translation, velocity, touchCount, hasActiveTextInput in
             PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                 touchCount: touchCount,
                 hasMultipleTouches: session.hasMultipleTouchesProvider?() ?? false,
@@ -1852,6 +1852,8 @@ final class MomentsGridViewTests: XCTestCase {
                 viewportWidth: 402,
                 translationX: Double(translation.width),
                 translationY: Double(translation.height),
+                velocityX: Double(velocity.width),
+                velocityY: Double(velocity.height),
                 isRightToLeft: false
             )
         }
@@ -1868,6 +1870,15 @@ final class MomentsGridViewTests: XCTestCase {
 
         pan.syntheticTouchCount = 1
         XCTAssertTrue(coordinator.gestureRecognizerShouldBegin(pan), "single-finger downward pull at rest must begin")
+
+        // A very slow pull: UIKit's translation is still under a point.
+        pan.syntheticTranslation = CGPoint(x: 0, y: 0.67)
+        pan.syntheticVelocity = CGPoint(x: 0, y: 60)
+        XCTAssertTrue(coordinator.gestureRecognizerShouldBegin(pan), "a very slow downward pull must begin")
+        pan.syntheticVelocity = CGPoint(x: 60, y: 0)
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "a very slow sideways drag belongs to the pager")
+        pan.syntheticTranslation = CGPoint(x: 4, y: 28)
+        pan.syntheticVelocity = .zero
 
         isPinching = true
         XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "active pinch/rubber-band must block fallback pull-down")
@@ -1943,7 +1954,7 @@ final class MomentsGridViewTests: XCTestCase {
         var isPinching = false
         func makeCoordinator(hasZoomSession: Bool, isEditorFocused: Bool) -> PhotoDismissPanGesture.Coordinator {
             let blocksKeyboard: Bool = WritingPage.blocksKeyboardDismissOnFallbackPan(hasZoomSession: hasZoomSession)
-            return PhotoDismissPanGesture.Coordinator { start, translation, touchCount, hasActiveTextInput in
+            return PhotoDismissPanGesture.Coordinator { start, translation, velocity, touchCount, hasActiveTextInput in
                 PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                     touchCount: touchCount,
                     hasMultipleTouches: false,
@@ -1956,6 +1967,8 @@ final class MomentsGridViewTests: XCTestCase {
                     viewportWidth: 402,
                     translationX: Double(translation.width),
                     translationY: Double(translation.height),
+                    velocityX: Double(velocity.width),
+                    velocityY: Double(velocity.height),
                     isRightToLeft: false
                 )
             }
@@ -2498,6 +2511,7 @@ private final class SyntheticPhotoDismissPanRecognizer: UIPanGestureRecognizer {
     var syntheticTouchCount: Int = 1
     var syntheticLocation: CGPoint = .zero
     var syntheticTranslation: CGPoint = .zero
+    var syntheticVelocity: CGPoint = .zero
 
     override var numberOfTouches: Int {
         syntheticTouchCount
@@ -2509,6 +2523,10 @@ private final class SyntheticPhotoDismissPanRecognizer: UIPanGestureRecognizer {
 
     override func translation(in view: UIView?) -> CGPoint {
         syntheticTranslation
+    }
+
+    override func velocity(in view: UIView?) -> CGPoint {
+        syntheticVelocity
     }
 }
 

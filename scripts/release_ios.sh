@@ -253,6 +253,7 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: built bundle identifier $(value CFBundleIdentifier), expected $bundle_id" >&2; exit 1; }
   [[ "$(value CFBundleDisplayName)" == "$display_name" ]] \
     || { echo "release: the app is named '$(value CFBundleDisplayName)', expected $display_name" >&2; exit 1; }
+  python3 "$root/scripts/build_name.py" check-release "$app"
   [[ "$(value CFBundleShortVersionString)" == "$version" && "$(value CFBundleVersion)" == "$build" ]] \
     || { echo "release: version $(value CFBundleShortVersionString) ($(value CFBundleVersion)), expected $version ($build)" >&2; exit 1; }
   [[ "$(value ITSAppUsesNonExemptEncryption)" == "false" ]] \
@@ -279,6 +280,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app does not name the App Group $app_group" >&2; exit 1; }
   [[ "$(entitlement com.apple.developer.weatherkit)" == "true" ]] \
     || { echo "release: the signed app has no WeatherKit entitlement" >&2; exit 1; }
+  grep -q "<string>InProcessOneTimeLinks</string>" "$out/entitlements.plist" \
+    || { echo "release: the signed app has no one-time invitation links (iCloud extended share access)" >&2; exit 1; }
   signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
   signed_aps_env="$(entitlement aps-environment)"
   [[ "${signed_container_env:-Production}" == "Production" ]] \

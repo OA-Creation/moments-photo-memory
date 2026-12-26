@@ -196,6 +196,15 @@ final class PhoneDailyQuickSend {
         }
     }
 
+    /// Words typed in a box whose send went out without them wait on this phone
+    /// like an unsent send. They are for nobody yet, so the person must choose.
+    func keepWordsLeftOut(_ words: String, photoID: String, otherPhotoIDs: Set<String>) {
+        sendQueue.keepUndone(DailySendDraft(
+            recipients: [], remarkText: words, photosLocalIdentifier: photoID,
+            otherPhotoIDs: otherPhotoIDs.subtracting([photoID]).sorted()
+        ))
+    }
+
     func discardUnsentWords(draftIDs: Set<String>) { sendQueue.discardUndelivered(draftIDs: draftIDs) }
 
     func dismissFailedSend(draftID: String) { dismissedFailedDraftIDs.insert(draftID) }

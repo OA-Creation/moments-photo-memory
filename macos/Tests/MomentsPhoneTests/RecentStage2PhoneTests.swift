@@ -112,7 +112,7 @@ final class RecentStage2PhoneTests: XCTestCase {
     func testDayMemoryStorePersistsTrimsAndClearsEmptyEntries() {
         let defaults: UserDefaults = makeIsolatedDefaults()
         let store = RecentDayMemoryStore(persistsIn: defaults)
-        store.saveDayMemory("  Walked by the harbor.  ", for: "2026-12-03")
+        store.saveDayMemory("  Walked by the harbor.  ", for: "2026-12-03", source: nil)
         store.saveLocalPhotoMemory("  Golden hour light. ", for: "asset-1")
 
         XCTAssertEqual(store.dayMemory(for: "2026-12-03"), "Walked by the harbor.")
@@ -124,7 +124,7 @@ final class RecentStage2PhoneTests: XCTestCase {
         XCTAssertEqual(reloaded.localPhotoMemory(for: "asset-1"), "Golden hour light.")
 
         // Saving whitespace clears the entry cleanly.
-        reloaded.saveDayMemory("   \n ", for: "2026-12-03")
+        reloaded.saveDayMemory("   \n ", for: "2026-12-03", source: nil)
         reloaded.saveLocalPhotoMemory("", for: "asset-1")
         XCTAssertEqual(reloaded.dayMemory(for: "2026-12-03"), "")
         XCTAssertEqual(reloaded.localPhotoMemory(for: "asset-1"), "")

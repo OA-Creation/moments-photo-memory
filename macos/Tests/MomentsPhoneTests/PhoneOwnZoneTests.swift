@@ -300,8 +300,9 @@ final class PhoneOwnZoneTests: XCTestCase {
 
         // Mac reconciles: only t-shared goes to moments-shared; everything goes to moments-own.
         await macEngine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
-        let macSharedOut = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
         let macOwnOut = await macEngine.testBuildOutgoingRecords(for: .own, now: t0)
+        await macEngine.testPassOverOwnZone(now: t0)
+        let macSharedOut = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
 
         // Assert moments-shared has ZERO people, faces, groups, known places or unshared private trips/photos.
         let sharedTypes = Set(macSharedOut.saves.map(\.recordType))
@@ -311,6 +312,7 @@ final class PhoneOwnZoneTests: XCTestCase {
         XCTAssertFalse(sharedTypes.contains("KnownPlaceBook"))
         let sharedRecordIDs = Set(macSharedOut.saves.compactMap { $0[SyncSchema.idField] as? String })
         XCTAssertTrue(sharedRecordIDs.contains("t-shared"))
+        XCTAssertTrue(sharedRecordIDs.contains("m-shared"), "photos no longer wait, so a private one would show")
         XCTAssertFalse(sharedRecordIDs.contains("t-private"))
         XCTAssertFalse(sharedRecordIDs.contains("m-private"))
 

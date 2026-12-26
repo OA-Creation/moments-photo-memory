@@ -18,8 +18,15 @@ enum DrawnFilmWorkshop {
     static func maker(container: ModelContainer, library: URL, defaults: UserDefaults = .standard) -> DrawnFilmMaker {
         let app = DrawnFilmMaker.App(
             endpoint: { connectedAI() },
-            packet: { (chapterID: String) async -> DrawnFilmPacket? in
-                try? await material(chapterID, keeping: nil, container: container).packet
+            packet: { (chapterID: String) async throws -> DrawnFilmPacket in
+                do {
+                    let given: DrawnFilmGathering.Packed = try await packed(chapterID, keeping: nil, container: container)
+                    if let obstacle = given.obstacle { throw obstacle }
+                    return given.packet
+                } catch {
+                    if !Task.isCancelled { MomentsLog.error(.app, "drawnFilmNothingToDraw", error: error) }
+                    throw error
+                }
             },
             tools: { (chapterID: String, endpoint: AIEndpoint) -> DrawnFilmDrawing.Tools in
                 // Without a named model, the next one when the key cannot use this one.
@@ -143,18 +150,34 @@ enum DrawnFilmWorkshop {
     /// Read from the store and from the share as they are now, so a photo
     /// deleted, moved out of the chapter or no longer shared is not sent again.
     private static func material(_ chapterID: String, keeping known: [String: String]?, container: ModelContainer) async throws -> DrawnFilmDrawing.Material {
+        let packed: DrawnFilmGathering.Packed = try await self.packed(chapterID, keeping: known, container: container)
+        return DrawnFilmDrawing.Material(packet: packed.packet, pictures: packed.pictures)
+    }
+
+    private static func packed(_ chapterID: String, keeping known: [String: String]?, container: ModelContainer) async throws -> DrawnFilmGathering.Packed {
         let isShared: Bool = isCertainlyShared(chapterID, sharing: SharingController.current)
-        let reading = Task.detached(priority: .userInitiated) { () throws -> DrawnFilmGathering.Chapter in
-            guard let trip = try trip(chapterID, container: container) else { throw CocoaError(.fileNoSuchFile) }
-            return try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container)
-        }
-        let chapter: DrawnFilmGathering.Chapter = try await reading.value
-        let packed: DrawnFilmGathering.Packed = try await DrawnFilmGathering.pack(chapter, keeping: known)
+        let given: DrawnFilmGathering.Packed = try await packed(chapterID, isShared: isShared, keeping: known, container: container)
         // Sharing may have ended while the pictures were made.
         guard isShared == isCertainlyShared(chapterID, sharing: SharingController.current) else {
-            return try await material(chapterID, keeping: known, container: container)
+            return try await packed(chapterID, keeping: known, container: container)
         }
-        return DrawnFilmDrawing.Material(packet: packed.packet, pictures: packed.pictures)
+        return given
+    }
+
+    /// Fetching the pictures can take a while, so the chapter is read once
+    /// more after it: only what is in it then goes, with the words of then.
+    nonisolated static func packed(
+        _ chapterID: String, isShared: Bool, keeping known: [String: String]?, container: ModelContainer,
+        thumbnail: @escaping @Sendable (ThumbnailSource) async -> CGImage? = DrawnFilmGathering.thumbnails()
+    ) async throws -> DrawnFilmGathering.Packed {
+        let read: @Sendable () async throws -> DrawnFilmGathering.Chapter = {
+            try await Task.detached(priority: .userInitiated) { () throws -> DrawnFilmGathering.Chapter in
+                guard let trip = try trip(chapterID, container: container) else { throw CocoaError(.fileNoSuchFile) }
+                return try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container)
+            }.value
+        }
+        let before: DrawnFilmGathering.Packed = try await DrawnFilmGathering.pack(try await read(), keeping: known, thumbnail: thumbnail)
+        return DrawnFilmGathering.packed(try await read(), from: before, keeping: known)
     }
 
     /// The other person's photos and words go out only while the chapter is

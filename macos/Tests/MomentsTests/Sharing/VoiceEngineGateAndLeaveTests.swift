@@ -221,6 +221,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         XCTAssertFalse(sharedPendingOn.saves.contains(SyncRecordKey(.voiceMemory, "v-own-private")), "private-photo voice must never enter .shared")
         XCTAssertTrue(ownPendingOn.saves.contains(SyncRecordKey(.voiceMemory, "v-own-private")))
 
+        await engineOn.testPassOverOwnZone()
         let outgoingShared = await engineOn.testBuildOutgoingRecords(for: .shared)
         let encodedVoice = try XCTUnwrap(outgoingShared.saves.first { $0.recordType == "VoiceMemory" })
         XCTAssertNotNil(encodedVoice["audio"] as? CKAsset, "new VoiceMemory must attach audio CKAsset")
@@ -304,10 +305,10 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         await engine.reconcile(sharingScope: .selectedTrips(["t-toggle"]))
         pending = await engine.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(pending.saves.contains(SyncRecordKey(.voiceMemory, "v-toggle")))
+        let sentOwn = await engine.testPassOverOwnZone()
+        XCTAssertTrue(sentOwn.contains(OwnZoneRecordName.make(type: .voiceMemory, wireID: "v-toggle", key: ownKey)))
         let sent = await engine.testSendAndConfirmNextBatch(for: .shared)
         XCTAssertTrue(sent.contains(SyncRecordName.make(type: .voiceMemory, id: "v-toggle")))
-        let sentOwn = await engine.testSendAndConfirmNextBatch(for: .own)
-        XCTAssertTrue(sentOwn.contains(OwnZoneRecordName.make(type: .voiceMemory, wireID: "v-toggle", key: ownKey)))
 
         // Pass 3 (OFF): 0 saves, 0 deletes; local row and Own/ audio file untouched.
         flagLock.withLock { $0 = false }
@@ -552,6 +553,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
         await engine.testMarkZoneComplete(forZoneID: ownZoneID)
         await engine.reconcile(sharingScope: .selectedTrips(["t-slice"]))
+        await engine.testPassOverOwnZone()
         _ = await engine.testSendAndConfirmNextBatch(for: .shared)
 
         // Now queue 3 missing-file voice memories (alphabetically first at rank 3)
@@ -574,6 +576,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         try ctx.save()
 
         await engine.reconcile(sharingScope: .selectedTrips(["t-slice"]), localChanges: .unknown)
+        await engine.testPassOverOwnZone()
 
         // With batchLimit = 2, slice 1 is ONLY [v-a-missing-1, v-a-missing-2] (100% refused).
         // `encodeNextBatch` must drain past it into slice 2 (refusing v-a-missing-3 and encoding v-z-valid).
@@ -673,6 +676,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
         await engine.testMarkZoneComplete(forZoneID: ownZoneID)
         await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]))
+        await engine.testPassOverOwnZone()
         _ = await engine.testSendAndConfirmNextBatch(for: .shared)
 
         // Simulate CloudKit returning a server record whose zoneID.ownerName is the real
@@ -702,6 +706,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         voice.updatedAt = t0.addingTimeInterval(30)
         try ctx.save()
         await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]), localChanges: .unknown)
+        await engine.testPassOverOwnZone()
 
         let encoded = await engine.testEncodeNextBatch(for: .shared)
         XCTAssertTrue(encoded.refusedRecordNames.isEmpty, "evicted-audio transcript edit with real ownerName systemFields must not be refused")
@@ -715,6 +720,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         voice.updatedAt = t0.addingTimeInterval(40)
         try ctx.save()
         await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]), localChanges: .unknown)
+        await engine.testPassOverOwnZone()
 
         let newerServer = CKRecord(recordType: "VoiceMemory", recordID: serverVoiceID)
         newerServer[SyncSchema.idField] = "v-mf2" as NSString

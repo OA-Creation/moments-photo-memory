@@ -10,6 +10,7 @@
 .github/ci-paths/macos.txt
 macos/**
 demo/sample-data.json
+scripts/build_name.py
 scripts/check_date_symbols.sh
 scripts/check_date_operators.sh
 scripts/check_date_operators.py

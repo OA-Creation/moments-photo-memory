@@ -10,7 +10,7 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
     /// How the app starts it: `-MomentsDrawnFilmStandIn <name>`.
     public enum Scene: Equatable, Sendable {
         /// Nothing drawn yet; `-first` has no AI, `-blind` one that cannot see.
-        case fresh, first, blind, empty
+        case fresh, first, blind, empty, away
         case thinking, drawing, revising, done
         /// Done, but for one part that came out broken.
         case broken
@@ -22,6 +22,7 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
             case "first": self = .first
             case "blind": self = .blind
             case "empty": self = .empty
+            case "away": self = .away
             case "thinking": self = .thinking
             case "drawing": self = .drawing
             case "revising": self = .revising
@@ -53,6 +54,7 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
         case .first: readiness = .noAI
         case .blind: readiness = .blindModel("text-only")
         case .empty: readiness = .nothingToDraw
+        case .away: readiness = .picturesAway
         default: readiness = .ready
         }
         return DrawnFilmOffer(readiness: readiness, photos: 9, memories: 3, minutes: 6...7, dollars: 1...2)
@@ -161,7 +163,7 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
 
     private static func opening(_ scene: Scene) -> DrawnFilmStatus {
         switch scene {
-        case .fresh, .first, .blind, .empty: return DrawnFilmStatus()
+        case .fresh, .first, .blind, .empty, .away: return DrawnFilmStatus()
         case .thinking: return DrawnFilmStatus(phase: .thinking)
         case .drawing: return DrawnFilmStatus(phase: .drawing, parts: parts(3))
         case .revising: return DrawnFilmStatus(phase: .revising(["s02", "s04"]), parts: parts(6), isWhole: true)

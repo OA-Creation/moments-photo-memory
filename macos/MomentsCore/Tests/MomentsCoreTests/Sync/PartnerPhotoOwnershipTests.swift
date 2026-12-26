@@ -693,9 +693,9 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         sharedTrips = []
         ownerReconciles()
         XCTAssertEqual(queued(owner).filter { (line: String) -> Bool in line.contains("her-") || line.contains("his-on-hers") || line.contains("his-c") }, [], "nothing on her photo is deleted from the zone")
-        // Her photo leaves his Mac, and the app deletes a photo's memories
-        // with it; the zone keeps his words on her photo.
-        XCTAssertNil(owner.text(of: "his-on-hers"))
+        // Her photo leaves his Mac; his words on it stay, here and in the zone.
+        XCTAssertNil(owner.local.record(for: SyncRecordKey(.mediaItem, "her-1")))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply")
         owner.driver.send()
         partnerCatchesUp()
 
@@ -704,13 +704,12 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         XCTAssertEqual(partner.text(of: "her-mem"), "her words")
         XCTAssertFalse(zoneHas(.mediaItem, "her-1"), "her Mac took her photo out")
         XCTAssertTrue(zoneHas(.memory, "his-on-hers"))
-        XCTAssertNil(owner.text(of: "his-on-hers"), "the zone echoing his own save does not bring it back here")
 
-        // His Mac forgets what it set aside on a photo that is gone, and
-        // deletes nothing.
+        // His Mac deletes nothing.
         ownerReconciles()
         XCTAssertEqual(queued(owner), [])
-        XCTAssertFalse(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply")
+        XCTAssertTrue(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")), "known to be there still")
     }
 
     func testTheSameFileJoinedThenUnsharedKeepsHerWordsOnHerMac() throws {
@@ -720,6 +719,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             SyncFixtures.memory("her-words", media: "m1", text: "now for both of us")
         ])
         herPhotoJoins("m1")
+        partner.local.ownImports = ["m1"]
         partner.driver.sync()
         ownerReconciles()
         XCTAssertEqual(owner.text(of: "her-words"), "now for both of us")
@@ -731,7 +731,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         partnerCatchesUp()
 
         XCTAssertEqual(partner.text(of: "her-words"), "now for both of us", "her words on that file stay hers")
-        XCTAssertNil(owner.text(of: "her-words"))
+        XCTAssertEqual(owner.text(of: "her-words"), "now for both of us", "and stay on his photo, as the app says")
         XCTAssertEqual(server.recordCount, 0)
     }
 
@@ -1198,7 +1198,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         sharedTrips = ["t3"]
         ownerReconciles()
         owner.driver.send()
-        XCTAssertNil(owner.text(of: "his-on-hers"))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his words")
         var moved: SyncRecord = media(partner, "her-1")!
         moved["tripID"] = .reference("t3")
         moved["updatedAt"] = .date(SyncFixtures.at(60))
@@ -1472,13 +1472,18 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             "text": .string("a note under his unshared photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
         ]))
         var fromNote: SyncRecord = placeNote("his-pn", place: "Old Town", text: "his words about the place")
-        fromNote["sourceNoteID"] = .reference("his-own-note")
+        // An earlier version sent it: only new words wait for their source.
         owner.edit(fromNote)
         owner.edit(placeNote("his-pn2", place: "Old Town", text: "typed by hand"))
         ownerReconciles()
         owner.driver.send()
         XCTAssertTrue(zoneHas(.placeNote, "his-pn"))
         XCTAssertTrue(zoneHas(.placeNote, "his-pn2"))
+        fromNote["sourceNoteID"] = .reference("his-own-note")
+        owner.edit(fromNote)
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertTrue(zoneHas(.placeNote, "his-pn"), "what is there stays while the place is shared")
 
         // He unshares and the app quits before the scope update runs.
         try owner.coordinator.flush()

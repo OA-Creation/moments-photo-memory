@@ -283,6 +283,7 @@ public struct ImportedMediaMetadata: Identifiable, Equatable, Codable, Sendable 
     }
 
     public func replacing(
+        id: String? = nil,
         kind: MediaKind? = nil,
         duration: Double? = nil,
         sourceReferences: [ImportedSourceReference]? = nil,
@@ -295,7 +296,7 @@ public struct ImportedMediaMetadata: Identifiable, Equatable, Codable, Sendable 
         wallClockDate: Date? = nil
     ) -> ImportedMediaMetadata {
         ImportedMediaMetadata(
-            id: id,
+            id: id ?? self.id,
             bookmarkData: bookmarkData,
             fileName: fileName,
             contentHash: contentHash,

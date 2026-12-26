@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 
 /// The words a person just added to a memory under one photo, kept for the
@@ -68,6 +69,8 @@ public final class PlaceNote {
     public var text: String
     public var authorAccountID: String
     public var updatedAt: Date
+    /// The notes the text was made from (``SourceNotes``). It says whether
+    /// the partner may have the text, so it is never just cleared.
     public var sourceNoteID: String?
 
     public init(
@@ -90,6 +93,9 @@ public final class PlaceNote {
     public static func key(for placeName: String) -> String {
         placeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
+
+    /// The note whose Undo takes this text back, for its AI mark.
+    var aiNoteID: String? { SourceNotes.undoable(sourceNoteID) }
 }
 
 /// A memory about a whole day or a whole trip rather than one photo.
@@ -103,7 +109,19 @@ public final class CollectionMemory {
     public var authorAccountID: String
     public var createdAt: Date
     public var updatedAt: Date
+    /// The notes the text was made from (``SourceNotes``). It says whether
+    /// the partner may have the text, so it is never just cleared.
     public var sourceNoteID: String?
+
+    /// The note whose Undo takes this text back, for its AI mark.
+    var aiNoteID: String? { SourceNotes.undoable(sourceNoteID) }
+
+    /// The person changed the words: theirs now, so no Undo takes them back.
+    func rewrite(_ text: String, now: Date = .now) {
+        self.text = text
+        updatedAt = now
+        sourceNoteID = SourceNotes.kept(SourceNotes.ids(sourceNoteID))
+    }
 
     public init(
         id: String = UUID().uuidString,
@@ -126,5 +144,21 @@ public final class CollectionMemory {
 
     public var scope: NoteMemoryScope {
         NoteMemoryScope(rawValue: scopeRaw) ?? .day
+    }
+}
+
+/// The text an editor was opened on. It may be gone by the time the person is
+/// done (taken back on another device): then their words become a new one,
+/// which still names where they came from.
+struct EditedCollectionMemory: Equatable {
+    /// Nil when nothing was written yet.
+    var id: String?
+    var sourceNoteID: String?
+    /// The new text's ID, the same for every save of one editor.
+    var newID = UUID().uuidString
+
+    @MainActor
+    func find(in own: [CollectionMemory]) -> CollectionMemory? {
+        own.first { $0.id == id } ?? own.first { $0.id == newID }
     }
 }

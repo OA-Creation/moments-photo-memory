@@ -198,6 +198,10 @@ private struct PhoneSessionView: View {
         .onChange(of: storedPartnerName) { (_: String, _: String) in
             session.publishShareInboxContext()
         }
+        // Not at a launch the system makes in the background.
+        .task(id: scenePhase == .active) {
+            if scenePhase == .active { session.actions.readWordsOfLastLaunch() }
+        }
         // Back from Settings, a sign-in made there shows without a relaunch.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {

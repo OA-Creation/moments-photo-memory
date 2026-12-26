@@ -919,6 +919,11 @@ enum CrossDeviceSyncKeys {
         recentDraftPrefix + cloudIdentifier
     }
 
+    /// What sync calls the draft kept under `key`.
+    static func syncedDecisionRecordKey(forKey key: String) -> SyncRecordKey {
+        SyncRecordKey(.peopleGroup, syncedDecisionRecordID(forKey: key))
+    }
+
     static func cloudIdentifier(fromRecentDraftKey key: String) -> String? {
         guard key.hasPrefix(recentDraftPrefix) else { return nil }
         let value = String(key.dropFirst(recentDraftPrefix.count))
@@ -1524,6 +1529,8 @@ enum PreImportDraftSync {
         in context: ModelContext,
         now: Date
     ) -> Memory? {
+        // Its box is still open here: leaving that settles the draft.
+        guard !UnfinishedWords.shared.holds(CrossDeviceSyncKeys.syncedDecisionRecordKey(forKey: row.key)) else { return nil }
         guard let draft = PreImportPhotoDraft.decode(
             LibraryDecisions.decode(row.value) as? String,
             cloudIdentifier: cloudID,

@@ -183,6 +183,31 @@ final class PhoneShellUITests: PhoneUITestCase {
         XCTAssertTrue(chaptersTabBar.buttons["Chapters"].isSelected, "expanding mid-list must preserve active Chapters tab")
     }
 
+    /// With VoiceOver the bar stays open while a page scrolls, so all three
+    /// tabs stay in the accessibility tree and can be tapped.
+    func testTabBarStaysOpenWithVoiceOver() {
+        launch(more: ["-MomentsPhoneUITestVoiceOver"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        _ = expect("moments.photo", "Moments photo grid did not appear")
+        settle(0.5)
+
+        // The same drag that shrinks the bar in
+        // testNativeTabBarExpandsMidListOnUpwardScrollAndReMinimizesOnDownwardScroll.
+        let window: XCUIElement = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.8)
+
+        let tabs: XCUIElementQuery = app.tabBars.firstMatch.buttons
+        XCTAssertEqual(tabs.count, 3, "the bar shrank although VoiceOver is on")
+        for title in ["Recent", "Chapters", "Moments"] {
+            XCTAssertTrue(tabs[title].isHittable, "\(title) cannot be reached")
+        }
+        tabs["Chapters"].tap()
+        XCTAssertTrue(tabs["Chapters"].isSelected, "tapping Chapters did not open it")
+    }
+
     /// Verifies Item 111-P7 end-to-end on Apple's genuine native iOS 26 Liquid Glass `UITabBar`:
     /// - Gesture A: scrolling down to start shrinking `UITabBar` and IMMEDIATELY reversing upward
     ///   mid-shrink (no settle gap, staying mid-list nowhere near top) expands back to the 3-tab bar

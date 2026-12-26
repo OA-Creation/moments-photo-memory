@@ -64,13 +64,16 @@ public struct ChapterReadCollectionMemory: Identifiable, Equatable, Sendable {
     public let scopeKey: String
     public let text: String
     public let isOwn: Bool
+    /// Where the words came from (``SourceNotes``), for an edit of them.
+    public let sourceNoteID: String?
 
-    public init(id: String, scope: Scope, scopeKey: String, text: String, isOwn: Bool) {
+    public init(id: String, scope: Scope, scopeKey: String, text: String, isOwn: Bool, sourceNoteID: String? = nil) {
         self.id = id
         self.scope = scope
         self.scopeKey = scopeKey
         self.text = text
         self.isOwn = isOwn
+        self.sourceNoteID = sourceNoteID
     }
 }
 

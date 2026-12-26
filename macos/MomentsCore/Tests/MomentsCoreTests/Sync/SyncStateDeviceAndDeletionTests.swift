@@ -30,6 +30,25 @@ final class SyncStateDeviceAndDeletionTests: XCTestCase {
         )
     }
 
+    /// Settings saved by 1.2.0 have no list of who joined.
+    func testSettingsWithoutTheJoinedListStillOpen() throws {
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount))
+        var settings = SyncStateStore.Settings(
+            scope: .selectedTrips(["synthetic-trip"]), partnerAccountID: SyncFixtures.partnerAccount, role: .owner
+        )
+        settings.joinedParticipantIDs = ["synthetic-participant"]
+        try store.saveSettings(settings)
+        XCTAssertEqual(store.loadSettings(), settings)
+
+        let file = store.folder.appending(path: "settings.json")
+        var saved = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertNotNil(saved.removeValue(forKey: "joinedParticipantIDs"))
+        try JSONSerialization.data(withJSONObject: saved).write(to: file)
+
+        settings.joinedParticipantIDs = nil
+        XCTAssertEqual(store.loadSettings(), settings)
+    }
+
     func testForgetProgressAfterRestoreLeavesDeviceIdentityUntouched() throws {
         let idFile: URL = SyncStateStore.deviceIdentityFile(root: root)
         let deviceID: String = try SyncDeviceIdentity.load(file: idFile)

@@ -10,7 +10,7 @@ import UIKit
 
 /// Injectable `AVAudioSession` abstraction so audio-session activation, mute
 /// category switching, and polite deactivation are deterministic in unit tests.
-protocol PhoneAudioSessionBackend: AnyObject {
+protocol PhoneAudioSessionBackend: AnyObject, Sendable {
     func setCategory(
         _ category: AVAudioSession.Category,
         mode: AVAudioSession.Mode,
@@ -39,7 +39,8 @@ final class SystemPhoneAudioSessionBackend: PhoneAudioSessionBackend {
 /// owner's explicit preference: active unmuted playback uses `.playback` so real
 /// sound plays immediately, muting switches to `.ambient` + `.mixWithOthers`,
 /// and pausing/closing deactivates with `.notifyOthersOnDeactivation` so
-/// background music resumes politely.
+/// background music resumes politely. The system calls run in `AudioSessionOrder`,
+/// never on the main thread: they can take long enough to stop a page mid-swipe.
 @MainActor
 final class PhoneMediaAudioSessionController {
     static let shared = PhoneMediaAudioSessionController()
@@ -47,20 +48,32 @@ final class PhoneMediaAudioSessionController {
     static let defaultIsMuted = false
 
     private let backend: any PhoneAudioSessionBackend
+    private let order: AudioSessionOrder
+    /// What was last asked for; the system follows a moment later.
     private(set) var isActive = false
     private(set) var currentCategory: AVAudioSession.Category?
 
-    init(backend: any PhoneAudioSessionBackend = SystemPhoneAudioSessionBackend()) {
+    init(
+        backend: any PhoneAudioSessionBackend = SystemPhoneAudioSessionBackend(),
+        order: AudioSessionOrder = .shared
+    ) {
         self.backend = backend
+        self.order = order
     }
 
-    func activateForPlayback(isMuted: Bool) {
+    /// `onReady` runs once the session is on, or could not be switched on.
+    func activateForPlayback(isMuted: Bool, onReady: (@MainActor @Sendable () -> Void)? = nil) {
         applyCategory(isMuted: isMuted)
-        do {
-            try backend.setActive(true, options: [])
-            isActive = true
-        } catch {
-            MomentsLog.error(.app, "phone-audio-session-activate-failed", error: error)
+        isActive = true
+        order.enqueue { [backend] in
+            do {
+                try backend.setActive(true, options: [])
+            } catch {
+                MomentsLog.error(.app, "phone-audio-session-activate-failed", error: error)
+            }
+            if let onReady {
+                Task { @MainActor in onReady() }
+            }
         }
     }
 
@@ -73,10 +86,12 @@ final class PhoneMediaAudioSessionController {
         guard isActive else { return }
         isActive = false
         currentCategory = nil
-        do {
-            try backend.setActive(false, options: .notifyOthersOnDeactivation)
-        } catch {
-            MomentsLog.error(.app, "phone-audio-session-deactivate-failed", error: error)
+        order.enqueue { [backend] in
+            do {
+                try backend.setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                MomentsLog.error(.app, "phone-audio-session-deactivate-failed", error: error)
+            }
         }
     }
 
@@ -84,11 +99,13 @@ final class PhoneMediaAudioSessionController {
         let category: AVAudioSession.Category = isMuted ? .ambient : .playback
         let mode: AVAudioSession.Mode = isMuted ? .default : .moviePlayback
         let options: AVAudioSession.CategoryOptions = isMuted ? [.mixWithOthers] : []
-        do {
-            try backend.setCategory(category, mode: mode, options: options)
-            currentCategory = category
-        } catch {
-            MomentsLog.error(.app, "phone-audio-session-category-failed", error: error)
+        currentCategory = category
+        order.enqueue { [backend] in
+            do {
+                try backend.setCategory(category, mode: mode, options: options)
+            } catch {
+                MomentsLog.error(.app, "phone-audio-session-category-failed", error: error)
+            }
         }
     }
 }
@@ -440,6 +457,7 @@ final class PhoneVideoPlaybackController {
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var wasPlayingBeforeScrub = false
+    @ObservationIgnored private var playRequest: UInt64 = 0
     @ObservationIgnored private var isSeekInProgress = false
     @ObservationIgnored private var pendingSeek: (time: CMTime, exact: Bool)?
 
@@ -677,9 +695,15 @@ final class PhoneVideoPlaybackController {
     private func resume() {
         guard let player else { return }
         player.isMuted = isMuted
-        audioSession.activateForPlayback(isMuted: isMuted)
-        player.play()
         isPlaying = true
+        playRequest &+= 1
+        let request: UInt64 = playRequest
+        audioSession.activateForPlayback(isMuted: isMuted) { [weak self, weak player] in
+            // Paused, left or asked again while the session was switching on.
+            guard let self, let player,
+                  self.player === player, self.isPlaying, self.playRequest == request else { return }
+            player.play()
+        }
     }
 
     func attachAndPlay(item: AVPlayerItem, generation: UInt64? = nil, fallbackDuration: Double = 0) {

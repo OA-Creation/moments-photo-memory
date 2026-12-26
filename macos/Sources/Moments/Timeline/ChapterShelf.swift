@@ -997,11 +997,14 @@ final class ChapterShelf {
 
     /// Creates, updates, or deletes the local user's `CollectionMemory` for a
     /// whole day (`.day`, `yyyy-MM-dd`) or whole chapter (`.trip`, `chapterID`).
+    /// `edited` is what the editor was opened on: that text changes, not
+    /// another of theirs, which may be shared when this one is not.
     @discardableResult
     func saveCollectionMemory(
         scope: NoteMemoryScope,
         scopeKey: String,
         text: String,
+        edited: EditedCollectionMemory? = nil,
         now: Date = .now
     ) -> Bool {
         let key = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1014,7 +1017,9 @@ final class ChapterShelf {
             sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
         )
         let rows = (try? context.fetch(descriptor)) ?? []
-        let existingOwn = rows.first { AuthorNames.isLocal($0.authorAccountID) }
+        let own = rows.filter { AuthorNames.isLocal($0.authorAccountID) }
+        let existingOwn: CollectionMemory?
+        if let edited { existingOwn = edited.find(in: own) } else { existingOwn = own.first }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var savedKeys = Set<SyncRecordKey>()
@@ -1029,16 +1034,17 @@ final class ChapterShelf {
             }
         } else if let existingOwn {
             guard existingOwn.text != trimmed else { return true }
-            existingOwn.text = trimmed
-            existingOwn.updatedAt = now
+            existingOwn.rewrite(trimmed, now: now)
             savedKeys.insert(SyncRecordKey(.collectionMemory, existingOwn.id))
         } else {
             let created = CollectionMemory(
+                id: edited?.newID ?? UUID().uuidString,
                 scope: scope,
                 scopeKey: key,
                 text: trimmed,
                 authorAccountID: MomentsAccount.localID,
-                createdAt: now
+                createdAt: now,
+                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited?.sourceNoteID))
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

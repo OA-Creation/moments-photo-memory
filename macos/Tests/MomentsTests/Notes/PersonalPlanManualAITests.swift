@@ -156,7 +156,7 @@ final class PersonalPlanManualAITests: XCTestCase {
 
         // 3. Personal plan: a failing manual pass must NOT record automatic retry schedules
         //    and must preserve the existing `.model` verdict instead of overwriting with `.rules`.
-        personalTools.answer = { _, _ in
+        personalTools.answer = { _, _, _ in
             personalCalls += 1
             throw AIFailure.http(status: 503)
         }
@@ -580,7 +580,7 @@ final class PersonalPlanManualAITests: XCTestCase {
     ) -> ChapterJudgeRunner.Tools {
         var tools = ChapterJudgeRunner.Tools()
         tools.engine = { .cloud }
-        tools.answer = { prompt, _ in try await answer(prompt) }
+        tools.answer = { prompt, _, _ in try await answer(prompt) }
         tools.oneAtATime = { _ in true }
         let store = self.defaults!
         tools.decisions = { store }

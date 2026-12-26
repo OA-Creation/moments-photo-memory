@@ -79,6 +79,7 @@ final class DrawnFilmPage {
     private let player: any DrawnFilmPlaying
 
     private(set) var offer: DrawnFilmOffer?
+    @ObservationIgnored private var asks = 0
     /// An AI was connected since the page last asked.
     private(set) var justConnected = false
     /// What should change, in the person's words.
@@ -132,7 +133,13 @@ final class DrawnFilmPage {
     // MARK: Drawing
 
     func ask() async {
+        // What stood in the way before may be gone; the page looks again.
+        if offer?.readiness.passes == true { offer = nil }
+        asks += 1
+        let ask: Int = asks
         let answer: DrawnFilmOffer = await maker.offer(for: chapterID)
+        // Closed or asked again meanwhile: this is no answer any more.
+        if Task.isCancelled || ask != asks { return }
         if offer?.readiness == .noAI, answer.readiness == .ready { justConnected = true }
         offer = answer
     }
@@ -140,6 +147,8 @@ final class DrawnFilmPage {
     func start() {
         dropVideo()
         maker.start(chapterID)
+        // Back before the start, the page looks at the chapter again.
+        if screen != nil { offer = nil }
     }
 
     /// Work that stops when the iPhone locks itself, so its page keeps the

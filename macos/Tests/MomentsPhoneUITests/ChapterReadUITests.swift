@@ -590,11 +590,14 @@ final class ChapterReadUITests: PhoneUITestCase {
         // Back at the top, the same day again: it was laid out before and may
         // have been put away since.
         let cardStop2: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.2"].firstMatch
-        for _ in 0..<12 where !(cardStop2.exists && cardStop2.isHittable) {
+        // Under the floating bar at the top a stop still counts as hittable,
+        // but the tap goes to the bar.
+        func isStop2Clear() -> Bool { cardStop2.exists && cardStop2.isHittable && cardStop2.frame.minY >= topBarBottom }
+        for _ in 0..<12 where !isStop2Clear() {
             app.swipeDown(velocity: .fast)
             settle(0.3)
         }
-        XCTAssertTrue(cardStop2.isHittable, "Could not scroll back up to the route card")
+        XCTAssertTrue(isStop2Clear(), "Could not scroll the route card back out from under the top bar (stop 2: \(cardStop2.frame), topBarBottom=\(topBarBottom))")
         settle(0.8)
         // Stop 2 is still selected from before, so one tap goes to its day;
         // a second one would hide a first that did nothing.

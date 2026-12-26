@@ -38,7 +38,7 @@ enum DrawnFilmTrial {
         answer: String, shelf: DrawnFilmShelf, pace: Duration, given: @escaping @MainActor @Sendable (String) async throws -> DrawnFilmDrawing.Material
     ) -> DrawnFilmMaker {
         let app = DrawnFilmMaker.App(
-            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { chapterID in try? await given(chapterID).packet },
+            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { chapterID in try await given(chapterID).packet },
             tools: { chapterID, _ in tools(answer: answer, pace: pace) { try await given(chapterID) } },
             ended: { _, _ in }, defaults: UserDefaults(suiteName: "moments.drawnFilmTrial") ?? .standard
         )

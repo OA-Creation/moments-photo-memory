@@ -222,10 +222,7 @@ final class ThumbnailCache {
     static let shared = ThumbnailCache(
         directory: ThumbnailCache.defaultDirectory,
         photos: PhotoKitAssetSource.shared,
-        fetchOwnPreview: { @Sendable mediaID in
-            let transport = await MainActor.run { SharingController.current?.ownPreviewTransport }
-            return await transport?.fetchPreview(mediaID: mediaID)
-        },
+        fetchOwnPreview: ThumbnailCache.previewFromOwnZone,
         observeMemoryPressure: true
     )
     #else
@@ -235,6 +232,12 @@ final class ThumbnailCache {
         observeMemoryPressure: true
     )
     #endif
+    /// The small preview of one's own photo that another of one's devices put
+    /// into one's own iCloud.
+    nonisolated static let previewFromOwnZone: @Sendable (String) async -> URL? = { mediaID in
+        let transport = await MainActor.run { SharingController.current?.ownPreviewTransport }
+        return await transport?.fetchPreview(mediaID: mediaID)
+    }
     /// Maximum disk budget for cached thumbnails before background LRU eviction
     /// trims the oldest-accessed files.
     nonisolated static let defaultDiskByteLimit: Int64 = 1_024 * 1_024 * 1_024
@@ -892,11 +895,72 @@ final class ThumbnailCache {
     /// memory nor written to disk, so a pass over many photos pushes no
     /// cell's thumbnail out. Nil when no real picture could be read.
     func lookImage(for source: ThumbnailSource, width: Int, height: Int) async -> CGImage? {
+        await look(at: source, width: width, height: height, allowNetworkAccess: false)
+    }
+
+    /// The same for a chapter film the person opened, which needs a picture of
+    /// every photo its chapter shows. A photo that came from another of their
+    /// devices is found in Apple Photos by its iCloud identifier, as a cell
+    /// finds it. What is not on this device is fetched small, for at most
+    /// `patience`: from iCloud Photos, or the preview in the person's own
+    /// iCloud. Never the partner's: their previews arrive by themselves.
+    func filmImage(for photo: ThumbnailSource, width: Int, height: Int, patience: Duration) async -> CGImage? {
+        var source: ThumbnailSource = photo
+        var cloudID: String?
+        if photo.photosLocalIdentifier == nil, photo.sharedPreview == nil, photo.isOwnPhoto,
+           let identifier = photo.photosCloudIdentifier, let local = await resolveLocalIdentifier(forCloudIdentifier: identifier) {
+            cloudID = identifier
+            source = ThumbnailSource(
+                id: photo.id, photosLocalIdentifier: local, bookmark: photo.bookmark, isSyncedPhoto: photo.isSyncedPhoto,
+                photosCloudIdentifier: identifier, isOwnPhoto: true
+            )
+        }
+        let here: CGImage? = await lookImage(for: source, width: width, height: height)
+        if let here, max(here.width, here.height) >= Self.minimumSharpPhotoKitLongEdge { return here }
+        guard patience > .zero, source.isOwnPhoto, source.hasOriginal, !Task.isCancelled else { return here }
+        let known: ThumbnailSource = source
+        let gone: String? = cloudID
+        let fetched: CGImage? = await Self.within(patience) { [self] () async -> CGImage? in
+            if known.photosLocalIdentifier != nil,
+               let image = await look(at: known, width: width, height: height, allowNetworkAccess: true) { return image }
+            // Photos no longer has it under that identifier.
+            if let gone { await invalidateResolvedLocalIdentifier(forCloudIdentifier: gone) }
+            guard here == nil, !Task.isCancelled,
+                  let preview = await (fetchOwnPreview ?? Self.previewFromOwnZone)(known.id) else { return nil }
+            let own = ThumbnailSource(id: known.id, sharedPreview: preview, isSyncedPhoto: true)
+            return await look(at: own, width: width, height: height, allowNetworkAccess: false)
+        }
+        return fetched ?? here
+    }
+
+    /// Nil when `work` takes longer than `time`; it is then cancelled and not waited for.
+    private nonisolated static func within(_ time: Duration, _ work: @escaping @Sendable () async -> CGImage?) async -> CGImage? {
+        let first = AsyncStream<CGImage?> { (continuation: AsyncStream<CGImage?>.Continuation) in
+            let working = Task {
+                continuation.yield(await work())
+                continuation.finish()
+            }
+            let waiting = Task {
+                try? await Task.sleep(for: time)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                working.cancel()
+                waiting.cancel()
+            }
+        }
+        for await image in first { return image }
+        return nil
+    }
+
+    private func look(at source: ThumbnailSource, width: Int, height: Int, allowNetworkAccess: Bool) async -> CGImage? {
         let edition = editions.count(of: source.id)
         let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
         let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")
         let work = Task.detached(priority: .utility) { () async -> (image: CGImage, isFinal: Bool)? in
-            await Self.load(source: source, photos: photoKit, diskURL: diskURL, width: width, height: height)
+            await Self.load(
+                source: source, photos: photoKit, diskURL: diskURL, width: width, height: height, allowNetworkAccess: allowNetworkAccess
+            )
         }
         let result = await withTaskCancellationHandler {
             await work.value

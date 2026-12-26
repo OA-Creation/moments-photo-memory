@@ -31,6 +31,10 @@ A session that runs anything on this Mac reads this file first.
   Use in-memory stores or temporary folders, leave nothing in `~/Library`, never start the owner's own copy of the app, and never run a program with a window under a fake home folder.
   Only `scripts/sharing_lab.py` and its helper use the sharing lab's folders.
 - Install into /Applications only when the owner asks for that build.
+- **A test build is always recognisable.** The build names it by itself: "Moments 测试版 <version> (<commit count>)" on the Mac, "Moments 测试版" on the iPhone with the numbers in Settings › About.
+  Never pass another name, rename the file or raise `CFBundleVersion` (that 1 keeps the updater off); only the release path sets the plain "Moments".
+- **Remove a test build when its test ends**: the app you built or copied, on the Mac, in the virtual machine or on the owner's iPhone, and its build products.
+  Never remove `/Applications/Moments.app`, a library, logs, reports or pictures, or an app you cannot tell is a test build; ask instead.
 - Logs, screenshots and drafts stay in the gitignored `local-data/`; report only failures and totals.
 
 ## What to run

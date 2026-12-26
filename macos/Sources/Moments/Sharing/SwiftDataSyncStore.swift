@@ -113,6 +113,10 @@ final class SwiftDataSyncStore: SyncLocalStore {
         )
     }
 
+    /// With one partner, on both people's devices: this person's memories stay in
+    /// the library when the other person's photo they are on leaves it (`SyncCoordinator.isOwnText`).
+    var keepsOwnMemoriesWithoutPhoto = false
+
     private var lastSharedRead: (id: UUID, orphans: UInt64, scope: SharingScope?)?
 
     /// Call immediately after resolving the current scope. Never reuse a
@@ -442,7 +446,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             batchLookupIndex: activeBatchLookupIndex,
             defaultDailyCircleID: activeDailyCircleID,
             dailyCirclesEnabled: dailyCirclesEnabled(),
-            coupleRitualsEnabled: coupleRitualsEnabled()
+            coupleRitualsEnabled: coupleRitualsEnabled(),
+            keepsOwnMemoriesWithoutPhoto: keepsOwnMemoriesWithoutPhoto
         )
     }
 
