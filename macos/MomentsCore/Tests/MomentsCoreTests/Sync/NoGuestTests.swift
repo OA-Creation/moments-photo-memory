@@ -33,7 +33,7 @@ final class NoGuestTests: XCTestCase {
         all.sharedStore = { device in
             try PartnerZoneView(library: device.library, currentAccountID: device.account, partnerAccountID: device.other, guests: .none, brought: list(device), everything: { [weak device] in device?.rows ?? [] })
         }
-        all.ownRegistry = { SyncDeviceRegistry(file: $1, deviceID: $0.id, platform: "macOS", appVersion: "x", reads: SyncFormat.newest(in: .own), wants: SyncFormat.current) }
+        all.ownRegistry = { SyncDeviceRegistry(file: $1, deviceID: $0.id, platform: "macOS", appVersion: "x", reads: SyncFormat.newest(in: .own)) }
         all.connect = { $0.own.coordinator.marks = list($0) }
         all.wrote = { device, row in list(device).wrote(row, me: device.account) { device.library.record(for: $0) } }
         all.look = { _ = list($0).look($0.rows, me: $0.account) }

@@ -302,19 +302,6 @@ pair of iCloud regions (iCloud in China mainland is operated separately). If
 the lab's two accounts are in two different regions and a step fails only
 there, try two accounts in one region before reading it as a bug in Moments.
 
-## To find out: does a save that leaves a field out keep it
-
-Not run yet. "Raising the sync format" in `docs/architecture.md` and the marks of per-person sharing (`restsOn` there) work either way: without a guest nothing hangs on the field, and with one version 1.2.1 can no longer write there.
-It needs `restsOn` in the Development schema first, which the owner has to agree to. Only the lab's test accounts, never a real one.
-
-1. Mac A, a build with `restsOn`: write words on a photo and a description of its place. Read both records back from `moments-own` and note `restsOn`.
-2. Mac B on the same test account, version 1.2.1: wait for both, change the place's description and the words, let it send.
-3. Read both records again: is `restsOn` still there, with the old value, and is the text the new one?
-4. Update Mac B to the build with `restsOn`: words and description count as free of guests, whether the field was kept or not, since version 1.2.1 wrote them in format 1.
-5. Once more with the same words changed on Mac B after the update: `restsOn` must not have been cleared by its first edit.
-
-Write the answer here and in "Raising the sync format".
-
 ## The invitation link (`invite-link`)
 
 `scripts/sharing_lab.py run --scenario invite-link` checks the link itself, with the partner's account never given to the owner's app:

@@ -153,6 +153,13 @@ final class SharedPeopleWorld {
         addPhoto("h0", trip: "h", on: theirs[Self.host]!)
         for index in 0..<4 { addPhoto("p\(index)", trip: "t\(index / 2)", place: "home", on: mine[0]) }
         write(place("home", by: Self.me), on: mine[0])
+        // Texts from before the update: the list begins with them.
+        write(chapterText(id: "text-before", scope: "trip", key: "t0", source: nil, by: mine[0]), on: mine[0])
+        if let words = placeNote(id: "place-before", source: "before", on: mine[0].library.record(for: SyncRecordKey(.mediaItem, "p0"))!, by: mine[0]) { write(words, on: mine[0]) }
+        let file = mine[0].folder.appendingPathComponent(BroughtByOthers.fileName)
+        try? FileManager.default.removeItem(at: file)
+        mine[0].list = BroughtByOthers(file: file)
+        mine[0].list.begin(mine[0].rows, me: Self.me, everHadGuests: false)
     }
 
     func device(of person: String) -> Device { theirs[person]! }
@@ -185,7 +192,7 @@ final class SharedPeopleWorld {
         coordinator.coupleRitualsEnabled = { true }
         if isOwn {
             coordinator.marks = device.list
-            coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: device.id, platform: "macOS", appVersion: "new", reads: SyncFormat.newest(in: .own), wants: SyncFormat.current)
+            coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: device.id, platform: "macOS", appVersion: "new", reads: SyncFormat.newest(in: .own))
         }
         return End(zone, device.account, coordinator, token: device.tokens[id] ?? 0, guestView: guestView, partnerView: partnerView)
     }
@@ -470,18 +477,6 @@ final class SharedPeopleWorld {
         return "sent by a device set up anew, \(key.type)"
     }
 
-    /// Another device of mine, with version 1.2.x, is in use: it reads format 1
-    /// alone, and hands today's partner whatever the own zone gives it.
-    func oldDevice(isUpdated: Bool) {
-        let reads = isUpdated ? SyncFormat.guests : SyncFormat.current
-        let entry = SyncDeviceRegistration(deviceID: Self.oldID, platform: "iOS", appVersion: isUpdated ? "new" : "1.2.1", reads: reads, writes: 1, lastSeen: F.at(clock))
-        _ = own.server.saveDevice(entry, systemFields: own.server.deviceEntries(since: 0)?.first { $0.recordName == entry.recordName }?.systemFields, now: F.at(clock))
-        isOldAround = !isUpdated
-    }
-    private static let oldID = UUID().uuidString
-    private(set) var isOldAround = false
-    private var hasMovedOn: Bool { SyncRecordType.allCases.contains { own.server.records(of: $0).contains { SyncFormat.format(of: $0) > SyncFormat.current } } }
-
     private func checkOwnZone(from device: Device) {
         guard let (changes, token) = own.server.changes(since: own.checked) else { return }
         own.checked = token
@@ -495,7 +490,7 @@ final class SharedPeopleWorld {
             if row.type == .trip, !isNewer, let cover = row.string("splitOverrideDayKeys") {
                 for (photo, people) in copies where cover.contains("\"\(photo)\"") && people.isDisjoint(with: [Self.me, Self.partner]) { leaks.append("version 1.2.x can read a cover that names \(photo)") }
             }
-            if isNewer, isAlone || isOldAround { leaks.append("the own zone moved on though \(isAlone ? "there is no guest" : "an old device is in use")") }
+            if isNewer, isAlone { leaks.append("the own zone moved on though there is no guest") }
         }
     }
 
@@ -754,27 +749,6 @@ final class SharedPeopleWorld {
         own.server.records(of: .collectionMemory).min { $0.id < $1.id }.map { SyncRecordKey(.collectionMemory, $0.string(SyncSchema.idField) ?? $0.id) }
     }
 
-    /// Another device of mine, with version 1.2.x: it adds to a description of
-    /// a place, or to a chapter's text, from a note on a photo of the partner's, and knows no marks.
-    func oldVersionEdits(_ type: SyncRecordType = .placeNote) -> SyncRecordKey? {
-        guard let row = own.server.records(of: type).min(by: { $0.id < $1.id }), let photo = zones[Self.partner]!.server.records(of: .mediaItem).filter({ $0.string("ownerAccountID") == Self.partner }).min(by: { $0.id < $1.id }) else { return nil }
-        // It stops syncing once it met a newer format.
-        guard !hasMovedOn else { return nil }
-        let key = SyncRecordKey(type, row.string(SyncSchema.idField) ?? row.id), note = SyncRecordKey(.photoNote, "old-\(Int(clock))")
-        facts[note] = Fact(maker: Self.me, copyOf: Self.partner)
-        photoOf[note] = SyncRecordKey(.mediaItem, photo.string(SyncSchema.idField) ?? photo.id)
-        var edited = row
-        let text = (row.string("text") ?? "") + "; old version at \(Int(clock))"
-        edited["text"] = .string(text)
-        edited["sourceNoteID"] = .reference(note.id); edited["updatedAt"] = .date(F.at(clock))
-        if !own.server.keepsUnnamedMarks { edited.fields[SyncSchema.restsOnField] = nil }
-        facts[key]?.about.append(note)
-        grew(key, to: text, from: row.string("text"))
-        let name = SyncRecordName.make(type: type, id: row.id)
-        _ = own.server.save(edited, recordName: name, systemFields: own.server.read(name)?.fields)
-        return key
-    }
-
     func album(id: String, photos: [String], by device: Device) -> [SyncRecord] {
         [SyncRecord(type: .userGroup, id: id, fields: ["name": .string("album"), "kindRaw": .string("album"), "ownerAccountID": .string(Self.alias), "createdAt": .date(F.at(clock)), "updatedAt": .date(F.at(clock))])]
             + photos.map { SyncRecord(type: .userGroupItem, id: id + ":" + $0, fields: ["groupID": .reference(id), "mediaID": .reference($0), "addedBy": .string(Self.alias), "excluded": .bool(false), "addedAt": .date(F.at(clock))]) }
@@ -836,7 +810,6 @@ final class SharedPeopleWorld {
         for device in devices { (device.isOnline, device.isOff) = (true, false) }
         for device in mine where device.readableList != nil { _ = try breakOrMendList(device) }
         for zone in zones.values { zone.server.isReachable = true }
-        if isOldAround { oldDevice(isUpdated: true) }
         // Twice nothing new: what a pass learned at its end goes in the next.
         var last = -1, quiet = 0
         for round in 0..<16 {

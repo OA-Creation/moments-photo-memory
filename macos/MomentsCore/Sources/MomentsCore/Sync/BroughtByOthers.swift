@@ -32,8 +32,6 @@ public final class BroughtByOthers: @unchecked Sendable {
     /// Of this person's own words, by the name of their key (``WordMark``).
     private var marks: [SyncRecordKey: WordMark] = [:]
     private var hasBegun = false, wasOwnZoneRead = false, hasMissed = false, hadGuests = false
-    /// Today's partner, as the view of their zone says.
-    private var partner: String?
     /// What sees the zones that are open on this device.
     private var views: [Weak] = []
     /// Lines not on disk yet, and where the last whole one there ends.
@@ -343,31 +341,9 @@ public final class BroughtByOthers: @unchecked Sendable {
         }
     }
 
-    func isShared(withPartner account: String?) { lock.withLock { partner = account } }
-
-    /// Whether a record may go only where every device knows of guests
-    /// (``SyncFormat/guests``): one that does not hands all it gets to today's partner.
-    func needsNewFormat(_ record: SyncRecord, me: String) -> Bool {
-        lock.withLock {
-            let isReadable = read()
-            guard hadGuests else { return false }
-            let plain: Set<String> = [me, SyncAccountMap.localAlias, Self.old, Self.unknown, partner ?? Self.old]
-            func isGuests(_ key: SyncRecordKey) -> Bool { makers[key.description].map { !$0.isSubset(of: plain) } ?? !isReadable }
-            // Somebody's tag, or one put on by them, on this person's photo, and what points at a photo or chapter of theirs.
-            if [.tag, .mediaTag, .userGroupItem].contains(record.type), !isMarked(record, me) { return record.maker.map { !plain.contains($0) } ?? isGuests(record.key) }
-            if record.type == .trip {
-                let days = record.string("splitOverrideDayKeys")
-                if GuestZoneView.cover(days, mayName: { !isGuests(SyncRecordKey(.mediaItem, $0)) }) != days { return true }
-                return record.string("mergeOverrideID").map { isGuests(SyncRecordKey(.trip, $0)) } == true
-            }
-            for field in record.type.spec.references where field.target == .trip && record.type != .mediaItem {
-                if let trip = record.string(field.name), isGuests(SyncRecordKey(.trip, trip)) { return true }
-            }
-            guard isMarked(record, me) else { return false }
-            guard isReadable, let mark = marks[record.key] else { return true }
-            return !mark.isKnown || !mark.on.isSubset(of: plain)
-        }
-    }
+    /// Whether there is or was a guest: the own zone is then written for
+    /// devices that know guests (``SyncFormat/guests``).
+    var hasGuests: Bool { lock.withLock { _ = read(); return hadGuests } }
 
     /// This person's words about chapters of people whose guest they are, by
     /// ID. They go into no zone but the own one, which has not that chapter.
@@ -388,6 +364,8 @@ public final class BroughtByOthers: @unchecked Sendable {
                 hadGuests = true
                 unsaved += line(Line(key: Line.guests))
             }
+            // They may have been written while the list could not be read.
+            if hasMissed, hadGuests { for (key, mark) in marks where WordMark.grows(key.type) && mark.isKnown { var mark = mark; mark.isSure = false; set(mark, key) } }
             noteUnknown(records, me)
             hasBegun = true
             unsaved += line(Line(key: Line.begun))
@@ -436,7 +414,20 @@ public final class BroughtByOthers: @unchecked Sendable {
         guard read(), let mark = marks[record.key], mark.on != [Self.old], let wire = mark.wire(for: record) else { return false }
         return wire != mark.inOwnZone
     } }
-    func wire(for record: SyncRecord) -> String? { lock.withLock { read() ? marks[record.key]?.wire(for: record) : nil } }
+    /// Without a mark to go by, a text that grows says that it is in doubt: a
+    /// save that leaves the field out may leave there what was said of other words.
+    func wire(for record: SyncRecord) -> String? {
+        lock.withLock {
+            if read(), hadGuests, marks[record.key] == nil, record.type == .memoryRevision,
+               let text = GuestZoneView.restsOn(record).lazy.compactMap({ self.marks[$0] }).first {
+                // Syncing made it of two edits just now. The text's mark is joined from both.
+                set(WordMark(on: text.on, isSure: text.isKnown, source: WordMark.source(record)), record.key)
+                try? write()
+            }
+            if read(), let mark = marks[record.key] { return mark.wire(for: record) }
+            return hadGuests && WordMark.grows(record.type) ? WordMark(isSure: false).wire(for: record) : nil
+        }
+    }
     /// The own zone took a save, and has this mark now.
     func wasSent(_ key: SyncRecordKey, mark wire: String?) {
         lock.withLock {

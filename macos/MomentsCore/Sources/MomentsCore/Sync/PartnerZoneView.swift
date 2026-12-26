@@ -87,7 +87,6 @@ public final class PartnerZoneView: SharedZoneView {
     ) throws {
         // Today's partner alone never waits for the list.
         try super.init(library: library, currentAccountID: currentAccountID, otherAccountID: partnerAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything, isAlone: guests.accountIDs.isEmpty)
-        brought.isShared(withPartner: partnerAccountID)
         if !guests.accountIDs.isEmpty { brought.guestsBegan() }
     }
 

@@ -39,11 +39,9 @@ public enum SyncFormat {
     /// (see the sync format sample tests).
     public static let current = 1
 
-    /// The format of the own zone once it holds something that rests, or may
-    /// rest, on a guest. Versions that read only ``current`` know no guests:
-    /// they would hand it to today's partner, and delete words about a host's
-    /// chapter. Without a guest nothing is ever written in it, and no other
-    /// zone has it.
+    /// The format of the own zone from the first guest on, at once: a device
+    /// that reads only ``current`` stops there and asks for the update. It knows
+    /// no guests, and would hand their things to today's partner.
     public static let guests = 2
 
     /// The newest format this build reads in a zone.
@@ -106,8 +104,7 @@ public struct SyncFormatDecision: Equatable, Sendable {
 public enum SyncFormatGate {
     /// - Parameters:
     ///   - reads: the newest format this build reads (and writes).
-    ///   - wants: the newest format anything here needs, `reads` if nil. A
-    ///     zone does not move on for less.
+    ///   - needed: the format to write whatever the others read, nil to go by them.
     ///   - oldestWritable: the oldest format this build can still write.
     ///   - ownDeviceID: this device, whose own entry in `devices` is not
     ///     counted as another device.
@@ -116,7 +113,7 @@ public enum SyncFormatGate {
     ///     has met in the zone, read or refused.
     public static func decide(
         reads: Int = SyncFormat.current,
-        wants: Int? = nil,
+        needed: Int? = nil,
         oldestWritable: Int = SyncFormat.oldestWritable,
         ownDeviceID: String,
         devices: [SyncDeviceRegistration],
@@ -131,9 +128,9 @@ public enum SyncFormatGate {
             return SyncFormatDecision(writeFormat: nil, zoneFormat: zoneFormat)
         }
         let others = devices.filter { $0.deviceID != ownDeviceID && $0.isActive(now: now, window: activeWindow) }
-        let everyoneReads = others.reduce(min(wants ?? reads, reads)) { min($0, $1.reads) }
+        let everyoneReads = needed.map { min($0, reads) } ?? others.reduce(reads) { min($0, $1.reads) }
         let write = max(zoneFormat, everyoneReads, oldestWritable)
-        let heldBackBy = others.filter { $0.reads < min(wants ?? reads, reads) && $0.reads >= write }.sorted { $0.deviceID < $1.deviceID }
+        let heldBackBy = needed != nil ? [] : others.filter { $0.reads < reads && $0.reads >= write }.sorted { $0.deviceID < $1.deviceID }
         return SyncFormatDecision(writeFormat: write, zoneFormat: zoneFormat, heldBackBy: heldBackBy)
     }
 }

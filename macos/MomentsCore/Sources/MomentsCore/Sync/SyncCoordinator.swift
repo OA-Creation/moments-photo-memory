@@ -204,7 +204,11 @@ public final class SyncCoordinator {
     public var ownZone: OwnZoneView?
     /// For the own zone: whom this person's words rest on (``WordMark``). It
     /// goes with them there, and is noted as they come.
-    public var marks: BroughtByOthers?
+    public var marks: BroughtByOthers? { didSet { setOwnFormat() } }
+    private func setOwnFormat() {
+        guard space == .own else { return }
+        formats?.neededFormat = { [weak marks] in marks?.hasGuests == true ? SyncFormat.guests : SyncFormat.current }
+    }
     /// Whether the transport has to read the whole own zone once, apart from
     /// its token, and hand each record to ``noteMark(_:)``. A read that stops
     /// partway begins again. ``wholeOwnZoneWasRead()`` ends it.
@@ -585,7 +589,7 @@ public final class SyncCoordinator {
     /// ``saveConflicted(_:serverRecord:recordName:systemFields:)`` return
     /// nil, and ``SyncDeviceRegistry/needsUpdate`` is then set). The device
     /// entries themselves go to the registry, not through here.
-    public var formats: SyncDeviceRegistry?
+    public var formats: SyncDeviceRegistry? { didSet { setOwnFormat() } }
 
     /// The trips the saved settings share, for the time before the first
     /// scope after launch and while catching up after a restore (no scope is
@@ -3108,15 +3112,6 @@ public final class SyncCoordinator {
         ownerShare && (ownerSaveKeys == nil || ownerScopeIsCurrent?() == false)
     }
 
-    /// Whether a save for the own zone rests on a guest, or may, and a device
-    /// in use there would not know (``SyncFormat/guests``). It stays queued.
-    private func waitsForFormat(_ key: SyncRecordKey, now: Date) -> Bool {
-        guard space == .own, let marks, let formats,
-              let record = local.record(for: key), marks.needsNewFormat(record, me: accounts.currentAccountID) else { return false }
-        formats.want(SyncFormat.guests)
-        return (formats.writeFormat(now: now) ?? 0) < SyncFormat.guests
-    }
-
     private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
         let waiting = awaitingOwnerScope
@@ -3129,7 +3124,7 @@ public final class SyncCoordinator {
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
-                || unfinishedWords?.holds($0, now: now) == true || waitsForFormat($0, now: now)
+                || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
     }
 
@@ -3201,8 +3196,6 @@ public final class SyncCoordinator {
         // parent is no longer allowed either.
         _ = discardIgnoredPending()
         var queued = sendableChanges(limit: limit, now: now, deletesOnly: deletesOnly)
-        // What waits there may have moved the zone on to a newer format.
-        if let formats { format = formats.writeFormat(now: now) }
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             let deletes = queued.filter { $0.operation == .delete }
@@ -3281,7 +3274,7 @@ public final class SyncCoordinator {
                     discardPending(change.key)
                     continue
                 }
-                guard holdLocalSave?(change.key) != true, !waitsForFormat(change.key, now: now) else { continue }
+                guard holdLocalSave?(change.key) != true else { continue }
                 // Asked again after the words were read: writing may have
                 // started since the queue was looked through.
                 if unfinishedWords?.holds(change.key, now: now) == true { continue }

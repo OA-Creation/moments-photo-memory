@@ -408,10 +408,10 @@ Change one only with the owner's answer.
 ## Raising the sync format
 
 - A new synced field or record type needs nothing more: older versions skip it, and CloudKit is expected to keep a field when an older version saves the record without it.
-  Until the sharing lab has confirmed that on the real service, don't rely on a new field surviving such a save.
-- A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat.current` in `MomentsCore/Sync/SyncFormat.swift`), ships with code that can still write the format below while a device in use reads only that one, and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged, and write unchanged every sample of a format it can still write (`SyncFormat.oldestWritable` and up).
-- Each device lists itself in every zone it syncs, and the zone moves to a newer format only once every device that synced in the last 30 days reads it; a device that meets a format it cannot read stops syncing and asks to be updated.
-  Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before `SyncFormat.current` first goes above 1, or an own zone moves to `SyncFormat.guests`, ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
+  Nobody has confirmed that on the real service: don't rely on a new field surviving such a save.
+- A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat` in `MomentsCore/Sync/SyncFormat.swift`) and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged. A device that meets a format it cannot read stops syncing, keeps what it has to send and asks to be updated.
+- **Until others than the owner and their partner use the app, that is enough:** old and new versions need not work side by side, and nothing is built, tested or reviewed for it (the owner's decision, 2026-12-26; it ends when the owner says that others have begun). What the two already have still survives every update.
+  From then on a raise also ships with code that can write the format below, and the zone moves to the newer one only once every device that synced in the last 30 days reads it. `SyncFormatGate` does that already for `SyncFormat.current`; `SyncFormat.guests` does not wait.
 
 ## Who gets what when several people share
 
@@ -422,14 +422,14 @@ Each person has a zone of their own with the owner. `PartnerZoneView` (today's p
 - **Texts that grow go to no guest, by their type:** descriptions of places and chapters, and their earlier versions (`GuestZoneView.isForNoGuest`). They grow from notes on several people's photos, so nothing but their whole history could say whose they are. Today's partner gets them while nothing of a guest is under them.
 - **Whom one's own words rest on is said by the device that writes them, and never worked out by another.** `BroughtByOthers` keeps it on disk as a mark (`WordMark`); the record carries it as `restsOn`, encrypted, in the own zone only. It is no field of `SyncSchema`'s specs, so no library, digest, shared or guest zone has it (`WordMarkTests`, `CloudKitRecordCodingTests`).
   A growing text has one mark for all it ever said: joined, never lowered by an edit, a new name or a version brought back. A heart, a tag or a place in an album counts for the copy it was put on last (`put`). All other types name what they are on once and for good (`testNothingElseCanRestOnSomethingNewByAnEdit`).
-- **What rests, or may rest, on a guest is in the own zone in sync format 2** (`SyncFormat.guests`), and waits on its device until every own device in use reads that. Versions up to 1.2.1 read only format 1: they would hand such words to today's partner, and delete words about a host's chapter. So a record in format 1 without a mark has no guest under it. No other zone has format 2, and without a guest the own zone never gets it (`GuestsFormatTests`).
+- **From the first guest or host on, the own zone is written in sync format 2** (`SyncFormat.guests`), and never without one. A version up to 1.2.1 knows no guests and would hand their things to today's partner: it stops there and asks for the update, and what it had to send goes after that (`GuestsFormatTests`). So a record in format 1 without a mark has no guest under it. No other zone has format 2.
 - **Doubt** is left only where a device's own list was lost or its library was put back. Words in doubt go to nobody new, not to the partner either; what has them keeps them. The own zone's mark settles it, for a growing text only if the words are the same.
 - **Words about a host's chapter** go into the own zone and to no host (`BroughtByOthers.wordsAboutHosts`).
 - **Without a guest nothing changes:** `NoGuestTests` compares whole days with what version 1.2.1 gives for them.
 - **`restsOn` is not in Production yet,** so it is switched off (`SyncSchema.hasRestsOnField`), and `GuestSharingFlag` can't go on before it is there.
 - **After the update the own zone is read whole once,** because older versions dropped the marks they read. Until a read got to its end, everything counts as in doubt, and an interrupted one begins again.
 - **A photo that is missing here is no reason to take words out of a host's zone:** it may be on its way, or in their chapter on another device. A photo that is here and was made private, or went to a chapter the host does not have, takes its words out with it.
-- The random days of `SharedPeopleModelTests` play six devices of five people with crashes, restores, unreadable lists and an old version, and compare every zone with who made what.
+- The random days of `SharedPeopleModelTests` play six devices of five people with crashes, restores, unreadable lists and texts from before the update, and compare every zone with who made what.
 
 ## What the iPhone may write
 

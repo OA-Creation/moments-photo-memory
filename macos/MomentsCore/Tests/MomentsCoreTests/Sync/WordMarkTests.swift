@@ -61,7 +61,7 @@ final class WordMarkTests: XCTestCase {
             world.delete(SyncRecordKey(.photoNote, "n"), on: device, clearsPointers: true)
             try round(world, 4)
             XCTAssertNotNil(world.mine[0].library.record(for: SyncRecordKey(.collectionMemory, "c")))
-            for person in [W.partner] + W.guests { XCTAssertEqual(world.zones[person]!.server.records(of: .collectionMemory).count, 0, person) }
+            for person in [W.partner] + W.guests { XCTAssertEqual(world.zones[person]!.server.records(of: .collectionMemory).filter { $0.id != "text-before" }.count, 0, person) }
             XCTAssertEqual(world.leaks, [])
         }
     }
@@ -144,6 +144,51 @@ final class WordMarkTests: XCTestCase {
         reader.arrived(text, mark: clean, from: .ownZone(format: 2), here: nil)
         reader.arrived(text, mark: try XCTUnwrap(doubtful.wire(for: text)), from: .ownZone(format: 2), here: text)
         XCTAssertEqual(people(reader, text, library), [BroughtByOthers.doubt])
+    }
+
+    /// A device that can't read its list adds a guest's note to a text the own zone knows as
+    /// clean. Neither my other device nor this one, once it can read it again, takes the new words for clean.
+    func testATextChangedWhileTheListWasUnreadableIsInDoubt() throws {
+        for keepsUnnamedMarks in [true, false] {
+            let world = W(), device = world.mine[0], day = SyncRecordKey(.collectionMemory, "day")
+            world.own.server.keepsUnnamedMarks = keepsUnnamedMarks
+            func round(_ times: Int) throws { for _ in 0..<times { world.clock += 5; for device in world.devices { try world.pass(device) } } }
+            try round(2)
+            world.addPhoto("g", trip: "t0", on: world.device(of: x))
+            world.write(world.chapterText(id: "day", scope: "day", key: "2023-11-14", source: nil, by: device), on: device)
+            try round(3)
+            XCTAssertEqual(world.mine[1].list.mark(of: day)?.isKnown, true)
+
+            XCTAssertTrue(try world.breakOrMendList(device))
+            world.write(world.note(id: "gn", on: "g", by: device), on: device)
+            for (text, source) in [("with a guest's words", SyncValue.reference("gn")), ("changed once more", nil)] as [(String, SyncValue?)] {
+                world.clock += 1
+                var row = device.library.record(for: day)!
+                row["text"] = .string(text); row.fields["sourceNoteID"] = source; row["updatedAt"] = .date(F.at(world.clock))
+                world.write(row, on: device)
+            }
+            try world.pass(device)
+            try world.pass(world.mine[1])
+            XCTAssertEqual(world.mine[1].library.record(for: day)?.string("text"), "changed once more")
+            _ = try world.breakOrMendList(device)
+            try round(4)
+            for mine in world.mine { XCTAssertEqual(mine.list.mark(of: day)?.isKnown, false) }
+            XCTAssertFalse(world.zones[W.partner]!.server.records(of: .collectionMemory).contains { $0.string("text") == "changed once more" })
+            XCTAssertEqual(world.leaks, [])
+        }
+    }
+
+    /// Syncing makes a version of the words that lose, and sends it before anybody looks. It is as sure as its text.
+    func testAVersionMadeBySyncingIsAsSureAsItsText() {
+        for wire in [clean, #"{"on":["acct-xena"]}"#, #"{"on":[],"unsure":true}"#] {
+            let (list, _) = list([]), text = chapterText(at: 50)
+            list.guestsBegan()
+            list.arrived(text, mark: wire, from: .ownZone(format: 2), here: nil)
+            let version = SyncRecord(type: .memoryRevision, id: "v", fields: ["memoryID": .reference("c"), "text": .string("lost"), "editedBy": .string(me)])
+            _ = list.wire(for: version)
+            XCTAssertEqual(list.mark(of: version.key)?.on, list.mark(of: text.key)?.on)
+            XCTAssertEqual(list.mark(of: version.key)?.isKnown, list.mark(of: text.key)?.isKnown)
+        }
     }
 
     /// After a restore only the own zone can say what is under a text, and

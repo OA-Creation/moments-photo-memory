@@ -1,157 +1,150 @@
 import XCTest
 @testable import MomentsCore
 
-/// A device of mine that knows no guests (version 1.2.x) shares the own zone
-/// with new ones. It would hand all it gets to today's partner, and delete
-/// words about a host's chapter, so what may rest on a guest is written in a
-/// format it refuses (``SyncFormat/guests``), once every device in use reads that.
-/// The old device here is the package's coordinator without marks and guests;
-/// v1.2.1's own package did the same in a run of its own.
+/// From the first guest on, my own zone is written in a format that a device
+/// knowing no guests refuses (``SyncFormat/guests``): it would hand all it gets
+/// to today's partner. It stops, and asks for the update.
+/// The old device here is the package's coordinator without marks and guests.
 final class GuestsFormatTests: XCTestCase {
     private typealias F = SyncFixtures
     private typealias W = SharedPeopleWorld
-    private let x = "acct-xena"
 
     private func round(_ world: W, _ times: Int = 1) throws { for _ in 0..<times { world.clock += 5; for device in world.devices { try world.pass(device) } } }
 
     /// The old device, with the own zone and `moments-shared`.
     private final class Old {
-        let library = InMemorySyncLocalStore(), own: InMemorySyncDriver, shared: InMemorySyncDriver, folder = F.temporaryFolder()
+        let library = InMemorySyncLocalStore(), folder = F.temporaryFolder(), id = UUID().uuidString
         let accounts = SyncAccountMap(currentAccountID: W.me, partnerAccountID: W.partner)
-        var now = 0.0
+        private var own: InMemorySyncDriver, shared: InMemorySyncDriver
 
         init(_ world: W) throws {
             library.deletesAlongAsTheAppDoes = true
             try SyncStateStore(folder: folder).saveSettings(.init(scope: .selectedTrips(world.scope[W.partner]!), partnerAccountID: W.partner, role: .owner, zoneOwnerName: nil))
-            let (library, folder, accounts) = (library, folder, accounts)
+            let (library, folder, accounts, id) = (library, folder, accounts, id)
             func end(_ zone: W.Zone, _ space: SyncSpace) throws -> InMemorySyncDriver {
                 let state = try SyncStateStore(folder: space == .own ? SyncStateStore.engineFolder(accountFolder: folder, space: .own) : SyncStateStore.engineFolder(accountFolder: folder, role: .owner))
                 let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: space, local: library)
                 coordinator.coupleRitualsEnabled = { true }
-                coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: UUID().uuidString, platform: "iOS", appVersion: "1.2.1", reads: 1)
+                if space == .own { coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, platform: "iOS", appVersion: "1.2.1", reads: 1) }
                 return InMemorySyncDriver(coordinator: coordinator, server: zone.server)
             }
             own = try end(world.own, .own)
             shared = try end(world.zones[W.partner]!, .shared)
-            shared.coordinator.ownZoneVersion = { [own] in own.coordinator.state.base(for: $0) }
-            shared.coordinator.otherZonesHold = { [own] in own.coordinator.isInZone($0) }
-            own.coordinator.otherZonesHold = { [shared] in shared.coordinator.isInZone($0) }
-            SyncCoordinator.join(shared: shared.coordinator, own: own.coordinator)
+            let (mine, ours) = (own.coordinator, shared.coordinator)
+            ours.ownZoneVersion = { [weak mine] in mine?.state.base(for: $0) }
+            ours.otherZonesHold = { [weak mine] in mine?.isInZone($0) == true }
+            mine.otherZonesHold = { [weak ours] in ours?.isInZone($0) == true }
+            SyncCoordinator.join(shared: ours, own: mine)
         }
         deinit { try? FileManager.default.removeItem(at: folder) }
 
-        func pass(_ world: W) {
-            now = world.clock
-            for driver in [own, shared] { driver.fetch(); driver.coordinator.settleDroppedAfterFetch { _ in false } }
-            let rows = Array(library.records.values), trips = world.scope[W.partner]!
-            let keys = OwnZoneScope(accounts: accounts, coupleRitualsEnabled: true).includedKeys(records: rows)
+        private func passOwn(at clock: Double) {
+            own.fetch(); own.coordinator.settleDroppedAfterFetch { _ in false }
+            let rows = Array(library.records.values), abroad = own.coordinator.marks?.wordsAboutHosts ?? []
+            let keys = OwnZoneScope(accounts: accounts, wordsAboutHosts: abroad, coupleRitualsEnabled: true).includedKeys(records: rows)
             own.coordinator.releaseHolds(outside: keys); own.coordinator.updateSharedKeys(keys)
-            own.coordinator.reconcile(localRecords: rows.filter { keys.contains($0.key) }); own.send(now: F.at(now))
-            shared.coordinator.reconcileSharedSnapshot(rows, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: rows, coupleRitualsEnabled: true), memoryChanges: nil)
-            shared.send(now: F.at(now))
+            own.coordinator.reconcile(localRecords: rows.filter { keys.contains($0.key) })
+            own.send(now: F.at(clock))
+        }
+
+        func pass(_ world: W) {
+            passOwn(at: world.clock)
+            shared.fetch(); shared.coordinator.settleDroppedAfterFetch { _ in false }
+            let rows = Array(library.records.values), given = SharingScopeResolver.includedKeys(scope: .selectedTrips(world.scope[W.partner]!), records: rows, coupleRitualsEnabled: true)
+            shared.coordinator.reconcileSharedSnapshot(rows, keys: given, memoryChanges: nil)
+            shared.send(now: F.at(world.clock))
+        }
+
+        /// The new version opens the same library, and syncs its own zone.
+        func update(at clock: Double) throws {
+            try own.coordinator.flush(force: true)
+            let state = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, space: .own)), list = BroughtByOthers.list(accountFolder: folder)
+            let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: .own, local: library)
+            list.begin(Array(library.records.values), me: W.me, everHadGuests: false)
+            coordinator.coupleRitualsEnabled = { true }
+            coordinator.marks = list
+            coordinator.formats = SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, platform: "iOS", appVersion: "new", reads: SyncFormat.newest(in: .own))
+            own = InMemorySyncDriver(coordinator: coordinator, server: own.server, token: own.token)
+            for _ in 0..<2 { passOwn(at: clock) }
         }
         var mustUpdate: Bool { own.coordinator.formats!.needsUpdate }
     }
 
-    private func texts(_ server: InMemorySyncServer) -> [String] {
-        [SyncRecordType.collectionMemory, .placeNote, .photoNote, .memory, .memoryRevision].flatMap { server.records(of: $0) }.compactMap { $0.string("text") }.sorted()
+    private func texts(_ server: InMemorySyncServer) -> Set<String> {
+        Set([SyncRecordType.collectionMemory, .placeNote, .photoNote, .memory, .memoryRevision].flatMap { server.records(of: $0) }.compactMap { $0.string("text") })
     }
 
-    /// A text that is under way in the old format, then gets a guest's note
-    /// under it, words on a guest's copy, and words about a host's chapter.
-    private func writeAll(_ world: W, on device: W.Device) {
-        world.write(world.note(id: "gn", on: "g", by: device), on: device)
-        var text = device.library.record(for: SyncRecordKey(.collectionMemory, "day"))!
-        text["text"] = .string("FROM A GUEST"); text["sourceNoteID"] = .reference("gn"); text["updatedAt"] = .date(F.at(world.clock))
-        world.write(text, on: device)
-        world.write(world.chapterText(id: "about-h", scope: "trip", key: "h", source: nil, by: device), on: device)
-    }
-
-    private func begin() throws -> W {
-        let world = W(), device = world.mine[0]
-        try round(world, 2)
-        world.addPhoto("g", trip: "t0", on: world.device(of: x))
+    /// It read the zone while I shared with the partner alone. Then a guest comes, and it
+    /// has an edit, new words and a deletion of its own to send.
+    func testAnOldDeviceStopsAtTheFirstGuestAndLosesNothing() throws {
+        let world = W(isAlone: true), device = world.mine[0], day = SyncRecordKey(.collectionMemory, "day")
         world.write(world.chapterText(id: "day", scope: "day", key: "2023-11-14", source: nil, by: device), on: device)
         try round(world, 2)
-        return world
-    }
+        let old = try Old(world)
+        old.pass(world)
+        XCTAssertNotNil(old.library.record(for: day))
+        XCTAssertFalse(old.mustUpdate)
 
-    /// While the old device is in use, all that waits here, over a restart and
-    /// a restore. Once it is updated, it goes by itself.
-    func testWhatRestsOnAGuestWaitsForMyOldDevice() throws {
-        for restores in [false, true] {
-            let world = try begin(), old = try Old(world), device = world.mine[0], day = SyncRecordKey(.collectionMemory, "day")
-            old.pass(world); try round(world)
-            let before = texts(world.own.server)
-            writeAll(world, on: device)
-            if restores { _ = try world.backUpOrRestore(device); _ = try world.backUpOrRestore(device) } else { try world.quit(device) }
-            for _ in 0..<3 { try round(world); old.pass(world) }
-            XCTAssertEqual(texts(world.own.server), before, "nothing of it is there")
-            XCTAssertFalse(old.mustUpdate)
-            XCTAssertEqual(device.library.record(for: day)?.string("text"), "FROM A GUEST")
-            XCTAssertFalse(texts(world.zones[W.partner]!.server).contains("FROM A GUEST"))
-            // The same device, updated.
-            let entry = world.own.server.deviceEntries(since: 0)!.first { $0.recordName == old.own.coordinator.formats!.ownRecordName }!
-            _ = world.own.server.saveDevice(SyncDeviceRegistration(deviceID: old.own.coordinator.formats!.deviceID, platform: "iOS", appVersion: "new", reads: 2, writes: 1, lastSeen: F.at(world.clock)), systemFields: entry.systemFields, now: F.at(world.clock))
-            try round(world, 3)
-            XCTAssertEqual(world.mine[1].library.record(for: day)?.string("text"), "FROM A GUEST")
-            XCTAssertNotNil(world.mine[1].library.record(for: SyncRecordKey(.collectionMemory, "about-h")))
-            XCTAssertFalse(texts(world.zones[W.partner]!.server).contains("FROM A GUEST"))
-            XCTAssertEqual(world.leaks, [])
-        }
-    }
+        // The guest is there, and what they wrote goes under the text.
+        for device in world.mine { device.list.guestsBegan() }
+        let own = world.own.server, partner = world.zones[W.partner]!.server
+        var text = device.library.record(for: day)!
+        text["text"] = .string("FROM A GUEST"); text["updatedAt"] = .date(F.at(world.clock))
+        world.write(text, on: device)
+        // Before anything else, my own zone hears of it.
+        try world.pass(device, closesAfterOwnZone: true)
+        XCTAssertEqual(own.records(of: .collectionMemory).first { $0.string("text") == "FROM A GUEST" }.map(SyncFormat.format), SyncFormat.guests)
 
-    /// Away for more than 30 days, with an edit of the same text and a photo deleted: it stops,
-    /// and writes and deletes nothing in the own zone. In `moments-shared` only these two
-    /// things it did itself arrive; nothing it was not told of is handed on or taken out.
-    func testAnOldDeviceThatComesBackStops() throws {
-        let world = try begin(), old = try Old(world), device = world.mine[0]
-        old.pass(world); try round(world)
-        XCTAssertNotNil(old.library.record(for: SyncRecordKey(.collectionMemory, "day")))
-        world.clock += 40 * 24 * 60 * 60
-        writeAll(world, on: device)
-        world.addPhoto("new", trip: "t0", on: device)
-        try round(world, 3)
-        XCTAssertTrue(texts(world.own.server).contains("FROM A GUEST"), "nobody waits for it any more")
-        // What it did meanwhile.
-        var mine = old.library.record(for: SyncRecordKey(.collectionMemory, "day"))!
+        var mine = old.library.record(for: day)!
         mine["text"] = .string("by the old device"); mine["updatedAt"] = .date(F.at(world.clock + 1))
-        old.library.write(mine); old.own.coordinator.localRecordChanged(mine.key)
-        let photo = SyncRecordKey(.mediaItem, "p0")
-        _ = old.library.applyDeletion(photo)
-        let own = world.own.server.latestToken, partner = world.zones[W.partner]!.server, photos = Set(partner.records(of: .mediaItem).map(\.id)), words = texts(partner)
-        XCTAssertTrue(photos.isSuperset(of: ["p0", "new"]))
+        old.library.write(mine)
+        old.library.write(F.memory("late", media: "p1", text: "words of the old device", at: world.clock))
+        _ = old.library.applyDeletion(SyncRecordKey(.mediaItem, "p0"))
+        let before = own.latestToken, photos = Set(partner.records(of: .mediaItem).map(\.id)), words = texts(partner)
         world.clock += 5
         for _ in 0..<3 { old.pass(world) }
         XCTAssertTrue(old.mustUpdate)
-        XCTAssertEqual(world.own.server.latestToken, own, "it wrote or deleted in the own zone")
-        XCTAssertNil(old.library.records.values.first { $0.string("text") == "FROM A GUEST" || $0.id == "about-h" })
-        XCTAssertFalse(texts(partner).contains("FROM A GUEST"))
+        XCTAssertEqual(own.latestToken, before, "it writes and deletes nothing in the own zone")
+        XCTAssertNil(old.library.records.values.first { $0.string("text") == "FROM A GUEST" }, "it never gets it")
+        // `moments-shared` gets what it did itself, and nothing else.
         XCTAssertEqual(Set(partner.records(of: .mediaItem).map(\.id)), photos.subtracting(["p0"]))
-        XCTAssertEqual(Set(texts(partner)).subtracting(words), ["by the old device"])
+        XCTAssertEqual(texts(partner).subtracting(words), ["by the old device", "words of the old device"])
+
+        // Updated, it sends what it had, and gets all the rest.
+        try old.update(at: world.clock)
+        XCTAssertFalse(old.mustUpdate)
+        XCTAssertTrue(texts(own).isSuperset(of: ["words of the old device", "by the old device", "FROM A GUEST"]), "\(texts(own))")
+        XCTAssertTrue(old.library.records.values.contains { $0.string("text") == "FROM A GUEST" })
+        XCTAssertNil(own.records(of: .mediaItem).first { $0.string(SyncSchema.idField) == "p0" })
     }
 
-    /// Being somebody's guest is enough, and with neither the own zone never moves on.
-    func testWordsAboutAHostsChapterAloneMoveTheZoneOnAndNothingElseDoes() throws {
+    /// Being somebody's guest is enough, also while the list can't be read. With neither, the own zone never moves on.
+    func testTheOwnZoneMovesOnWithTheFirstGuestAndNeverWithoutOne() throws {
         func formats(_ world: W) -> Set<Int> { Set(SyncRecordType.allCases.flatMap { world.own.server.records(of: $0) }.map(SyncFormat.format)) }
+        for breaksList in [false, true] {
+            let alone = W(isAlone: true), device = alone.mine[0]
+            try round(alone, 2)
+            if breaksList { XCTAssertTrue(try alone.breakOrMendList(device)) }
+            alone.write(F.memory("m", media: "p0", text: "mine", at: 1), on: device)
+            try round(alone, 3)
+            XCTAssertEqual(formats(alone), [1])
+            XCTAssertNotNil(alone.mine[1].library.record(for: SyncRecordKey(.memory, "m")))
+
+            device.list.guestsBegan()
+            alone.write(F.memory("n", media: "p0", text: "mine too", at: 2), on: device)
+            try round(alone, 3)
+            XCTAssertTrue(formats(alone).contains(2))
+            XCTAssertNotNil(alone.mine[1].library.record(for: SyncRecordKey(.memory, "n")))
+        }
+    }
+
+    func testWordsAboutAHostsChapterReachMyOtherDeviceAndNoHost() throws {
         let world = W(), device = world.mine[0]
         for guest in W.guests { world.end(guest) }
         try round(world, 2)
-        world.write(F.memory("m", media: "p0", text: "mine", at: 1), on: device)
-        try round(world, 2)
-        XCTAssertEqual(formats(world), [1])
         world.write(world.chapterText(id: "about-h", scope: "trip", key: "h", source: nil, by: device), on: device)
         try round(world, 3)
-        XCTAssertEqual(world.own.server.records(of: .collectionMemory).map(SyncFormat.format), [2])
         XCTAssertNotNil(world.mine[1].library.record(for: SyncRecordKey(.collectionMemory, "about-h")))
         XCTAssertEqual(world.zones[W.host]!.server.records(of: .collectionMemory).count, 0)
-        let alone = W(isAlone: true)
-        try round(alone, 2)
-        alone.write(world.chapterText(id: "day", scope: "day", key: "2023-11-14", source: nil, by: alone.mine[0]), on: alone.mine[0])
-        XCTAssertTrue(try alone.breakOrMendList(alone.mine[0]))
-        alone.write(F.memory("m", media: "p0", text: "mine", at: 1), on: alone.mine[0])
-        try round(alone, 3)
-        XCTAssertEqual(formats(alone), [1])
-        XCTAssertNotNil(alone.mine[1].library.record(for: SyncRecordKey(.memory, "m")))
     }
 }

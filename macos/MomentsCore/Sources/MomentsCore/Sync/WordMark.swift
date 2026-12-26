@@ -94,9 +94,8 @@ struct WordMark: Codable, Equatable {
             if found.unsure == true { isSure = false } else { settle(record, isSame) }
             return
         }
-        // Without a mark: no version of the app that knows none ever had
-        // anything of a guest's. This one writes a newer format wherever there
-        // may be something (``SyncFormat/guests``).
+        // Without a mark, from before there was a guest: from then on all is
+        // written in a newer format (``SyncFormat/guests``).
         var isFree = false
         switch origin {
         case .ownZone(let format): isFree = format < SyncFormat.guests
@@ -106,7 +105,7 @@ struct WordMark: Codable, Equatable {
         if isFree {
             if isNew || !isKnown { on.insert(BroughtByOthers.old) }
             settle(record, isSame)
-        } else if isNew { isSure = false }
+        } else if isNew || Self.grows(record.type) && !isSame { isSure = false }
     }
 
     private mutating func settle(_ record: SyncRecord, _ isSame: Bool) {

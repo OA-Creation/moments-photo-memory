@@ -14,7 +14,6 @@ final class SharedPeopleModelTests: XCTestCase {
         world.own.server.keepsUnnamedMarks = seed % 4 < 2
         // TRACE=Memory=s12 follows one record through the log.
         if let parts = ProcessInfo.processInfo.environment["TRACE"]?.components(separatedBy: "="), let type = SyncRecordType(rawValue: parts[0]) { world.followed = SyncRecordKey(type, parts[1]) }
-        if seed / 4 % 2 == 0 { world.oldDevice(isUpdated: false) }
         for _ in 0..<2 { for device in world.devices { try world.pass(device) } }
         for step in 0..<steps {
             world.clock += 1
@@ -30,8 +29,8 @@ final class SharedPeopleModelTests: XCTestCase {
             let choice = seed % 2 == 0 && Int.random(in: 0..<4, using: &random) > 0
                 ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30, 31, 33, 34, 34, 35, 39, 42, 42].randomElement(using: &random)!
                 // And every fourth about texts that grow.
-                : seed % 4 == 1 && Int.random(in: 0..<4, using: &random) > 0 ? [4, 4, 7, 12, 12, 13, 13, 21, 22, 23, 25, 26, 27, 28, 36, 37, 37, 37, 38, 38, 38, 40, 41].randomElement(using: &random)!
-                : Int.random(in: 0..<44, using: &random)
+                : seed % 4 == 1 && Int.random(in: 0..<4, using: &random) > 0 ? [4, 4, 7, 12, 12, 13, 13, 21, 22, 23, 25, 26, 27, 28, 37, 37, 37, 38, 38, 38, 40, 41].randomElement(using: &random)!
+                : Int.random(in: 0..<43, using: &random)
             world.crashes = isMine && Int.random(in: 0..<8, using: &random) == 0
             if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
@@ -204,25 +203,20 @@ final class SharedPeopleModelTests: XCTestCase {
                     try world.pass(other)
                     did += ", \(photo.id) to \(trip.id) on the other"
                 }
-            case 36: if let key = world.oldVersionEdits(Bool.random(using: &random) ? .placeNote : .collectionMemory) { did = "version 1.2.x adds to \(key)" }
             case 37:
-                // I name a place anew, and its description goes along, half the time while an old version's edit is on its way.
+                // I name a place anew, and its description goes along.
                 if isMine {
-                    let old = Bool.random(using: &random) ? world.oldVersionEdits() : nil
-                    if old != nil { world.clock += 1 }
                     let described = Set(device.all(.placeNote).filter(isOwn).compactMap { $0.string("placeKey") })
                     if let place = some(.place, { described.contains(SharingScopeResolver.placeNoteKey($0.string("name") ?? "")) }) ?? some(.place) {
                         let note = world.rename(place, to: "renamed " + id, on: device)
-                        did = "renames \(place.id) with \(note.map { "\($0)" } ?? "no description")\(old.map { ", while version 1.2.x adds to \($0)" } ?? "")"
+                        did = "renames \(place.id) with \(note.map { "\($0)" } ?? "no description")"
                     }
                 }
             case 38:
-                // I bring an earlier version back, half the time while an old version's edit is on its way.
+                // I bring an earlier version back.
                 if isMine, let version = some(.memoryRevision, { row in row.string("editedBy") == alias && [.placeNote, .collectionMemory].contains { device.library.record(for: SyncRecordKey($0, row.string("memoryID")!)) != nil } })
                     ?? some(.memoryRevision, { $0.string("editedBy") == alias }) {
-                    let old = Bool.random(using: &random) ? world.oldVersionEdits(Bool.random(using: &random) ? .placeNote : .collectionMemory) : nil
-                    if old != nil { world.clock += 1 }
-                    if let key = world.restore(version, id: id, on: device) { did = "brings \(version.id) of \(key) back\(old.map { ", while version 1.2.x adds to \($0)" } ?? "")" }
+                    if let key = world.restore(version, id: id, on: device) { did = "brings \(version.id) of \(key) back" }
                 }
             case 39:
                 // A heart and a tag come off and are put on anew, perhaps on another copy by now.
@@ -237,13 +231,13 @@ final class SharedPeopleModelTests: XCTestCase {
                     did = "heart and tag on \(media) anew"
                 }
             case 40, 41:
-                // An old version adds to a chapter's text that I change on one device. Then, 40: my other
-                // device, away till now, changes it later. 41: it begins from nothing and brings back what lost.
-                if isMine, device.isOnline, let row = world.oldestText(), device.library.record(for: row) != nil {
+                // I add to a chapter's text from a note, and change it once more. Then, 40: my other device,
+                // away till now, changes it later. 41: it begins from nothing and brings back what lost.
+                if isMine, device.isOnline, let key = world.oldestText(), var added = device.library.record(for: key), let note = some(.photoNote, isOwn) {
                     let other = world.mine.first { $0 !== device }!
                     if choice == 40 { other.isOnline = false }
-                    if choice == 41 { world.clock += 1; try world.pass(device) }
-                    guard let key = world.oldVersionEdits(.collectionMemory) else { break }
+                    added["text"] = .string(world.text("added", by: device)); added["sourceNoteID"] = .reference(note.id); added["updatedAt"] = .date(F.at(world.clock))
+                    world.write(added, on: device)
                     if choice == 40 { world.clock += 1; try world.pass(device) }
                     world.clock += 1
                     if var words = device.library.record(for: key) {
@@ -261,13 +255,12 @@ final class SharedPeopleModelTests: XCTestCase {
                     } else if choice == 41 {
                         try world.reset(world.mine.firstIndex { $0 === other }!)
                         for _ in 0..<2 { try world.pass(other) }
-                        if let version = other.all(.memoryRevision).first(where: { $0.string("memoryID") == key.id && $0.string("text")?.contains("; old version") == true }) { _ = world.restore(version, id: id, on: other) }
+                        if let version = other.all(.memoryRevision).first(where: { $0.string("memoryID") == key.id }) { _ = world.restore(version, id: id, on: other) }
                     }
                     other.isOnline = true
                     try world.pass(other); try world.pass(device)
-                    did = choice == 40 ? "\(key) changed on both devices after version 1.2.x" : "\(key) of version 1.2.x brought back on a new device"
+                    did = choice == 40 ? "\(key) changed on both devices" : "\(key) brought back on a new device"
                 }
-            case 43: if world.isOldAround, Bool.random(using: &random) { world.oldDevice(isUpdated: true); did = "the old device is updated" }
             case 42:
                 // A heart and a tag on somebody's file, which they take back. I share my own copy, and put both on anew.
                 if isMine, device.isOnline {
