@@ -253,7 +253,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 要做的 | 用 | 说明 |
 |---|---|---|
 | 浮在页面或照片上的按钮 | `PhoneGlassButton` | 系统的原生液态玻璃按钮样式（`.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)`），44 高，自动响应 `@Environment(\.isEnabled)`（禁用时关闭按压光晕）。只有图标时是圆的（`iconOnly`，标题照样给，读屏念它），有字时是胶囊。`.regular` 在纸上；`.prominent` 是一页唯一的主操作（强调色玻璃、白字）；`.onPhoto` 压在照片上（更透、暗一点、白字）。挨着的几个放进 `GlassEffectContainer` |
-| 回答页面的按钮 | `PhoneActionButton` | 主回答是系统原生强调色液态玻璃（`.buttonStyle(.glassProminent)`）、白字并自动响应禁用态；第二个回答是不带玻璃的强调色字（`.plain`）。`.large` 占满宽、52 高，放页面或弹出面板底部；`.small` 44 高，放提示卡和卡片里 |
+| 回答页面的按钮 | `PhoneActionButton` | 主回答是系统原生强调色液态玻璃（`.buttonStyle(.glassProminent)`）、白字并自动响应禁用态；第二个回答是不带玻璃的强调色字（`.plain`）。`.large` 占满宽、52 高，放页面或弹出面板底部；`.small` 44 高，放提示卡和卡片里。最多两行；`.plain` 在辅助功能大字下不限行数，字要全部显示 |
 | 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像；可点按跳转的胶囊（如「最近」里的篇章芯片）传 `isInteractive: true` 启用系统玻璃按压形变 |
 | 缩略图加载与失败重试 | `PhoneTileLoadingView`、`PhoneTileRetryButton` | iPhone 缩略图使用柔和呼吸占位（时刻网格用 `MotionTiming.breath` 0.9 秒，卡片占位 `PhoneTileLoadingView` 用 1.15 秒，开启「减弱动态效果」时保持静止）；iCloud 拉图失败时叠加 `PhoneTileRetryButton`，可见按钮保持紧凑，隐形点击热区扩展至 44×44 点（`PhoneMetrics.control`） |
 | 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |

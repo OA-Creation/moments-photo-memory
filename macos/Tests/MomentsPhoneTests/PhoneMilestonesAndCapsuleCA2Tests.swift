@@ -84,6 +84,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
 
         init(granted: Bool) { self.granted = granted }
         func requestAuthorization() async -> Bool { authRequests += 1; return granted }
+        func isAuthorized() async -> Bool { granted }
         func clearMilestoneReminders(prefix: String) async { clearCount += 1; scheduled = [] }
         func scheduleMilestoneReminders(_ reminders: [PhonePlannedMilestoneReminder], prefix: String, body: String) async {
             scheduled = reminders

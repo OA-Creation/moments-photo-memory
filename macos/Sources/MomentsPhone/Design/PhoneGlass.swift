@@ -155,6 +155,7 @@ struct PhoneActionButton: View {
     var size: Size = .large
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(_ titleKey: LocalizedStringKey, kind: Kind = .prominent, size: Size = .large, action: @escaping () -> Void) {
         self.init(title: Text(titleKey), kind: kind, size: size, action: action)
@@ -192,7 +193,9 @@ struct PhoneActionButton: View {
                 title
                     .font(large ? Font.callout.weight(.semibold) : Font.subheadline.weight(.semibold))
                     .foregroundStyle(Paper.accent)
-                    .lineLimit(2)
+                    // Accessibility text sizes take the lines they need: "In
+                    // Einstellungen erlauben" was cut off at two.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, large ? 20 : 18)

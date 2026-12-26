@@ -989,6 +989,64 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("recent.empty", "Recent must return to its empty state")
     }
 
+    /// Notifications refused in iOS earlier: turning the reminder on goes
+    /// back to off, says why, and offers the way to Settings.
+    func testReminderSwitchSaysWhyWhenNotificationsAreRefused() {
+        launch(
+            scenario: "threeChapters",
+            language: "zh-Hans",
+            more: [
+                "-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed",
+                "-MomentsPhoneUITestNotificationsRefused",
+            ]
+        )
+        expect("recent.daysTogether", "days-together capsule missing").tap()
+        let toggle = expect("milestones.reminder.toggle", "Quiet reminder switch missing")
+        XCTAssertNil(find("milestones.reminder.refused", timeout: 1), "nothing was asked for yet")
+        attachShot("reminder-before-zh.png")
+
+        // The element may be wider than the switch it draws.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0)).tap()
+
+        let reason = expect("milestones.reminder.refused", "the switch went back without saying why")
+        XCTAssertTrue(
+            reason.label.contains("Moments 的通知没有打开。") || app.staticTexts["Moments 的通知没有打开。"].exists,
+            "unexpected words: \(reason.label)"
+        )
+        XCTAssertEqual(toggle.value as? String, "0", "the switch must not look on when no reminder can come")
+        let settings = expect("milestones.reminder.openSettings", "no way to Settings")
+        XCTAssertTrue(settings.isHittable, "the way to Settings must be in reach")
+        settle(0.4)
+        attachShot("reminder-refused-zh.png")
+    }
+
+    /// German at the largest text size needs three lines for "In
+    /// Einstellungen erlauben"; the button used to stop at two and cut it.
+    func testReminderSettingsButtonShowsAllItsWordsInTheLargestText() {
+        launch(
+            scenario: "threeChapters",
+            language: "de",
+            more: [
+                "-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed",
+                "-MomentsPhoneUITestNotificationsRefused",
+            ] + TextSize.accessibility5.arguments
+        )
+        expect("recent.daysTogether", "days-together capsule missing").tap()
+        let toggle = expect("milestones.reminder.toggle", "Quiet reminder switch missing")
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0)).tap()
+
+        let settings = expect("milestones.reminder.openSettings", "no way to Settings")
+        for _ in 0..<4 where !settings.isHittable { app.swipeUp() }
+        app.swipeUp()
+        XCTAssertTrue(settings.isHittable, "the way to Settings must be in reach")
+        XCTAssertEqual(settings.label, "In Einstellungen erlauben")
+        settle(0.4)
+        attachShot("reminder-refused-de-accessibility5.png")
+        // A line is about 58 points here: two lines stay near 130, three pass 180.
+        expectLargeText(settings, tallerThan: 160)
+    }
+
     /// Verifies CA2 end-to-end on iPhone Recent in light `zh-Hans`:
     /// - Days-together one-line capsule directly below the Recent large title
     /// - Single-slot due Time Capsule Today card + warm-paper open/read letter + per-person opened state

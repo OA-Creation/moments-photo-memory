@@ -3387,6 +3387,28 @@
         }
       }
     },
+    "Notifications are off for Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitteilungen für Moments sind aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications are off for Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 的通知没有打开。"
+          }
+        }
+      }
+    },
     "Off by default · Stays on this iPhone only" : {
       "localizations" : {
         "de" : {
