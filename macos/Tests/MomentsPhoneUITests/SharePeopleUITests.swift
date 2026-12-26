@@ -103,6 +103,35 @@ final class SharePeopleUITests: PhoneUITestCase {
         expect("sharePeople.person.first", "stopping one person took another away")
     }
 
+    /// At the largest text size the question is longer than its dialog. The
+    /// dialog is the system's; this only proves that its text scrolls, so
+    /// that nobody has to answer without having read the end.
+    func testTheQuestionBeforeStoppingCanBeReadToItsEndAtTheLargestText() {
+        open("people", more: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        expect("settings.open", "no settings button").tap()
+        let row: XCUIElement = expect("settings.partner", "Settings has no sharing row")
+        for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        expect("sharePeople.person.first", "the partner is missing").tap()
+        let stop: XCUIElement = expect("sharePeople.end", "no way to stop")
+        for _ in 0..<6 where !stop.isHittable { app.swipeUp() }
+        stop.tap()
+
+        let confirm: XCUIElement = app.buttons["停止和小鹿共享"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: timeout), "stopping must ask first")
+        let words: XCUIElement = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "想再共享，要重新发链接。")).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: timeout), "the question does not say how to share again")
+        let top: CGFloat = words.frame.minY
+        for _ in 0..<3 { words.swipeUp() }
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "stop-question-scrolled"
+        picture.lifetime = .keepAlways
+        add(picture)
+        XCTAssertLessThan(words.frame.minY, top, "the words did not move: they do not scroll, or all of them fit now (see the picture)")
+        XCTAssertLessThanOrEqual(words.frame.maxY, confirm.frame.minY + 1, "the last line stays behind the button")
+        XCTAssertTrue(confirm.isHittable, "the answer must stay in reach")
+    }
+
     func testAnOpenedLinkJoinsOnlyWhenAsked() {
         open("invitation")
         expect("sharePeople.joinCard", "no card for the opened link")
