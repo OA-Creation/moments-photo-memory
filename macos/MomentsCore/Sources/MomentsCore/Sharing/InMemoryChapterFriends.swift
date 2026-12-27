@@ -87,6 +87,7 @@ public final class InMemoryChapterFriends: ChapterFriends {
 
     public func add(photoIDs: [String], to id: FriendChapter.ID) async throws -> ChapterOutcome {
         let index = try own(id)
+        chapters[index].notAdded.subtract(photoIDs)
         let there = Set(chapters[index].photos.compactMap(\.libraryID))
         chapters[index].photos += photoIDs.filter { !there.contains($0) }.map(newPhoto)
         return outcome
@@ -150,6 +151,7 @@ public final class InMemoryChapterFriends: ChapterFriends {
 
     public func write(_ text: String, on photoID: String?, in id: FriendChapter.ID) async throws -> ChapterOutcome {
         let index = try find(id)
+        if let photoID, !chapters[index].photos.contains(where: { $0.id == photoID }) { throw ChapterFriendsError.gone }
         let me = chapters[index].people.first(where: \.isMe)?.id ?? "me"
         chapters[index].words.append(FriendChapter.Words(
             id: number("words"), photoID: photoID, authorID: me, text: text, writtenAt: now(), canEdit: true, canDelete: true, delivery: sent
@@ -159,7 +161,8 @@ public final class InMemoryChapterFriends: ChapterFriends {
 
     public func edit(wordsID: String, to text: String, in id: FriendChapter.ID) async throws -> ChapterOutcome {
         let index = try find(id)
-        guard let words = chapters[index].words.firstIndex(where: { $0.id == wordsID && $0.canEdit }) else { throw ChapterFriendsError.notAllowed }
+        guard let words = chapters[index].words.firstIndex(where: { $0.id == wordsID }) else { throw ChapterFriendsError.gone }
+        guard chapters[index].words[words].canEdit else { throw ChapterFriendsError.notAllowed }
         chapters[index].words[words].text = text
         chapters[index].words[words].changedAt = now()
         chapters[index].words[words].delivery = sent

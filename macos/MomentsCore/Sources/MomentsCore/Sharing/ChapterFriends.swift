@@ -125,6 +125,10 @@ public struct FriendChapter: Identifiable, Equatable, Sendable {
     public var photos: [Photo]
     /// Oldest first.
     public var words: [Words]
+    /// Library IDs of the owner's photos that waited to be added here and were
+    /// taken out on another device meanwhile, so they were not added. Each
+    /// stays until it is added again or this device restarts.
+    public var notAdded: Set<String> = []
 
     public init(id: String, role: Role, name: String, state: State, people: [Person], photos: [Photo], words: [Words]) {
         self.id = id
@@ -202,6 +206,18 @@ public enum ChapterFriendsError: Error, Equatable, Sendable {
     case notAllowed
     /// This chapter is already shared.
     case alreadyShared
+    /// The words on these photos, or on the chapter, are no longer those of the
+    /// last ``ChapterFriends/offer(chapterID:)``. Nothing was shared or added:
+    /// ask for a new offer, show it, and let the person tap again.
+    case changed
+    /// Some of these photos were taken out on another device meanwhile and were
+    /// not added; the rest were. ``FriendChapter/notAdded`` names them. A new
+    /// offer still has them, because they are still in the library's chapter;
+    /// adding them once more by hand works.
+    case takenOut
+    /// The photo written on, or the words edited, are no longer in the chapter.
+    /// Nothing was sent; the page still has the text.
+    case gone
     /// The link was used before or withdrawn.
     case invalidLink
     /// Something iCloud refused, or a file of this device that can't be read.
@@ -239,10 +255,12 @@ public protocol ChapterFriends: AnyObject, Observable {
 
     /// Also answers for a chapter that is shared already.
     func offer(chapterID: String) async throws -> ChapterOffer
-    /// Shares exactly the photos and words the page showed. Nobody sees them
-    /// before someone is invited. Returns the shared chapter's ID.
+    /// Shares exactly the photos and words the page showed, or throws
+    /// ``ChapterFriendsError/changed``. Nobody sees them before someone is
+    /// invited. Returns the shared chapter's ID.
     func share(chapterID: String, name: String, photoIDs: [String], chapterWordIDs: [String]) async throws -> (id: FriendChapter.ID, outcome: ChapterOutcome)
-    /// `photoIDs` are library IDs.
+    /// `photoIDs` are library IDs. Throws ``ChapterFriendsError/changed`` or
+    /// ``ChapterFriendsError/takenOut``.
     func add(photoIDs: [String], to id: FriendChapter.ID) async throws -> ChapterOutcome
     /// `photoIDs` are ``FriendChapter/Photo/id``.
     func takeOut(photoIDs: [String], from id: FriendChapter.ID) async throws -> ChapterOutcome
