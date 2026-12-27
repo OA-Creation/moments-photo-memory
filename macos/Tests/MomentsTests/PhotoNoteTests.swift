@@ -494,12 +494,12 @@ final class PhotoNoteTests: XCTestCase {
         // Merging chapters changes the time, not the words.
         line.updatedAt = line.createdAt.addingTimeInterval(30)
         XCTAssertEqual(line.aiNoteID, note.id)
-        line.rewrite("The best day of all")
+        line.rewrite("The best day of all", inChapter: "trip")
         XCTAssertNil(line.aiNoteID, "Theirs now: no AI mark")
         service.undo(noteID: note.id, context: context)
         let left: [CollectionMemory] = try context.fetch(FetchDescriptor<CollectionMemory>())
         XCTAssertEqual(left.map(\.text), ["The best day of all"], "Undo leaves what the person rewrote")
-        XCTAssertEqual(left.flatMap { SourceNotes.ids($0.sourceNoteID) }, [note.id])
+        XCTAssertEqual(left.map { Set(SourceNotes.ids($0.sourceNoteID)) }, [[note.id, "trip:trip"]])
     }
 
     func testTwoNotesNeverShareOnePlaceDescription() throws {
