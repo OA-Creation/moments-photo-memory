@@ -578,6 +578,7 @@ struct ChapterReadTopBar: View {
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
     var onWatchEarlierFilm: (() -> Void)? = nil
+    var onShareWithFriends: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barWidth: CGFloat = 0
@@ -585,7 +586,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil || onWatchEarlierFilm != nil
+        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil || onWatchEarlierFilm != nil || onShareWithFriends != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -787,6 +788,12 @@ struct ChapterReadTopBar: View {
                     Label { Text("Earlier Film", tableName: "Review") } icon: { Image(systemName: "play.rectangle") }
                 }
                 .accessibilityIdentifier("chapter.more.earlierFilm")
+            }
+            if let onShareWithFriends {
+                Button(action: onShareWithFriends) {
+                    Label { Text("Share with friends…", tableName: "ChapterFriends") } icon: { Image(systemName: "person.3") }
+                }
+                .accessibilityIdentifier("chapter.more.friends")
             }
             if onMakeStoryCard != nil || onMakeMemoryBook != nil {
                 Divider()

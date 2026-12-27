@@ -152,6 +152,8 @@ struct ChapterReadPage: View {
     @State private var slideshowSettingsHandoff = PhoneSlideshowSettingsHandoff()
     @State private var isShowingStoryCard = false
     @State private var isShowingMemoryBook = false
+    @Environment(\.chapterFriends) private var chapterFriends
+    @State private var isSharingWithFriends = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -363,7 +365,8 @@ struct ChapterReadPage: View {
                 onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
                 onMakeStoryCard: { isShowingStoryCard = true },
                 onMakeMemoryBook: { isShowingMemoryBook = true },
-                onWatchEarlierFilm: drawsFilms && hasFilm ? { startFilmPlayback(for: chapter.id) } : nil
+                onWatchEarlierFilm: drawsFilms && hasFilm ? { startFilmPlayback(for: chapter.id) } : nil,
+                onShareWithFriends: chapterFriends?.isEnabled == true && !chapter.isUnsorted && !shelf.isReceivedByPartner(chapter.id) ? { isSharingWithFriends = true } : nil
             )
         }
 
@@ -670,6 +673,7 @@ struct ChapterReadPage: View {
             )
             .presentationDetents([.fraction(0.75), .large])
         }
+        .sheet(isPresented: $isSharingWithFriends) { PhoneOwnerChapterSheet(chapterID: chapter.id) }
         .sheet(isPresented: $isShowingMemoryBook) {
             PhoneChapterBookSheet(
                 chapter: chapter,
@@ -919,6 +923,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
     var onWatchEarlierFilm: (() -> Void)? = nil
+    var onShareWithFriends: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -938,7 +943,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             onUseAutomaticCover: onUseAutomaticCover,
             onMakeStoryCard: onMakeStoryCard,
             onMakeMemoryBook: onMakeMemoryBook,
-            onWatchEarlierFilm: onWatchEarlierFilm
+            onWatchEarlierFilm: onWatchEarlierFilm,
+            onShareWithFriends: onShareWithFriends
         )
     }
 }

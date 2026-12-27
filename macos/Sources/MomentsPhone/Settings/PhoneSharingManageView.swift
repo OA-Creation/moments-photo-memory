@@ -79,6 +79,7 @@ struct PhoneSharingManageView: View {
             case .notShared: notSharedSections(state)
             case .unavailable: unavailableSection
             }
+            PhoneOwnerChaptersSection()
         }
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
         .background(Paper.raised.ignoresSafeArea())

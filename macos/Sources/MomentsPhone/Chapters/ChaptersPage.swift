@@ -30,6 +30,8 @@ struct ChaptersPage: View {
     @State private var searchController = ChaptersSearchController()
     @State private var renamingTarget: ChapterRenameTarget?
     @State private var chapterToUnshare: ChapterCard?
+    @State private var chapterForFriends: ChapterCard?
+    @Environment(\.chapterFriends) private var chapterFriends
     @State private var aliasTarget: PhoneChapterAliasTarget?
 
     private var trimmedSearchText: String {
@@ -110,6 +112,8 @@ struct ChaptersPage: View {
         .chapterUnshareConfirmationDialog(chapter: $chapterToUnshare) { card in
             status.setTrip(card.id, shared: false)
         }
+        .modifier(OwnerChapterMissingQuestion())
+        .sheet(item: $chapterForFriends) { (card: ChapterCard) in PhoneOwnerChapterSheet(chapterID: card.id) }
         .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
             PhoneChapterAliasSheet(
                 target: target,
@@ -314,6 +318,12 @@ struct ChaptersPage: View {
                                                 Label(String(localized: "Share this chapter", table: "Settings"), systemImage: "person.badge.plus")
                                             }
                                         }
+                                    }
+                                    if chapterFriends?.isEnabled == true && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                        Button { chapterForFriends = card } label: {
+                                            Label { Text("Share with friends…", tableName: "ChapterFriends") } icon: { Image(systemName: "person.3") }
+                                        }
+                                        .accessibilityIdentifier("chapters.card.menu.friends")
                                     }
                                 }
                                 .accessibilityIdentifier("chapters.card")
