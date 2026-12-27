@@ -160,18 +160,31 @@ public struct ChapterOffer: Equatable, Sendable {
     }
 
     public var name: String
-    /// One's own photos, by library ID. The words on a photo go with it.
+    /// One's own photos, by library ID, those shared already included. The
+    /// words on a photo go with it.
     public var photoIDs: [String]
+    /// The words that go with each photo, by library ID.
+    public var photoWords: [String: [Text]]
     /// One's own words on the chapter as a whole.
     public var chapterWords: [Text]
     public var leftOut: [LeftOut: Int]
 
-    public init(name: String, photoIDs: [String], chapterWords: [Text], leftOut: [LeftOut: Int]) {
+    public init(
+        name: String, photoIDs: [String], photoWords: [String: [Text]] = [:], chapterWords: [Text], leftOut: [LeftOut: Int]
+    ) {
         self.name = name
         self.photoIDs = photoIDs
+        self.photoWords = photoWords
         self.chapterWords = chapterWords
         self.leftOut = leftOut
     }
+}
+
+/// What an invitation says before anyone joins. iCloud may give neither.
+public struct ChapterInvitation: Equatable, Sendable {
+    public var ownerName: String?
+    public var chapterName: String?
+    public init(ownerName: String?, chapterName: String?) { self.ownerName = ownerName; self.chapterName = chapterName }
 }
 
 public enum ChapterFriendsError: Error, Equatable, Sendable {
@@ -224,6 +237,7 @@ public protocol ChapterFriends: AnyObject, Observable {
 
     // The owner
 
+    /// Also answers for a chapter that is shared already.
     func offer(chapterID: String) async throws -> ChapterOffer
     /// Shares exactly the photos and words the page showed. Nobody sees them
     /// before someone is invited. Returns the shared chapter's ID.
@@ -242,6 +256,8 @@ public protocol ChapterFriends: AnyObject, Observable {
 
     // The friend
 
+    /// Joins nothing and keeps nothing. Throws as ``join(_:)`` does.
+    func preview(of link: URL) async throws -> ChapterInvitation
     func join(_ link: URL) async throws -> FriendChapter.ID
     /// Leaves and clears this device. The person's words stay with the others.
     func leave(_ id: FriendChapter.ID) async throws

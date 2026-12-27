@@ -19,6 +19,7 @@ public final class InMemoryChapterFriends: ChapterFriends {
     }
     /// Thrown once by the next call that can throw.
     public var nextError: ChapterFriendsError?
+    public var invitation = ChapterInvitation(ownerName: "Ben", chapterName: "Ben's birthday")
     public var offers: [String: ChapterOffer]
     @ObservationIgnored public var pictures: (String) -> Data?
     @ObservationIgnored private let now: () -> Date
@@ -128,6 +129,12 @@ public final class InMemoryChapterFriends: ChapterFriends {
         return outcome
     }
 
+    public func preview(of link: URL) async throws -> ChapterInvitation {
+        try check(direct: true)
+        guard link.host() == "example.com" else { throw ChapterFriendsError.invalidLink }
+        return invitation
+    }
+
     public func join(_ link: URL) async throws -> FriendChapter.ID {
         try check(direct: true)
         guard link.host() == "example.com" else { throw ChapterFriendsError.invalidLink }
@@ -207,6 +214,7 @@ public final class InMemoryChapterFriends: ChapterFriends {
 
     static let offer = ChapterOffer(
         name: "A day at the lake", photoIDs: ["lake-1", "lake-2", "lake-3"],
+        photoWords: ["lake-1": [ChapterOffer.Text(id: "lake-1-words", text: "Nobody wanted to go first.")]],
         chapterWords: [ChapterOffer.Text(id: "lake-words", text: "The water was still cold.")],
         leftOut: [.othersPhotos: 2, .othersWords: 1, .aiTexts: 1]
     )
