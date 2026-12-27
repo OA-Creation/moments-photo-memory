@@ -116,6 +116,12 @@ public final class CollectionMemory {
     /// The note whose Undo takes this text back, for its AI mark.
     var aiNoteID: String? { SourceNotes.undoable(sourceNoteID) }
 
+    /// The source of words typed about a day: the chapter they were typed in,
+    /// or none that is known, which keeps them with the writer.
+    static func typedSource(inChapter chapterID: String?) -> String {
+        chapterID.map { SourceNotes.chapters([$0]) } ?? SourceNotes.unknown
+    }
+
     /// The person changed the words: theirs now, so no Undo takes them back.
     func rewrite(_ text: String, now: Date = .now) {
         self.text = text

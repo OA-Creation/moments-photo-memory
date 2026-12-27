@@ -106,6 +106,8 @@ enum TripEdits {
         /// Each moved photo and the trip it was in.
         fileprivate(set) var items: [String: String?] = [:]
         fileprivate(set) var memoryKeys: [String: String] = [:]
+        /// Words about a day that named a chapter merged away, and their source.
+        fileprivate(set) var memorySources: [String: String?] = [:]
         fileprivate(set) var newLocks: Set<String> = []
         /// Chapters that are not trips; `nil` for one the change created.
         fileprivate(set) var groups: [String: GroupState?] = [:]
@@ -243,6 +245,14 @@ enum TripEdits {
         func rekey(_ memory: CollectionMemory, to key: String) {
             if undo.memoryKeys[memory.id] == nil { undo.memoryKeys[memory.id] = memory.scopeKey }
             memory.scopeKey = key
+            memory.updatedAt = now
+        }
+
+        /// Words typed about a day in `old` follow it into `new`.
+        func moveSource(of memory: CollectionMemory, from old: String, to new: String) {
+            guard let moved = SourceNotes.moved(memory.sourceNoteID, from: old, to: new) else { return }
+            if undo.memorySources[memory.id] == nil { undo.memorySources[memory.id] = .some(memory.sourceNoteID) }
+            memory.sourceNoteID = moved
             memory.updatedAt = now
         }
 
@@ -441,11 +451,13 @@ enum TripEdits {
             }
             for (id, items) in back { relink(items, to: id.isEmpty ? nil : tripByID[id]) }
         }
-        if !undo.memoryKeys.isEmpty {
+        if !undo.memoryKeys.isEmpty || !undo.memorySources.isEmpty {
             let memories = (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
             for memory in memories {
-                guard let key = undo.memoryKeys[memory.id] else { continue }
-                memory.scopeKey = key
+                let key = undo.memoryKeys[memory.id], source = undo.memorySources[memory.id]
+                guard key != nil || source != nil else { continue }
+                if let key { memory.scopeKey = key }
+                if let source { memory.sourceNoteID = source }
                 memory.updatedAt = now
             }
         }
@@ -779,8 +791,9 @@ enum TripEdits {
         let moving = other.items
         session.move(moving, to: trip, lock: true)
         let memories = (try? session.context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
-        for memory in memories where memory.scope == .trip && memory.scopeKey == other.id {
-            session.rekey(memory, to: trip.id)
+        for memory in memories {
+            if memory.scope == .trip, memory.scopeKey == other.id { session.rekey(memory, to: trip.id) }
+            if memory.scope == .day { session.moveSource(of: memory, from: other.id, to: trip.id) }
         }
         if !keepsTarget {
             let starts = [trip.startDate, other.startDate].compactMap { $0 }

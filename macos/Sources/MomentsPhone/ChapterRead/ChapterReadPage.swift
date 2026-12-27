@@ -657,7 +657,7 @@ struct ChapterReadPage: View {
                 title: target.title,
                 initialText: target.initialText
             ) { (text: String) in
-                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text, edited: target.edited)
+                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text, edited: target.edited, chapterID: chapter.id)
             }
             .presentationDetents([.medium, .large])
         }

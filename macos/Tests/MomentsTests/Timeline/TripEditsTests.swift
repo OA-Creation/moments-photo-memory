@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -236,10 +237,13 @@ final class TripEditsTests: XCTestCase {
         photo("b", on: day(15), trip: other, in: context)
         let memory = CollectionMemory(scope: .trip, scopeKey: "o", text: "Tram 28")
         context.insert(memory)
+        let day15 = CollectionMemory(scope: .day, scopeKey: "2026-05-15", text: "Rain", sourceNoteID: SourceNotes.chapters(["o"]))
+        context.insert(day15)
         try context.save()
 
         let edit = session(context)
         TripEdits.merge(other, into: trip, session: edit)
+        XCTAssertEqual(day15.sourceNoteID, "kept:trip:t", "Words about a day follow the chapter they were typed in")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map(\.id), ["t"])
         XCTAssertEqual(try tripID(of: "b", in: context), "t")
         XCTAssertEqual(try relatedTripID(of: "b", in: context), "t", "Deleting the merged trip kept the photo's new trip")
@@ -251,6 +255,7 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(restored.effectiveName, "Lisbon")
         XCTAssertEqual(try tripID(of: "b", in: context), "o")
         XCTAssertEqual(memory.scopeKey, "o")
+        XCTAssertEqual(day15.sourceNoteID, "kept:trip:o")
         XCTAssertEqual(trip.endDate, day(11))
     }
 

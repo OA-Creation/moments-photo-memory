@@ -2486,7 +2486,8 @@ final class PhoneActions {
     /// Creates, updates, or deletes the user's day-level memory in SwiftData as
     /// `CollectionMemory(scope: .day, scopeKey: dayKey)` so words never stay
     /// only on this phone. Only the text the editor was opened on changes:
-    /// another of the day may be shared when this one is not.
+    /// another of the day may be shared when this one is not. New words here
+    /// are in no chapter, so they stay with the writer.
     @discardableResult
     func saveRecentDayMemory(_ text: String, for dayKey: String, edited: EditedCollectionMemory? = nil) -> Bool {
         let trimmedKey: String = dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2514,7 +2515,7 @@ final class PhoneActions {
                 scopeKey: trimmedKey,
                 text: trimmed,
                 authorAccountID: MomentsAccount.localID,
-                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited.sourceNoteID))
+                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited.sourceNoteID)) ?? CollectionMemory.typedSource(inChapter: nil)
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

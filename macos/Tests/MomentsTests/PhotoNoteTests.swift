@@ -467,7 +467,8 @@ final class PhotoNoteTests: XCTestCase {
         service.undo(noteID: note.id, context: context)
         let left: [PlaceNote] = try context.fetch(FetchDescriptor<PlaceNote>())
         XCTAssertEqual(left.map(\.text), ["Written by hand."])
-        XCTAssertNil(left.first?.sourceNoteID, "Nothing AI-made is left to mark")
+        XCTAssertEqual(left.first?.sourceNoteID, SourceNotes.unknown, "Nothing AI-made is left to mark; nobody can say what this was written about")
+        XCTAssertNil(left.first?.aiNoteID)
 
         // A note from the other person is theirs; this Mac doesn't undo it.
         let theirs = PhotoNote(mediaID: "a", authorAccountID: "partner-account", text: "Theirs", createdAt: base, status: .done)
@@ -556,7 +557,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
         XCTAssertNil(edited.aiNoteID)
         XCTAssertEqual(edited.updatedAt, base.addingTimeInterval(60), "Naming the source is not an edit")
-        XCTAssertNil(typed.sourceNoteID, "Typed words have no source")
+        XCTAssertEqual(typed.sourceNoteID, SourceNotes.unknown, "Nobody can say where it was typed")
         XCTAssertEqual(one.sourceNoteID, "n1")
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertNil(mixed.aiNoteID)
@@ -568,11 +569,45 @@ final class PhotoNoteTests: XCTestCase {
         // the text must not become the second note's alone.
         service.undo(noteID: "n1", context: context)
         XCTAssertEqual(one.text, "By hand.")
-        XCTAssertNil(one.sourceNoteID)
+        XCTAssertEqual(one.sourceNoteID, SourceNotes.unknown, "Nobody can say what this was written about")
         XCTAssertEqual(mixed.text, "Of n1\nOf n2")
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertEqual(edited.text, "Rewritten")
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
+    }
+
+    /// Up to 1.2.2 words typed about a day did not say in which chapter.
+    func testOldWordsAboutADayGetTheirChaptersNamed() throws {
+        let context = try makeContext()
+        for (id, day, trip) in [("a", "2026-01-01", "t1"), ("b", "2026-01-02", "t1"), ("c", "2026-01-02", "t2"), ("d", "2026-01-03", "t1"), ("e", "2026-01-03", nil)] as [(String, String, String?)] {
+            let item = insertItem(id, in: context)
+            item.localDayKey = day
+            item.tripID = trip
+        }
+        var lines: [String: CollectionMemory] = [:]
+        for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"] {
+            let line = CollectionMemory(id: day, scope: .day, scopeKey: day, text: "Typed", createdAt: base)
+            context.insert(line)
+            lines[day] = line
+        }
+        let theirs = CollectionMemory(id: "theirs", scope: .day, scopeKey: "2026-01-01", text: "Theirs", authorAccountID: "someone-else", createdAt: base)
+        let chapter = CollectionMemory(id: "chapter", scope: .trip, scopeKey: "t1", text: "Typed", createdAt: base)
+        let place = PlaceNote(id: "place", placeName: "Harbor", text: "By hand.", updatedAt: base)
+        context.insert(theirs)
+        context.insert(chapter)
+        context.insert(place)
+        try context.save()
+
+        try makeService({ [] }).loadPlaceFixes(context: context)
+        XCTAssertEqual(lines["2026-01-01"]?.sourceNoteID, "kept:trip:t1")
+        XCTAssertEqual(lines["2026-01-02"]?.sourceNoteID, "kept:trip:t1,trip:t2")
+        XCTAssertEqual(lines["2026-01-03"]?.sourceNoteID, "kept:unknown", "One photo of the day is in no chapter")
+        XCTAssertEqual(lines["2026-01-04"]?.sourceNoteID, "kept:unknown")
+        XCTAssertEqual(lines["2026-01-01"]?.updatedAt, base, "Naming the chapter is not an edit")
+        XCTAssertNil(theirs.sourceNoteID)
+        XCTAssertNil(chapter.sourceNoteID)
+        XCTAssertEqual(place.sourceNoteID, "kept:unknown")
+        XCTAssertNil(lines["2026-01-01"]?.aiNoteID)
     }
 
     func testAnOldAnthropicKeyMovesToTheCustomModelOnlyWhenTheKeychainAnswers() throws {

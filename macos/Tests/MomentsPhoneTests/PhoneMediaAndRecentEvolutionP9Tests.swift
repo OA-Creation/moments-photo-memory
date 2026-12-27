@@ -406,8 +406,9 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
 
         let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
         XCTAssertTrue(session.actions.saveRecentDayMemory("Differs, changed", for: "d2", edited: store.edited(for: "d2", saved: none)))
+        XCTAssertTrue(session.actions.saveRecentDayMemory("Typed in Recent", for: "d5"))
         let rows: [CollectionMemory] = try session.container.mainContext.fetch(FetchDescriptor<CollectionMemory>())
-        XCTAssertEqual(rows.map(\.sourceNoteID), ["kept:unknown"])
+        XCTAssertEqual(rows.map(\.sourceNoteID), ["kept:unknown", "kept:unknown"], "Words in no chapter stay with the writer")
     }
 
     func testRecentDayMemoryAndReadStateSyncViaSwiftData() async throws {

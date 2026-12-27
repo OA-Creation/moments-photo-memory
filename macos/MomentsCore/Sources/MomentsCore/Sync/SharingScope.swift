@@ -165,12 +165,15 @@ public enum SharingScopeResolver {
                 writtenAbout.insert(record.id)
             }
         }
+        let known = Set(all(.trip).map(\.id))
         for record in all(.collectionMemory) {
             let key = ref(record, "scopeKey") ?? ""
             let belongs: Bool
             switch ref(record, "scopeRaw") {
             case "trip": belongs = trips.contains(key)
-            case "day": belongs = dayKeys.contains(key)
+            case "day":
+                belongs = dayKeys.contains(key)
+                    && !SourceNotes.isOfAnotherChapter(record, isShared: trips.contains, isKnown: { known.contains($0) })
             default: belongs = SourceNotes.ids(ref(record, "sourceNoteID")).contains(where: notes.contains)
             }
             if belongs {
@@ -208,21 +211,28 @@ public enum SharingScopeResolver {
         return included
     }
 
-    /// Whether this person's text waits because the photo note it was made
-    /// from is not on a shared photo. A text about a day, a place or a chapter
-    /// that names its source is new to the partner only when that note's photo
-    /// is shared, whatever else is shared of the day or place; so is an earlier
-    /// version of it. A source this device does not know (not read yet, or
-    /// gone) counts as not shared. What the zone already has stays there: only
-    /// new words wait. A text without a source follows its day or place.
+    /// Whether this person's text waits because where it was written is not
+    /// shared. A text about a day, a place or a chapter that names its sources
+    /// (``SourceNotes``) is new to the partner only when the photos of all its
+    /// notes and all its chapters are shared, whatever else is shared of the
+    /// day or place; so is an earlier version of it. A source this device does
+    /// not know (not read yet, or gone) counts as not shared. What the zone
+    /// already has stays there: only new words wait. Without a source, words
+    /// about a chapter or a place follow it, and words about a day wait
+    /// (`unsourcedWaits`): they may be from a chapter that is not shared.
     ///
     /// The one rule for the Mac (`SyncCoordinator`) and the iPhone
     /// (``PhoneWriteRule``); each says what it knows as shared.
     static func waitsForItsSource(
-        _ record: SyncRecord, find: (SyncRecordKey) -> SyncRecord?, photoIsShared: (SyncRecordKey) -> Bool
+        _ record: SyncRecord, unsourcedWaits: Bool = true, find: (SyncRecordKey) -> SyncRecord?,
+        photoIsShared: (SyncRecordKey) -> Bool, tripIsShared: (SyncRecordKey) -> Bool
     ) -> Bool {
         switch record.type {
         case .placeNote, .collectionMemory:
+            if SourceNotes.ids(record.string("sourceNoteID")).isEmpty {
+                return unsourcedWaits && record.type == .collectionMemory && record.string("scopeRaw") == "day"
+            }
+            if SourceNotes.trips(of: record).contains(where: { !tripIsShared(SyncRecordKey(.trip, $0)) }) { return true }
             return SourceNotes.keys(of: record).contains { (source: SyncRecordKey) -> Bool in
                 guard let photo = find(source)?.string("mediaID") else { return true }
                 return !photoIsShared(SyncRecordKey(.mediaItem, photo))
@@ -230,7 +240,9 @@ public enum SharingScopeResolver {
         case .memoryRevision:
             return record.anchorKeys().contains { (key: SyncRecordKey) -> Bool in
                 guard key.type == .placeNote || key.type == .collectionMemory, let text = find(key) else { return false }
-                return waitsForItsSource(text, find: find, photoIsShared: photoIsShared)
+                return waitsForItsSource(
+                    text, unsourcedWaits: unsourcedWaits, find: find, photoIsShared: photoIsShared, tripIsShared: tripIsShared
+                )
             }
         default:
             return false
@@ -253,15 +265,33 @@ public enum SharingScopeResolver {
 /// What `sourceNoteID` of a text about a day, a place or a chapter holds: the
 /// photo note AI made it from, or, once that note can't take the text back
 /// (the person rewrote it, or it has words of several notes), `kept:` and the
-/// IDs of all its notes. The source says who may read the text
-/// (``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)``), so it
-/// outlives the AI mark.
+/// IDs of all its notes. Words typed about a day name the chapter they were
+/// typed in the same way, as `kept:trip:` and its ID. The source says who may
+/// read the text (``SharingScopeResolver/waitsForItsSource``), so it outlives
+/// the AI mark.
 public enum SourceNotes {
     private static let prefix = "kept:"
+    private static let tripPrefix = "trip:"
 
     /// For words that may come from a photo nobody can name any more: no note
     /// has this ID, so the partner gets nothing of them.
     public static let unknown = "kept:unknown"
+
+    /// For words typed about a day in these chapters' pages: the partner gets
+    /// them only while all of the chapters are shared.
+    public static func chapters(_ tripIDs: some Sequence<String>) -> String {
+        let ids = Array(tripIDs)
+        guard !ids.isEmpty, !ids.contains(where: { $0.isEmpty || $0.contains(",") }) else { return unknown }
+        return kept(ids.map { tripPrefix + $0 }) ?? unknown
+    }
+
+    /// `source` after the chapter `old` became part of `new`; nil when it
+    /// does not name `old`.
+    public static func moved(_ source: String?, from old: String, to new: String) -> String? {
+        let all = ids(source)
+        guard all.contains(tripPrefix + old) else { return nil }
+        return kept(all.map { $0 == tripPrefix + old ? tripPrefix + new : $0 })
+    }
 
     public static func ids(_ source: String?) -> [String] {
         guard let source, !source.isEmpty else { return [] }
@@ -281,7 +311,20 @@ public enum SourceNotes {
     }
 
     static func keys(of record: SyncRecord) -> [SyncRecordKey] {
-        ids(record.string("sourceNoteID")).map { SyncRecordKey(.photoNote, $0) }
+        ids(record.string("sourceNoteID")).filter { !$0.hasPrefix(tripPrefix) }.map { SyncRecordKey(.photoNote, $0) }
+    }
+
+    /// The chapters the words were typed in.
+    static func trips(of record: SyncRecord) -> [String] {
+        ids(record.string("sourceNoteID")).filter { $0.hasPrefix(tripPrefix) }.map { String($0.dropFirst(tripPrefix.count)) }
+    }
+
+    /// Whether words about a day were typed only in chapters that are not
+    /// shared: they leave the zone although it has photos of that day. A
+    /// chapter that is gone here says nothing.
+    static func isOfAnotherChapter(_ record: SyncRecord, isShared: (String) -> Bool, isKnown: (String) -> Bool) -> Bool {
+        let trips = trips(of: record)
+        return trips.contains(where: isKnown) && !trips.contains(where: isShared)
     }
 
     /// `result`, with the source `other` names when `result` names none: the

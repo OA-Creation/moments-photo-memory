@@ -4543,6 +4543,7 @@ private struct TripDetailView: View {
                         TripMemoryLines(
                             scope: .trip,
                             key: trip.id,
+                            chapterID: trip.id,
                             memories: memories.filter { $0.scope == .trip && $0.scopeKey == trip.id },
                             prompt: String(localized: "Write about these days…"),
                             identifier: "trips.memory.trip",
@@ -4629,6 +4630,7 @@ private struct TripDetailView: View {
                         .accessibilityIdentifier("trips.detail.noMatches")
                     }
                     ChapterReadList(
+                        chapterID: trip.id,
                         entries: rows.compactMap { (row: Row) -> ChapterReadList.Entry? in
                             switch row {
                             case let .outing(outing):
@@ -5184,6 +5186,7 @@ struct ChapterReadList: View {
         case day(DayEntry)
     }
 
+    let chapterID: String
     let entries: [Entry]
     /// Something (the no-matches note) comes before the first line.
     let leadingSpace: Bool
@@ -5269,6 +5272,7 @@ struct ChapterReadList: View {
             if let entry = plan.days[dayID] {
                 TripDayHeading(
                     day: entry.day,
+                    chapterID: chapterID,
                     number: entry.number,
                     memories: entry.memories,
                     dayActions: entry.actions,
@@ -5321,6 +5325,7 @@ struct ChapterReadList: View {
 /// own (`ChapterReadList`).
 struct TripDayHeading: View {
     let day: TimelineDay
+    let chapterID: String
     let number: Int?
     let memories: [CollectionMemory]
     /// Inside a trip: take the day out, or start a new trip from it.
@@ -5393,6 +5398,7 @@ struct TripDayHeading: View {
                 TripMemoryLines(
                     scope: .day,
                     key: key,
+                    chapterID: chapterID,
                     memories: memories,
                     prompt: String(localized: "Write about this day…"),
                     identifier: "trips.memory.day.\(key)",

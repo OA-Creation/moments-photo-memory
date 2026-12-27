@@ -303,6 +303,37 @@ public enum NoteApplier {
         }
     }
 
+    /// Names the chapters of this person's words about a day that name no
+    /// source: up to 1.2.2 typed ones did not say in which chapter they were
+    /// written. Every chapter with a photo of that day may be it, so later
+    /// changes reach the partner only while all of them are shared; with a
+    /// photo in no chapter, or with no photo, only the writer has them. So it
+    /// is for a place description whose source is lost. Call after
+    /// `relinkSources`. The Mac does it, as it has the whole library; an
+    /// iPhone still reading its own could miss a chapter.
+    static func nameChapters(context: ModelContext) throws {
+        for place in try context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { $0.sourceNoteID == nil })) {
+            if AuthorNames.isLocal(place.authorAccountID) { place.sourceNoteID = SourceNotes.unknown }
+        }
+        let day: String = NoteMemoryScope.day.rawValue
+        let lines: [CollectionMemory] = try context.fetch(
+            FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.sourceNoteID == nil && $0.scopeRaw == day })
+        ).filter { AuthorNames.isLocal($0.authorAccountID) }
+        guard !lines.isEmpty else { return }
+        // A day is what the chapter page shows it as, and what the sharing
+        // rules go by; they differ for a photo whose date was corrected.
+        let corrected: [MediaItem] = try context.fetch(
+            FetchDescriptor<MediaItem>(predicate: #Predicate { $0.userCorrectedCaptureDateUTC != nil })
+        )
+        for (key, texts) in Dictionary(grouping: lines, by: \.scopeKey) {
+            var photos: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.localDayKey == key }))
+            photos += corrected.filter { PhotoNoteDay.key(for: $0) == key }
+            let chapters: [String?] = photos.map(\.tripID)
+            let source: String = chapters.contains(nil) ? SourceNotes.unknown : SourceNotes.chapters(Set(chapters.compactMap { $0 }))
+            for text in texts { text.sourceNoteID = source }
+        }
+    }
+
     private static func settleStatus(_ note: PhotoNote, now: Date) {
         note.status = note.suggestions.contains { $0.decision == .pending } ? .ready : .done
         note.updatedAt = now
