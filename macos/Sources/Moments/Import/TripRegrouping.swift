@@ -136,12 +136,21 @@ enum TripRegrouping {
         return trip.items.isEmpty
     }
 
-    /// The trips with a memory written about them.
+    /// The trips with a memory written about them, or typed about one of their
+    /// days: such words go where their trip goes, so it must not be replaced.
     @MainActor
     static func rememberedTripIDs(context: ModelContext) -> Set<String> {
+        (try? remembered(context: context)) ?? []
+    }
+
+    private static func remembered(context: ModelContext) throws -> Set<String> {
         let tripScope = NoteMemoryScope.trip.rawValue
-        let memories = (try? context.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.scopeRaw == tripScope }))) ?? []
-        return Set(memories.map(\.scopeKey))
+        let memories: [CollectionMemory] = try context.fetch(
+            FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.scopeRaw == tripScope || $0.sourceNoteID != nil })
+        )
+        return Set(memories.flatMap { (memory: CollectionMemory) -> [String] in
+            memory.scope == .trip ? [memory.scopeKey] : SourceNotes.trips(memory.sourceNoteID)
+        })
     }
 
     static func regroup(
@@ -180,10 +189,7 @@ enum TripRegrouping {
         }
         let deletedInTrip: [MediaItem] = try context.fetch(deletedInTripDescriptor)
         let trips = try context.fetch(FetchDescriptor<Trip>())
-        let tripScope = NoteMemoryScope.trip.rawValue
-        let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
-            predicate: #Predicate { $0.scopeRaw == tripScope }
-        )).map(\.scopeKey))
+        let remembered: Set<String> = try Self.remembered(context: context)
 
         // Group items by tripID once so `isTouched` never faults `trip.items`
         // for every trip in a 50,000-photo library.

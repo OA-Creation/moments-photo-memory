@@ -290,9 +290,6 @@ final class PhotoNoteService {
     /// sources that texts of earlier versions lost, before anything is sent.
     func loadPlaceFixes(context: ModelContext) {
         try? NoteApplier.relinkSources(context: context)
-        #if os(macOS)
-        try? NoteApplier.nameChapters(context: context)
-        #endif
         if context.hasChanges { context.saveOrReport() }
         let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.undoData != nil }, sortBy: [SortDescriptor(\.createdAt)])
         guard let notes = try? context.fetch(descriptor) else { return }

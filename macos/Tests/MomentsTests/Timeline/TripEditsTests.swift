@@ -217,6 +217,32 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(trip.endDate, day(13, hour: 23))
     }
 
+    func testWordsTypedAboutADayFollowASplitAndADelete() throws {
+        let context = try makeContext()
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        context.insert(trip)
+        photo("a", on: day(10), trip: trip, in: context)
+        photo("b", on: day(11), trip: trip, in: context)
+        let words: [CollectionMemory] = ["2026-08-10", "2026-08-11"].map { (key: String) -> CollectionMemory in
+            CollectionMemory(scope: .day, scopeKey: key, text: "Rain", sourceNoteID: SourceNotes.chapters(["t"]))
+        }
+        for memory in words { context.insert(memory) }
+        try context.save()
+        XCTAssertEqual(TripRegrouping.rememberedTripIDs(context: context), ["t"], "Regrouping leaves their chapter alone")
+
+        let splitting = session(context)
+        let part = try XCTUnwrap(TripEdits.split(trip, at: "2026-08-11", session: splitting))
+        XCTAssertEqual(words.map(\.sourceNoteID), [SourceNotes.chapters(["t"]), SourceNotes.chapters([part.id])])
+        TripEdits.undo(splitting.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(\.sourceNoteID), [SourceNotes.chapters(["t"]), SourceNotes.chapters(["t"])])
+
+        let deleting = session(context)
+        TripEdits.delete(trip, session: deleting)
+        XCTAssertEqual(words.map(\.sourceNoteID), ["kept:deleted", "kept:deleted"])
+        TripEdits.undo(deleting.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(\.sourceNoteID), [SourceNotes.chapters(["t"]), SourceNotes.chapters(["t"])])
+    }
+
     func testSplitOnTheFirstDayDoesNothing() throws {
         let context = try makeContext()
         let trip = Trip(id: "t", name: "t")

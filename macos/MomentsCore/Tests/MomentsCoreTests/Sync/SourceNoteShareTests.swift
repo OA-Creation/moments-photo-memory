@@ -167,6 +167,19 @@ final class SourceNoteShareTests: XCTestCase {
             world.sync()
             XCTAssertTrue(world.partner.local.record(for: line("a", []).key)?.string("text") == "open, edited", name)
 
+            // Its chapter is deleted; the day still has shared photos.
+            var gone = line("a", ["t1"])
+            gone["sourceNoteID"] = .reference(SourceNotes.moved(gone.string("sourceNoteID"), from: "t1", to: nil)!)
+            world.write(gone, "open, edited", on: world.mac, at: 12)
+            world.sync()
+            XCTAssertFalse(world.shown.contains("open, edited"), name)
+            XCTAssertFalse(world.partner.has(.collectionMemory, "a"), name)
+            for own in [world.mac, world.phone] { XCTAssertTrue(own.has(.collectionMemory, "a"), name) }
+            world.write(line("a", ["t1"]), "open, edited", on: world.mac, at: 13)
+            world.sync()
+            XCTAssertTrue(world.shown.contains("open, edited"), "\(name): the delete undone")
+
+            // The invited person's Mac does not choose what is shared.
             guard !world.invited else { return }
             world.mac.sharedTrips = ["t1", "t2"]
             world.sync()
@@ -207,6 +220,7 @@ final class SourceNoteShareTests: XCTestCase {
         XCTAssertEqual(SourceNotes.moved("kept:note,trip:a,trip:b", from: "a", to: "b"), "kept:note,trip:b")
         XCTAssertNil(SourceNotes.moved("kept:note,trip:ab", from: "a", to: "b"))
         XCTAssertNil(SourceNotes.moved(nil, from: "a", to: "b"))
+        XCTAssertEqual(SourceNotes.moved("kept:trip:a", from: "a", to: nil), "kept:deleted")
     }
 
     func testItGoesOnceItsPhotoIsShared() throws {

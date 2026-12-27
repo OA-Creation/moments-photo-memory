@@ -122,6 +122,14 @@ public final class CollectionMemory {
         chapterID.map { SourceNotes.chapters([$0]) } ?? SourceNotes.unknown
     }
 
+    /// Whether these are the words a "write about this day" of a chapter's page
+    /// goes on with: only its own, so words typed here never join a text that
+    /// other people may see, or that they may not. Without a chapter (the
+    /// iPhone's Recent page), words of no chapter that is known.
+    static func isTyped(_ source: String?, inChapter chapterID: String?) -> Bool {
+        source == typedSource(inChapter: chapterID) || (chapterID == nil && source == nil)
+    }
+
     /// The person changed the words: theirs now, so no Undo takes them back.
     func rewrite(_ text: String, now: Date = .now) {
         self.text = text

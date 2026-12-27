@@ -356,9 +356,10 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         let recent = "2026-12-11", chapter = "2026-08-14"
         XCTAssertEqual(session.actions.recentDayMemories()[recent], "Made")
         let opened: EditedCollectionMemory = session.actions.editedDayMemory(for: recent)
-        XCTAssertTrue(session.actions.saveRecentDayMemory("Made, changed", for: recent, edited: opened))
-        XCTAssertEqual(try rows(recent), ["typed-\(recent)": "Typed", "made-\(recent)": "Made, changed"], "The other text stays")
-        XCTAssertEqual(try source(recent, "Made, changed"), "kept:n1")
+        XCTAssertEqual(opened.id, "typed-\(recent)", "Words about a photo go where the photo goes: Recent never adds to them")
+        XCTAssertTrue(session.actions.saveRecentDayMemory("Typed, changed", for: recent, edited: opened))
+        XCTAssertEqual(try rows(recent), ["typed-\(recent)": "Typed, changed", "made-\(recent)": "Made"], "The other text stays")
+        XCTAssertEqual(try source(recent, "Typed, changed"), SourceNotes.unknown)
 
         let inChapter = EditedCollectionMemory(id: "made-\(chapter)", sourceNoteID: "n1")
         XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: "Made, changed", edited: inChapter))
@@ -366,18 +367,27 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
 
         // Taken back on another device while the editor is open: the words
         // become one new text, which still names its source.
-        for made in try context.fetch(FetchDescriptor<CollectionMemory>()) where made.id.hasPrefix("made-") { context.delete(made) }
+        for gone in try context.fetch(FetchDescriptor<CollectionMemory>()) where [opened.id, inChapter.id].contains(gone.id) { context.delete(gone) }
         try context.save()
         for text in ["Kept", "Kept, again"] {
             XCTAssertTrue(session.actions.saveRecentDayMemory(text, for: recent, edited: opened))
             XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: text, edited: inChapter))
         }
-        for (day, id) in [(recent, opened.newID), (chapter, inChapter.newID)] {
-            XCTAssertEqual(try rows(day), ["typed-\(day)": "Typed", id: "Kept, again"])
-            XCTAssertEqual(try source(day, "Kept, again"), "kept:n1")
-        }
+        XCTAssertEqual(try rows(recent), ["made-\(recent)": "Made", opened.newID: "Kept, again"])
+        XCTAssertEqual(try source(recent, "Kept, again"), SourceNotes.unknown)
+        XCTAssertEqual(try rows(chapter), ["typed-\(chapter)": "Typed", inChapter.newID: "Kept, again"])
+        XCTAssertEqual(try source(chapter, "Kept, again"), "kept:n1")
         XCTAssertTrue(session.actions.saveRecentDayMemory("", for: recent, edited: opened))
-        XCTAssertEqual(try rows(recent), ["typed-\(recent)": "Typed"], "Clearing takes only the opened text")
+        XCTAssertEqual(try rows(recent), ["made-\(recent)": "Made"], "Clearing takes only the opened text")
+
+        // Words of a chapter's page, whoever sees it: Recent starts its own.
+        context.insert(CollectionMemory(scope: .day, scopeKey: "2026-12-10", text: "In a chapter", sourceNoteID: SourceNotes.chapters(["t"])))
+        try context.save()
+        XCTAssertNil(session.actions.editedDayMemory(for: "2026-12-10").id)
+        XCTAssertTrue(CollectionMemory.isTyped(SourceNotes.chapters(["t"]), inChapter: "t"))
+        for other in [nil, SourceNotes.unknown, "n1", SourceNotes.chapters(["s"]), SourceNotes.chapters(["s", "t"])] as [String?] {
+            XCTAssertFalse(CollectionMemory.isTyped(other, inChapter: "t"), other ?? "none")
+        }
     }
 
     /// Words kept on this phone only name their source, or say that it is not

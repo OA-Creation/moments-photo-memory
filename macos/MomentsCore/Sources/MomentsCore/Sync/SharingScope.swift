@@ -272,6 +272,8 @@ public enum SharingScopeResolver {
 public enum SourceNotes {
     private static let prefix = "kept:"
     private static let tripPrefix = "trip:"
+    /// In place of a chapter its owner deleted.
+    private static let deleted = "deleted"
 
     /// For words that may come from a photo nobody can name any more: no note
     /// has this ID, so the partner gets nothing of them.
@@ -285,12 +287,18 @@ public enum SourceNotes {
         return kept(ids.map { tripPrefix + $0 }) ?? unknown
     }
 
-    /// `source` after the chapter `old` became part of `new`; nil when it
-    /// does not name `old`.
-    public static func moved(_ source: String?, from old: String, to new: String) -> String? {
+    /// `source` after the chapter `old` became part of `new`, or was deleted
+    /// (`new` is nil): then the words leave the share as it does. Nil when
+    /// the source does not name `old`.
+    public static func moved(_ source: String?, from old: String, to new: String?) -> String? {
         let all = ids(source)
         guard all.contains(tripPrefix + old) else { return nil }
-        return kept(all.map { $0 == tripPrefix + old ? tripPrefix + new : $0 })
+        return kept(all.map { $0 == tripPrefix + old ? new.map { tripPrefix + $0 } ?? deleted : $0 })
+    }
+
+    /// The chapters the words were typed in.
+    public static func trips(_ source: String?) -> [String] {
+        ids(source).filter { $0.hasPrefix(tripPrefix) }.map { String($0.dropFirst(tripPrefix.count)) }
     }
 
     public static func ids(_ source: String?) -> [String] {
@@ -314,17 +322,15 @@ public enum SourceNotes {
         ids(record.string("sourceNoteID")).filter { !$0.hasPrefix(tripPrefix) }.map { SyncRecordKey(.photoNote, $0) }
     }
 
-    /// The chapters the words were typed in.
-    static func trips(of record: SyncRecord) -> [String] {
-        ids(record.string("sourceNoteID")).filter { $0.hasPrefix(tripPrefix) }.map { String($0.dropFirst(tripPrefix.count)) }
-    }
+    static func trips(of record: SyncRecord) -> [String] { trips(record.string("sourceNoteID")) }
 
     /// Whether words about a day were typed only in chapters that are not
     /// shared: they leave the zone although it has photos of that day. A
-    /// chapter that is gone here says nothing.
+    /// chapter that is not here, and not deleted here, says nothing: it may
+    /// not have arrived, or be the other person's, who still has it.
     static func isOfAnotherChapter(_ record: SyncRecord, isShared: (String) -> Bool, isKnown: (String) -> Bool) -> Bool {
         let trips = trips(of: record)
-        return trips.contains(where: isKnown) && !trips.contains(where: isShared)
+        return (trips.contains(where: isKnown) || ids(record.string("sourceNoteID")).contains(deleted)) && !trips.contains(where: isShared)
     }
 
     /// `result`, with the source `other` names when `result` names none: the

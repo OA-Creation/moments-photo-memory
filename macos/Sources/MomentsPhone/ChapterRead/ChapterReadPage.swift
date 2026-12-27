@@ -576,7 +576,9 @@ struct ChapterReadPage: View {
                     locale: locale,
                     onWriteDay: { (day: TimelineDay) in
                         if let dayKey = day.memoryKey {
-                            let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)
+                            let existing = dayMemoriesByKey[dayKey]?.first { (memory: ChapterReadCollectionMemory) -> Bool in
+                                memory.isOwn && CollectionMemory.isTyped(memory.sourceNoteID, inChapter: chapter.id)
+                            }
                             editingCollectionMemory = ChapterCollectionMemoryTarget(
                                 scope: .day,
                                 scopeKey: dayKey,

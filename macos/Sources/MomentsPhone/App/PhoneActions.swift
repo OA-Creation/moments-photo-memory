@@ -2477,10 +2477,15 @@ final class PhoneActions {
         context.hasChanges ? [:] : recentDayMemories()
     }
 
-    /// What an editor of this day's words opens on.
+    /// What an editor of this day's words opens on: words typed in no
+    /// chapter. Others belong to their chapter or photo, whoever sees it.
     func editedDayMemory(for dayKey: String) -> EditedCollectionMemory {
-        let shown: CollectionMemory? = ownDayMemories(for: dayKey).first
-        return EditedCollectionMemory(id: shown?.id, sourceNoteID: shown?.sourceNoteID)
+        let typed: CollectionMemory? = typedDayMemory(for: dayKey)
+        return EditedCollectionMemory(id: typed?.id, sourceNoteID: typed?.sourceNoteID)
+    }
+
+    func typedDayMemory(for dayKey: String) -> CollectionMemory? {
+        ownDayMemories(for: dayKey).first { (row: CollectionMemory) -> Bool in CollectionMemory.isTyped(row.sourceNoteID, inChapter: nil) }
     }
 
     /// Creates, updates, or deletes the user's day-level memory in SwiftData as
@@ -2506,6 +2511,7 @@ final class PhoneActions {
         } else if let existing {
             if existing.text != trimmed {
                 existing.rewrite(trimmed)
+                existing.sourceNoteID = existing.sourceNoteID ?? CollectionMemory.typedSource(inChapter: nil)
                 savedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
             }
         } else {

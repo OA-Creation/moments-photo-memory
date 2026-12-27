@@ -467,8 +467,7 @@ final class PhotoNoteTests: XCTestCase {
         service.undo(noteID: note.id, context: context)
         let left: [PlaceNote] = try context.fetch(FetchDescriptor<PlaceNote>())
         XCTAssertEqual(left.map(\.text), ["Written by hand."])
-        XCTAssertEqual(left.first?.sourceNoteID, SourceNotes.unknown, "Nothing AI-made is left to mark; nobody can say what this was written about")
-        XCTAssertNil(left.first?.aiNoteID)
+        XCTAssertNil(left.first?.sourceNoteID, "Nothing AI-made is left to mark")
 
         // A note from the other person is theirs; this Mac doesn't undo it.
         let theirs = PhotoNote(mediaID: "a", authorAccountID: "partner-account", text: "Theirs", createdAt: base, status: .done)
@@ -557,7 +556,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
         XCTAssertNil(edited.aiNoteID)
         XCTAssertEqual(edited.updatedAt, base.addingTimeInterval(60), "Naming the source is not an edit")
-        XCTAssertEqual(typed.sourceNoteID, SourceNotes.unknown, "Nobody can say where it was typed")
+        XCTAssertNil(typed.sourceNoteID, "Typed words come from no note")
         XCTAssertEqual(one.sourceNoteID, "n1")
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertNil(mixed.aiNoteID)
@@ -569,7 +568,7 @@ final class PhotoNoteTests: XCTestCase {
         // the text must not become the second note's alone.
         service.undo(noteID: "n1", context: context)
         XCTAssertEqual(one.text, "By hand.")
-        XCTAssertEqual(one.sourceNoteID, SourceNotes.unknown, "Nobody can say what this was written about")
+        XCTAssertNil(one.sourceNoteID)
         XCTAssertEqual(mixed.text, "Of n1\nOf n2")
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertEqual(edited.text, "Rewritten")
@@ -598,11 +597,11 @@ final class PhotoNoteTests: XCTestCase {
         context.insert(place)
         try context.save()
 
-        try makeService({ [] }).loadPlaceFixes(context: context)
+        try NoteApplier.nameChapters(context: context)
         XCTAssertEqual(lines["2026-01-01"]?.sourceNoteID, "kept:trip:t1")
         XCTAssertEqual(lines["2026-01-02"]?.sourceNoteID, "kept:trip:t1,trip:t2")
         XCTAssertEqual(lines["2026-01-03"]?.sourceNoteID, "kept:unknown", "One photo of the day is in no chapter")
-        XCTAssertEqual(lines["2026-01-04"]?.sourceNoteID, "kept:unknown")
+        XCTAssertNil(lines["2026-01-04"]?.sourceNoteID, "No photo yet: asked again at the next launch")
         XCTAssertEqual(lines["2026-01-01"]?.updatedAt, base, "Naming the chapter is not an edit")
         XCTAssertNil(theirs.sourceNoteID)
         XCTAssertNil(chapter.sourceNoteID)

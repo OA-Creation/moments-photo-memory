@@ -307,10 +307,10 @@ public enum NoteApplier {
     /// source: up to 1.2.2 typed ones did not say in which chapter they were
     /// written. Every chapter with a photo of that day may be it, so later
     /// changes reach the partner only while all of them are shared; with a
-    /// photo in no chapter, or with no photo, only the writer has them. So it
-    /// is for a place description whose source is lost. Call after
-    /// `relinkSources`. The Mac does it, as it has the whole library; an
-    /// iPhone still reading its own could miss a chapter.
+    /// photo in no chapter only the writer has them. So it is for a place
+    /// description whose source is lost. Words about a day without a photo
+    /// wait. The Mac does it, once it read this person's own zone to the end:
+    /// before that a private chapter of the day could be missing here.
     static func nameChapters(context: ModelContext) throws {
         for place in try context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { $0.sourceNoteID == nil })) {
             if AuthorNames.isLocal(place.authorAccountID) { place.sourceNoteID = SourceNotes.unknown }
@@ -328,6 +328,7 @@ public enum NoteApplier {
         for (key, texts) in Dictionary(grouping: lines, by: \.scopeKey) {
             var photos: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.localDayKey == key }))
             photos += corrected.filter { PhotoNoteDay.key(for: $0) == key }
+            guard !photos.isEmpty else { continue }
             let chapters: [String?] = photos.map(\.tripID)
             let source: String = chapters.contains(nil) ? SourceNotes.unknown : SourceNotes.chapters(Set(chapters.compactMap { $0 }))
             for text in texts { text.sourceNoteID = source }
