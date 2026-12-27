@@ -181,7 +181,7 @@ struct SharingLabChapterProbe {
         var look: [UInt8]
 
         init?(_ data: Data) {
-            guard let look = Self.look(CGImageSourceCreateWithData(data as CFData, nil)), data.count > 400 else { return nil }
+            guard let look = Self.look(data), data.count > 400 else { return nil }
             hash = SharingLabChapterProbe.hash(data)
             pieces = [2, 3, 4].map { (part: Int) -> Data in
                 let start = data.startIndex + data.count * part / 5
@@ -198,8 +198,10 @@ struct SharingLabChapterProbe {
             look.count == other.count && zip(look, other).allSatisfy { abs(Int($0) - Int($1)) <= 20 }
         }
 
-        static func look(_ source: CGImageSource?) -> [UInt8]? {
-            guard let source, let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+        static func look(_ data: Data) -> [UInt8]? {
+            // design-allow: image-decode small made-up pictures, in a debug lab, off the main thread when searching
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
                   let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
             var pixels = [UInt8](repeating: 0, count: 64)
             let drawn = pixels.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
@@ -276,7 +278,7 @@ struct SharingLabChapterProbe {
         if pictures.contains(where: { $0.hash == digest }) { return true }
         // Two different gradients may share a run of bytes, so a file that is
         // a picture is told by its colours, and only others by the pieces.
-        if let look = Picture.look(CGImageSourceCreateWithData(data as CFData, nil)) {
+        if let look = Picture.look(data) {
             return pictures.contains { $0.resembles(look) }
         }
         return pieces.contains { data.range(of: $0) != nil }
@@ -294,11 +296,12 @@ struct SharingLabChapterProbe {
         let fm = FileManager.default
         var out: [String: URL] = [:]
         var missed = 0
+        let shared = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
         for place in places.map({ $0.resolvingSymlinksInPath() }) where fm.fileExists(atPath: place.path) {
             var below: [URL] = [place]
             while let next = below.popLast() {
-                // The temporary folder also holds other programs' own.
-                if next != place, next.lastPathComponent.hasPrefix("com.apple.") { continue }
+                // Many programs share the temporary folder; Apple's own are left out there.
+                if place.path == shared, next != place, next.lastPathComponent.hasPrefix("com.apple.") { continue }
                 do {
                     let kind = try next.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
                     if kind.isDirectory == true {

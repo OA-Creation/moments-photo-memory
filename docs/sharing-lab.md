@@ -75,7 +75,7 @@ The app's lab commands:
 - `chapterZones`, `chapterTamper`, `chapterLeftovers` and `chapterPlant` (`SharingLabChapterProbe`): the lab's own look at chapters shared with friends (`moments-chapter-*`), which uses none of the app's sharing code.
   `chapterZones` reads every such zone this account can open, record by record: type, record name, field names, the texts of `name`, `text` and `mediaID`, what to know its picture by, and how many others are in it, never an account or a coordinate.
   `chapterTamper` changes (`text`) or deletes (`delete` `true`) one record (`chapter`, `record`) in a chapter somebody else shared, as iCloud lets every member do.
-  `chapterLeftovers` searches by content for `texts` and `pictures` (as `chapterZones` gave them) everywhere the app keeps things: its library folder with the backups, its caches, films, preferences, the widgets' folder and the temporary folder.
+  `chapterLeftovers` searches by content for `texts` and `pictures` (as `chapterZones` gave them) everywhere the app keeps things: its library folder with the backups, its caches, films, preferences, the widgets' folder and the temporary folder (without other programs' `com.apple.*` there).
   A picture is also found when it was scaled or encoded again, by the colours of the lab's gradients; one cropped to a small part is not.
   It counts apart raw bytes in a database file (a freed page may keep them, so they don't show whether a row is left), copies in CloudKit's own cache, where `chapterZones` itself downloads pictures too, and files it could not read.
   `chapterPlant` (`kind` `picture`, `text` or `remove`) leaves such a file on purpose, so that a scenario can see its own check go red.
