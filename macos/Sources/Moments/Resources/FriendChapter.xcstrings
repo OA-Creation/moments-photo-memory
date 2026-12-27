@@ -413,6 +413,28 @@
         }
       }
     },
+    "Some of these photos were taken out on another device, so they weren’t added." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige dieser Fotos wurden auf einem anderen Gerät entfernt und deshalb nicht hinzugefügt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some of these photos were taken out on another device, so they weren’t added."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有几张照片在另一台设备上移出了，所以没有加进来。"
+          }
+        }
+      }
+    },
     "Still loading. Some photos and words are missing." : {
       "localizations" : {
         "de" : {
@@ -453,6 +475,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没能完成。请再试一次。"
+          }
+        }
+      }
+    },
+    "The words here have just changed, so nothing was shared yet. Have another look." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Text hier hat sich gerade geändert, deshalb wurde noch nichts geteilt. Schau noch einmal drüber."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The words here have just changed, so nothing was shared yet. Have another look."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里的字刚刚改过，所以还没有共享。再看一眼吧。"
           }
         }
       }
@@ -519,6 +563,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个链接已经用过，或者被收回了。请对方再发一个。"
+          }
+        }
+      }
+    },
+    "What you wrote this for is no longer here. Copy it if you want to keep it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wofür du das geschrieben hast, ist nicht mehr da. Kopier es, wenn du es behalten möchtest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you wrote this for is no longer here. Copy it if you want to keep it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你写字的那一处已经不在了。想留着这几句，可以先拷贝。"
           }
         }
       }
