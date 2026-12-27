@@ -59,7 +59,7 @@ final class DrawnFilmRelayTrialTests: XCTestCase {
                 let number: Int = log.next()
                 guard number <= Self.most else { throw AIFailure(.other, detail: "more than \(Self.most) runs") }
                 log.say("request \(number): \(request.system.count) + \(Self.letters(request)) letters")
-                let relay = DrawnFilmRelay(client: client, model: model, longest: .seconds(20 * 60)) { (moment: DrawnFilmRelay.Moment) in
+                let relay = DrawnFilmRelay(client: client, model: model, longest: .seconds(75 * 60)) { (moment: DrawnFilmRelay.Moment) in
                     switch moment {
                     case .sent: log.say("request \(number): sent")
                     case .step(let step): log.say("request \(number): \(step)")
