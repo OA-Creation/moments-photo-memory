@@ -130,11 +130,14 @@ public final class CollectionMemory {
         source == typedSource(inChapter: chapterID) || (chapterID == nil && source == nil)
     }
 
-    /// The person changed the words: theirs now, so no Undo takes them back.
-    func rewrite(_ text: String, now: Date = .now) {
+    /// The person changed the words, on the page of the chapter `chapterID`
+    /// if any: theirs now, so no Undo takes them back.
+    func rewrite(_ text: String, inChapter chapterID: String?, now: Date = .now) {
         self.text = text
         updatedAt = now
-        sourceNoteID = SourceNotes.kept(SourceNotes.ids(sourceNoteID))
+        sourceNoteID = scope == .day
+            ? SourceNotes.rewritten(sourceNoteID, inChapter: chapterID)
+            : SourceNotes.kept(SourceNotes.ids(sourceNoteID))
     }
 
     public init(
@@ -174,5 +177,13 @@ struct EditedCollectionMemory: Equatable {
     @MainActor
     func find(in own: [CollectionMemory]) -> CollectionMemory? {
         own.first { $0.id == id } ?? own.first { $0.id == newID }
+    }
+
+    /// Who may read a new text about a day saved from this editor on the page
+    /// of `chapterID`. One that goes on with a text which named no source may
+    /// hold words of any chapter.
+    func source(inChapter chapterID: String?) -> String {
+        if let source = SourceNotes.rewritten(sourceNoteID, inChapter: chapterID) { return source }
+        return id == nil ? CollectionMemory.typedSource(inChapter: chapterID) : SourceNotes.unknown
     }
 }

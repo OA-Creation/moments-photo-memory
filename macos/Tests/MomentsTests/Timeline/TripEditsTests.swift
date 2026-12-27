@@ -236,6 +236,14 @@ final class TripEditsTests: XCTestCase {
         TripEdits.undo(splitting.undo, context: context, defaults: defaults)
         XCTAssertEqual(words.map(\.sourceNoteID), [SourceNotes.chapters(["t"]), SourceNotes.chapters(["t"])])
 
+        // Changed in the new part before Undo: the new words stay with the writer.
+        let again = session(context)
+        let second = try XCTUnwrap(TripEdits.split(trip, at: "2026-08-11", session: again))
+        words[1].rewrite("Rain, secret", inChapter: second.id)
+        TripEdits.undo(again.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(\.sourceNoteID), [SourceNotes.chapters(["t"]), SourceNotes.chapters(["t", second.id])])
+        words[1].sourceNoteID = SourceNotes.chapters(["t"])
+
         let deleting = session(context)
         TripEdits.delete(trip, session: deleting)
         XCTAssertEqual(words.map(\.sourceNoteID), ["kept:deleted", "kept:deleted"])

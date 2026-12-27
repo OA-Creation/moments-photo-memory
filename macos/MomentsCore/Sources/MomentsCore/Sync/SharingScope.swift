@@ -296,6 +296,25 @@ public enum SourceNotes {
         return kept(all.map { $0 == tripPrefix + old ? new.map { tripPrefix + $0 } ?? deleted : $0 })
     }
 
+    /// The source of a text about a day once its writer changed it on the
+    /// page of the chapter `tripID`, or on a page of no chapter (nil). A page
+    /// shows every text of the day, so the new words may be about another
+    /// chapter than the old ones: they wait for both. A text that never named
+    /// its source goes on waiting for all of them.
+    public static func rewritten(_ source: String?, inChapter tripID: String?) -> String? {
+        let all = ids(source)
+        return all.isEmpty ? nil : kept(all + ids(tripID.map { chapters([$0]) } ?? unknown))
+    }
+
+    /// The source of a text whose source two devices changed since `base`:
+    /// what either added, and what neither took away.
+    static func merged(_ mine: String, _ theirs: String, base: String?) -> String? {
+        let mine = Set(ids(mine)), theirs = Set(ids(theirs)), before = Set(ids(base))
+        let all = mine.union(theirs)
+        let left = all.filter { !before.contains($0) || (mine.contains($0) && theirs.contains($0)) }
+        return kept(left.isEmpty ? all : left)
+    }
+
     /// The chapters the words were typed in.
     public static func trips(_ source: String?) -> [String] {
         ids(source).filter { $0.hasPrefix(tripPrefix) }.map { String($0.dropFirst(tripPrefix.count)) }

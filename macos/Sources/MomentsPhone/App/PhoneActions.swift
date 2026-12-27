@@ -2510,7 +2510,7 @@ final class PhoneActions {
             context.delete(existing)
         } else if let existing {
             if existing.text != trimmed {
-                existing.rewrite(trimmed)
+                existing.rewrite(trimmed, inChapter: nil)
                 existing.sourceNoteID = existing.sourceNoteID ?? CollectionMemory.typedSource(inChapter: nil)
                 savedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
             }
@@ -2521,7 +2521,7 @@ final class PhoneActions {
                 scopeKey: trimmedKey,
                 text: trimmed,
                 authorAccountID: MomentsAccount.localID,
-                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited.sourceNoteID)) ?? CollectionMemory.typedSource(inChapter: nil)
+                sourceNoteID: edited.source(inChapter: nil)
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

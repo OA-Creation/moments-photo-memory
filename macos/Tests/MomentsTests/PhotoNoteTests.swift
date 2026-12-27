@@ -575,6 +575,24 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
     }
 
+    /// A chapter's page shows every own line of the day; a change made there
+    /// may be about that chapter, whoever saw the line until now.
+    func testWordsChangedOnAnotherChaptersPageNameBoth() {
+        let line = CollectionMemory(scope: .day, scopeKey: "2026-01-01", text: "Open", sourceNoteID: SourceNotes.chapters(["shared"]))
+        line.rewrite("Open, edited", inChapter: "shared")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:shared")
+        line.rewrite("Open, secret", inChapter: "private")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared")
+        line.rewrite("Open, secret, more", inChapter: "shared")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared")
+        let chapter = CollectionMemory(scope: .trip, scopeKey: "shared", text: "Typed")
+        chapter.rewrite("Edited", inChapter: "shared")
+        XCTAssertNil(chapter.sourceNoteID, "Words about a chapter follow it")
+        let old = CollectionMemory(scope: .day, scopeKey: "2026-01-01", text: "Old")
+        old.rewrite("Old, edited", inChapter: "shared")
+        XCTAssertNil(old.sourceNoteID, "Named for all chapters of the day, not for this one alone")
+    }
+
     /// Up to 1.2.2 words typed about a day did not say in which chapter.
     func testOldWordsAboutADayGetTheirChaptersNamed() throws {
         let context = try makeContext()

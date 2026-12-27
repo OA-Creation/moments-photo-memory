@@ -173,13 +173,12 @@ public enum SyncMerger {
                     value = serverValue
                 } else if base != nil && serverValue == baseValue {
                     value = localValue
-                } else if name == "sourceNoteID", local.stamp == server.stamp || (base != nil && baseValue == nil),
+                } else if name == "sourceNoteID", base != nil || local.stamp == server.stamp,
                           let mine = localValue?.stringValue, let theirs = serverValue?.stringValue {
-                    // Two devices named the source of the same text, which is
-                    // no edit of it: the text waits for all of them. A later
-                    // version's source (its chapter was merged, split or
-                    // deleted) replaces an older one's below.
-                    value = SourceNotes.kept(SourceNotes.ids(mine) + SourceNotes.ids(theirs)).map { .reference($0) }
+                    // Whichever text wins, it waits for every chapter it was
+                    // written in. A chapter one side took away (merged, split
+                    // or deleted) stays away.
+                    value = SourceNotes.merged(mine, theirs, base: baseValue?.stringValue).map { .reference($0) }
                 } else {
                     conflicts.append(name)
                     value = localWins ? localValue : serverValue

@@ -362,7 +362,7 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         XCTAssertEqual(try source(recent, "Typed, changed"), SourceNotes.unknown)
 
         let inChapter = EditedCollectionMemory(id: "made-\(chapter)", sourceNoteID: "n1")
-        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: "Made, changed", edited: inChapter))
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: "Made, changed", edited: inChapter, chapterID: "t"))
         XCTAssertEqual(try rows(chapter), ["typed-\(chapter)": "Typed", "made-\(chapter)": "Made, changed"])
 
         // Taken back on another device while the editor is open: the words
@@ -371,12 +371,12 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         try context.save()
         for text in ["Kept", "Kept, again"] {
             XCTAssertTrue(session.actions.saveRecentDayMemory(text, for: recent, edited: opened))
-            XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: text, edited: inChapter))
+            XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: chapter, text: text, edited: inChapter, chapterID: "t"))
         }
         XCTAssertEqual(try rows(recent), ["made-\(recent)": "Made", opened.newID: "Kept, again"])
         XCTAssertEqual(try source(recent, "Kept, again"), SourceNotes.unknown)
         XCTAssertEqual(try rows(chapter), ["typed-\(chapter)": "Typed", inChapter.newID: "Kept, again"])
-        XCTAssertEqual(try source(chapter, "Kept, again"), "kept:n1")
+        XCTAssertEqual(try source(chapter, "Kept, again"), "kept:n1,trip:t")
         XCTAssertTrue(session.actions.saveRecentDayMemory("", for: recent, edited: opened))
         XCTAssertEqual(try rows(recent), ["made-\(recent)": "Made"], "Clearing takes only the opened text")
 
@@ -384,6 +384,13 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         context.insert(CollectionMemory(scope: .day, scopeKey: "2026-12-10", text: "In a chapter", sourceNoteID: SourceNotes.chapters(["t"])))
         try context.save()
         XCTAssertNil(session.actions.editedDayMemory(for: "2026-12-10").id)
+        // A tap on a shared chapter's line, on a private chapter's page.
+        let line = try XCTUnwrap(try context.fetch(FetchDescriptor<CollectionMemory>()).first { $0.text == "In a chapter" })
+        let tapped = EditedCollectionMemory(id: line.id, sourceNoteID: line.sourceNoteID)
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: "2026-12-10", text: "With a secret", edited: tapped, chapterID: "private"))
+        XCTAssertEqual(try source("2026-12-10", "With a secret"), SourceNotes.chapters(["private", "t"]))
+        XCTAssertEqual(EditedCollectionMemory(id: "gone").source(inChapter: "t"), SourceNotes.unknown, "It went on with words of an unknown chapter")
+        XCTAssertEqual(EditedCollectionMemory().source(inChapter: "t"), SourceNotes.chapters(["t"]))
         XCTAssertTrue(CollectionMemory.isTyped(SourceNotes.chapters(["t"]), inChapter: "t"))
         for other in [nil, SourceNotes.unknown, "n1", SourceNotes.chapters(["s"]), SourceNotes.chapters(["s", "t"])] as [String?] {
             XCTAssertFalse(CollectionMemory.isTyped(other, inChapter: "t"), other ?? "none")

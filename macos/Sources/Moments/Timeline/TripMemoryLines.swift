@@ -210,7 +210,7 @@ struct TripMemoryLines: View {
             return
         }
         guard text != memory.text else { return }
-        memory.rewrite(text)
+        memory.rewrite(text, inChapter: chapterID)
         modelContext.saveOrReport()
         savedCount += 1
     }

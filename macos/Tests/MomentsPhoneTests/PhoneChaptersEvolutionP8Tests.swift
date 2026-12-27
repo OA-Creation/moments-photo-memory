@@ -250,7 +250,7 @@ final class PhoneChaptersEvolutionP8Tests: XCTestCase {
         XCTAssertEqual(createdDay.map(\.text), ["Walked along the pier at dusk."])
 
         // Update existing day-level CollectionMemory in place (no duplicates)
-        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier under lanterns."))
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier under lanterns.", chapterID: chapterID))
         let updatedDay = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
             .filter { $0.scope == .day && $0.scopeKey == dayKey }
         XCTAssertEqual(updatedDay.map(\.text), ["Walked along the pier under lanterns."])

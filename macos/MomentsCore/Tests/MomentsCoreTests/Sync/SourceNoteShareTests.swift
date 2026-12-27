@@ -194,6 +194,81 @@ final class SourceNoteShareTests: XCTestCase {
         }
     }
 
+    /// A chapter's page shows every own line of the day, also one typed in
+    /// another chapter, and a tap changes it there.
+    func testWordsAddedOnAnotherChaptersPageWaitForBoth() throws {
+        try everywhere { world, device, name in
+            let line = R.dayNote("line", day: Self.day, trip: "t1")
+            world.write(line, "open", on: device, at: 10)
+            world.sync()
+            var edited = line
+            edited["sourceNoteID"] = SourceNotes.rewritten(line.string("sourceNoteID"), inChapter: "t2").map { .reference($0) }
+            world.write(edited, "open, secret", on: device, at: 11)
+            let revision = R.revision("earlier", of: "line", by: SyncAccountMap.localAlias)
+            world.write(revision, "earlier secret", on: device, at: 11)
+            world.sync()
+            // Later on the shared chapter's own page: the secret is still in it.
+            edited["sourceNoteID"] = SourceNotes.rewritten(edited.string("sourceNoteID"), inChapter: "t1").map { .reference($0) }
+            world.write(edited, "open, secret, more", on: device === world.mac ? world.phone : world.mac, at: 12)
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.contains("secret") }, [], name)
+            XCTAssertEqual(world.partner.local.record(for: line.key)?.string("text"), "open", "\(name): the partner keeps what they had")
+            for own in [world.mac, world.phone] { XCTAssertEqual(own.local.record(for: line.key)?.string("text"), "open, secret, more", name) }
+            guard !world.invited else { return }
+            world.mac.sharedTrips = ["t1", "t2"]
+            world.sync()
+            XCTAssertEqual(world.partner.local.record(for: line.key)?.string("text"), "open, secret, more", name)
+        }
+        XCTAssertEqual(SourceNotes.rewritten("kept:trip:a", inChapter: "a"), "kept:trip:a")
+        XCTAssertEqual(SourceNotes.rewritten("note", inChapter: "a"), "kept:note,trip:a", "no AI mark")
+        XCTAssertEqual(SourceNotes.rewritten("kept:trip:a", inChapter: nil), "kept:trip:a,unknown")
+        XCTAssertEqual(SourceNotes.rewritten(SourceNotes.unknown, inChapter: "a"), "kept:trip:a,unknown")
+        XCTAssertNil(SourceNotes.rewritten(nil, inChapter: "a"), "still all chapters of the day")
+    }
+
+    /// Words added on a private chapter's page while the other device merged,
+    /// split or deleted the line's chapter: whichever change is the later one.
+    func testTwoChangesOfOneSourceKeepTheNewChapter() {
+        func line(_ text: String, _ source: String?, at seconds: Double) -> SyncRecord {
+            var line = R.collectionMemory("line", scope: "day", key: Self.day, source: source)
+            line["text"] = .string(text)
+            line["updatedAt"] = .date(F.at(seconds))
+            return line
+        }
+        let base = line("open", "kept:trip:t1", at: 10)
+        for seconds in [20.0, 40.0] {
+            let edited = line("open, secret", "kept:trip:t1,trip:t2", at: seconds)
+            for (moved, both) in [("kept:trip:t3", "kept:trip:t2,trip:t3"), ("kept:deleted", "kept:deleted,trip:t2")] {
+                for (local, server) in [(edited, line("open", moved, at: 30)), (line("open", moved, at: 30), edited)] {
+                    let merged = SyncMerger.merge(base: base, local: local, server: server).merged
+                    XCTAssertEqual(merged.string("text"), "open, secret")
+                    XCTAssertEqual(merged.string("sourceNoteID"), both)
+                }
+            }
+        }
+        XCTAssertEqual(SourceNotes.merged("kept:a", "kept:b", base: "kept:a,b"), "kept:a,b", "never without a source")
+    }
+
+    /// The iPhone's newer words and the Mac's later move of their chapter.
+    func testAMoveDoesNotReplaceNewerWords() throws {
+        for invited in [false, true] {
+            for macFirst in [false, true] {
+                let world = try World(invited: invited)
+                let line = R.dayNote("line", day: Self.day, trip: "t1")
+                world.write(line, "old", on: world.mac, at: 10)
+                world.sync()
+                world.write(line, "newer", on: world.phone, at: 40)
+                world.write(R.dayNote("line", day: Self.day, trip: "t2"), "old", on: world.mac, at: 50)
+                world.sync([macFirst ? world.mac : world.phone], times: 1)
+                world.sync()
+                for own in [world.mac, world.phone] {
+                    XCTAssertEqual(own.local.record(for: line.key)?.string("text"), "newer", "\(world)")
+                    XCTAssertEqual(own.local.record(for: line.key)?.string("sourceNoteID"), "kept:trip:t2", "\(world)")
+                }
+            }
+        }
+    }
+
     /// The partner has words from 1.2.2 that name no chapter: they stay, and
     /// later ones wait until this person's Mac named their chapters.
     func testOldWordsThePartnerHasStay() throws {
