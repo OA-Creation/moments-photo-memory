@@ -1146,7 +1146,7 @@ final class SyncScaleStep2Tests: XCTestCase {
         XCTAssertEqual(fetchesAfterPostCatchUpEdit, fetchesBeforePostCatchUpEdit, "Post-catchUp Memory edit should hit cache populated by phoneCatchUp")
 
         // 5. resetStaleParticipantStateIfNeeded clears received partner records and invalidates privateEngine's cache.
-        await controller.resetStaleParticipantStateIfNeeded(
+        try await controller.resetStaleParticipantStateIfNeeded(
             store: settingsStore,
             newZoneOwnerName: "_new-owner",
             newSharingSince: t0.addingTimeInterval(3_600)

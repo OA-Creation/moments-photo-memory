@@ -49,6 +49,16 @@ final class SyncStateDeviceAndDeletionTests: XCTestCase {
         XCTAssertEqual(store.loadSettings(), settings)
     }
 
+    /// The removal still to be done outlives a relaunch, and settings from
+    /// before it was kept have none.
+    func testReceivedStaysIsKeptAndOlderSettingsHaveNone() throws {
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount))
+        try store.saveSettings(SyncStateStore.Settings(receivedStays: true))
+        XCTAssertEqual(store.loadSettings().receivedStays, true)
+        try store.saveSettings(SyncStateStore.Settings())
+        XCTAssertNil(store.loadSettings().receivedStays)
+    }
+
     func testForgetProgressAfterRestoreLeavesDeviceIdentityUntouched() throws {
         let idFile: URL = SyncStateStore.deviceIdentityFile(root: root)
         let deviceID: String = try SyncDeviceIdentity.load(file: idFile)

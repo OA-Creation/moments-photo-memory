@@ -1268,6 +1268,17 @@ final class SharingController {
         allowWhilePaused: Bool,
         rebuildWhenNone: Bool = true
     ) async throws {
+        do {
+            try await removeReceivedLeftBehind()
+        } catch {
+            guard rebuildWhenNone else { throw error }
+            // The person's own library syncs on; no share is taken up meanwhile.
+            noteFailure(error)
+            phase = .notShared
+            sharedTripIDs = []
+            try await rebuildEngines(folder: store.folder)
+            return
+        }
         let snapshot: ShareRoleDiscovery.Snapshot
         #if DEBUG
         if let testSnapshot = testRoleDiscoverySnapshot {
@@ -1639,6 +1650,7 @@ final class SharingController {
             }
             share = current
         } else {
+            try await removeReceivedLeftBehind()
             share = try await whileSharingStaysAsItIs { try await self.savedShare() }
         }
         if settings.role != .owner {
@@ -2249,12 +2261,16 @@ final class SharingController {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
         sync = CloudSyncEngine.Status()
-        let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: removingReceived) { noteFailure($0) }
+        var receivedStays: Bool = !removingReceived && settings.receivedStays == true
+        let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: removingReceived) {
+            receivedStays = true
+            noteFailure($0)
+        }
         if removingReceived, effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
         invalidateTranslationsForReset()
-        settings = SyncStateStore.Settings()
+        settings = SyncStateStore.Settings(receivedStays: receivedStays ? true : nil)
         do {
             try settingsStore?.saveSettings(settings)
         } catch {
@@ -2763,7 +2779,7 @@ final class SharingController {
             }
             let newZoneOwner = invitation.zoneOwnerName
             let newSharingSince = invitation.sharingSince
-            await resetStaleParticipantStateIfNeeded(
+            try await resetStaleParticipantStateIfNeeded(
                 store: store,
                 newZoneOwnerName: newZoneOwner,
                 newSharingSince: newSharingSince
@@ -3349,12 +3365,13 @@ final class SharingController {
     /// Tears down and clears any stale participant sync state and previously
     /// received partner records when accepting a new share (for example, after
     /// the owner ended and recreated a share while this device was offline).
-    /// Re-opening the same active share invitation is a no-op.
+    /// Re-opening the same active share invitation is a no-op. Throws when the
+    /// old records could not go: joining then waits, so the two never mix.
     func resetStaleParticipantStateIfNeeded(
         store: SyncStateStore,
         newZoneOwnerName: String,
         newSharingSince: Date?
-    ) async {
+    ) async throws {
         let sameActiveShare: Bool = {
             guard settings.role == .participant,
                   settings.zoneOwnerName == newZoneOwnerName,
@@ -3389,7 +3406,9 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
+        var problem: (any Error)?
         let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: true) {
+            problem = $0
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: $0)
         }
         queueClearedPartnerStateSync(clearedPartnerState)
@@ -3397,12 +3416,34 @@ final class SharingController {
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
+        if let problem {
+            settings = SyncStateStore.Settings(receivedStays: true)
+            phase = .notShared
+            try? store.saveSettings(settings)
+            throw problem
+        }
+    }
+
+    /// The last share ended, but what it brought is still here, for one
+    /// because the person's words on it could not be saved in a file. Tried
+    /// again at each account check, and before this device shares anew.
+    private func removeReceivedLeftBehind() async throws {
+        guard settings.role == nil, settings.receivedStays == true else { return }
+        await settleReconcile()
+        guard settings.role == nil, settings.receivedStays == true else { return }
+        try removeReceivedRecords()
+        settings.receivedStays = nil
+        try settingsStore?.saveSettings(settings)
+        if effectiveSyncScaleEnabled { partnerTripsEpoch.withLock { $0 &+= 1 } }
+        scheduleSync(after: 2)
     }
 
     /// Photos that came from the other person's share, the trips that held
     /// only them, and any orphaned partner/shared notes, comments, group
     /// memberships, and face rows belonging solely to the removed records.
-    /// Own-zone synced photos (`isOwnPhoto == true`) are preserved.
+    /// Own-zone synced photos (`isOwnPhoto == true`) are preserved. This
+    /// person's own words that go are saved in a file first; if that fails,
+    /// nothing is removed (``WordsKeptOnLeaving``).
     private func removeReceivedRecords() throws {
         #if DEBUG
         if let override = testRemoveReceivedOverride {
@@ -3411,6 +3452,9 @@ final class SharingController {
         }
         #endif
         guard let modelContainer else { return }
+        // Words typed or deleted a moment ago may not be in the store yet.
+        let mainContext: ModelContext = modelContainer.mainContext
+        if mainContext.hasChanges { try mainContext.save() }
         try Self.removeReceivedRecords(in: modelContainer)
     }
 
@@ -3418,7 +3462,8 @@ final class SharingController {
         in modelContainer: ModelContainer,
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
         voiceAudioRoot: URL? = VoiceAudioStore.shared.rootFolder,
-        removeThumbnails: Bool = true
+        removeThumbnails: Bool = true,
+        keptWordsFolder: URL? = nil
     ) throws {
         let context = ModelContext(modelContainer)
         let shared = SyncModelCoding.sharedSourceRaw
@@ -3455,20 +3500,28 @@ final class SharingController {
             }
         }
 
+        let allTrips = try context.fetch(FetchDescriptor<Trip>())
+        var keptWords = WordsKeptOnLeaving(
+            photos: removedItems, trips: allTrips, names: CrossDeviceSyncKeys.loadPrivateChapterNames(in: context)
+        )
+
         var removedMemoryIDs = Set<String>()
         for item in removedItems {
-            for memory in item.memories { removedMemoryIDs.insert(memory.id) }
+            for memory in item.memories {
+                removedMemoryIDs.insert(memory.id)
+                keptWords.add(memory)
+            }
         }
         let allMemories = try context.fetch(FetchDescriptor<Memory>())
         for memory in allMemories {
             if let mediaID = memory.mediaID, removedMediaIDs.contains(mediaID) {
                 removedMemoryIDs.insert(memory.id)
+                keptWords.add(memory)
                 if memory.mediaItem == nil { context.delete(memory) }
             }
         }
         let survivingMemoryIDs = Set(allMemories.map(\.id)).subtracting(removedMemoryIDs)
 
-        let allTrips = try context.fetch(FetchDescriptor<Trip>())
         var removedTripIDs = Set<String>()
         for trip in allTrips where removedTripCandidateIDs.contains(trip.id) && !survivingItemTripIDs.contains(trip.id) {
             removedTripIDs.insert(trip.id)
@@ -3499,6 +3552,7 @@ final class SharingController {
             let orphanForRemoved = removedMemoryIDs.contains(comment.memoryID)
             let orphanPartner = !AuthorNames.isLocal(comment.authorAccountID) && !survivingMemoryIDs.contains(comment.memoryID)
             if orphanForRemoved || orphanPartner {
+                keptWords.add(comment)
                 context.delete(comment)
             }
         }
@@ -3509,6 +3563,7 @@ final class SharingController {
             let orphanPartner = !AuthorNames.isLocal(note.authorAccountID) && !survivingMediaIDs.contains(note.mediaID)
             if orphanForRemoved || orphanPartner {
                 removedPhotoNoteIDs.insert(note.id)
+                keptWords.add(note)
                 context.delete(note)
             }
         }
@@ -3534,6 +3589,7 @@ final class SharingController {
                 }
             }
             if shouldRemove {
+                keptWords.add(memory)
                 context.delete(memory)
             }
         }
@@ -3544,6 +3600,7 @@ final class SharingController {
                 || (isPartner && SourceNotes.ids(note.sourceNoteID).contains(where: removedPhotoNoteIDs.contains))
             let orphanPartner = isPartner && !survivingPlaceKeys.contains(note.placeKey)
             if fromRemovedNote || orphanPartner {
+                keptWords.add(note)
                 context.delete(note)
             }
         }
@@ -3569,6 +3626,7 @@ final class SharingController {
         for capsule in try context.fetch(FetchDescriptor<TimeCapsule>()) {
             if !AuthorNames.isLocal(capsule.authorAccountID)
                 || capsule.mediaID.map(removedMediaIDs.contains) == true {
+                keptWords.add(capsule)
                 context.delete(capsule)
             } else if let tripID = capsule.tripID, removedTripIDs.contains(tripID) {
                 capsule.tripID = nil
@@ -3603,6 +3661,7 @@ final class SharingController {
         for voice in try context.fetch(FetchDescriptor<VoiceMemory>()) {
             if !AuthorNames.isLocal(voice.authorAccountID) || removedMediaIDs.contains(voice.mediaID) {
                 removedVoiceIDs.append(voice.id)
+                keptWords.add(voice)
                 context.delete(voice)
             }
         }
@@ -3624,7 +3683,15 @@ final class SharingController {
         let (updatedBindings, partnerBindingsChanged) = PersonBindingStore.removePartnerBindings(in: context)
         let clearedPrivateChapterNames = try? CrossDeviceSyncKeys.clearAllPrivateChapterNames(in: context, updatedAt: clearedAt)
 
-        try context.save()
+        // Nothing has gone yet, and without this file nothing goes.
+        let keptFile: URL? = try keptWords.save(in: keptWordsFolder ?? WordsKeptOnLeaving.folder(for: modelContainer))
+        do {
+            try context.save()
+        } catch {
+            // The words are all still in the library; the next try writes them anew.
+            if let keptFile { try? FileManager.default.removeItem(at: keptFile) }
+            throw error
+        }
 
         if partnerBindingsChanged {
             PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: modelContainer)

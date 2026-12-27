@@ -1032,7 +1032,7 @@ final class CircleSharingLifecycleTests: XCTestCase {
             sharedEngine: sharedEngineA
         )
 
-        await controllerA.resetStaleParticipantStateIfNeeded(
+        try await controllerA.resetStaleParticipantStateIfNeeded(
             store: settingsStore,
             newZoneOwnerName: "_newCoupleOwner",
             newSharingSince: t0.addingTimeInterval(3600)

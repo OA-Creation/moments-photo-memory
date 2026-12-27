@@ -413,6 +413,10 @@ Change one only with the owner's answer.
   What the owner of the share wrote on that photo stays in the library of each of the owner's devices that had it, without the photo and unseen, and in the shared zone, and is on the photo again when it returns (`SyncCoordinator.leaveInTheZone`).
   The partner's words on the owner's photos stay in the same way, on the partner's devices and in the shared zone, so the partner's other devices follow a deletion there of words that lost their photo as one made by hand (`SyncCoordinator.lostTheirPhoto`).
   If the photo is deleted for good, they stay unseen until the zone goes.
+  When the share itself ends, by leaving or from the owner's side, the partner's devices remove what it brought, the partner's own words on it included.
+  Each device first saves those own words in a text file (`WordsKeptOnLeaving`): on the Mac in the library's `Backups` folder, on the iPhone in the app's Documents folder, which Files shows and nothing else may use.
+  If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again before this device takes up or starts another share.
+  The file never syncs and is never read back; after joining again the zone's own copies return.
   Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
   The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
   Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.
