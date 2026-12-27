@@ -1,0 +1,256 @@
+// high-risk: sharing: what pages may show and do with a chapter shared with friends, and its switch
+import Foundation
+import Observation
+
+/// Sharing one chapter with friends. Off until the pages are finished and two
+/// accounts have tried it.
+public enum ChapterFriendsFlag {
+    public static let defaultsKey = "MomentsChapterFriends"
+    public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: defaultsKey) }
+}
+
+/// One chapter shared with friends, as a page shows it. Everybody in it sees
+/// everything in it. It is never part of the library: not in the timeline, the
+/// map, people, search, backups, exports or anything sent to an AI.
+public struct FriendChapter: Identifiable, Equatable, Sendable {
+    public enum Role: Equatable, Sendable {
+        /// This person shares it; `chapterID` is the chapter in their library.
+        case owner(chapterID: String)
+        case guest
+    }
+
+    public enum State: Equatable, Sendable {
+        /// Not read to its end yet: what is here may be a part.
+        case loading
+        case upToDate
+        /// iCloud can't be reached; shown as it was at that time.
+        case offline(since: Date)
+        /// The owner is ending it, and iCloud has not confirmed yet: the
+        /// others can still see it.
+        case stopping
+    }
+
+    public struct Person: Identifiable, Equatable, Sendable {
+        /// Opaque, only good for ``ChapterFriends`` calls. Never show it.
+        public var id: String
+        /// Nil when iCloud gives no name: the page needs words of its own.
+        public var name: String?
+        public var isMe: Bool
+        public var isOwner: Bool
+        /// False while an invitation is open.
+        public var hasJoined: Bool
+
+        public init(id: String, name: String?, isMe: Bool = false, isOwner: Bool = false, hasJoined: Bool = true) {
+            self.id = id
+            self.name = name
+            self.isMe = isMe
+            self.isOwner = isOwner
+            self.hasJoined = hasJoined
+        }
+    }
+
+    /// Whether what this device did has reached the others.
+    public enum Delivery: Equatable, Sendable {
+        case confirmed
+        /// Being added or changed here; the others don't have it yet.
+        case notSentYet
+        /// Being taken out or deleted here; the others can still see it.
+        case notRemovedYet
+    }
+
+    public struct Photo: Identifiable, Equatable, Sendable {
+        /// The photo's ID in this shared chapter, another one in every chapter.
+        public var id: String
+        /// The photo in the owner's library, on the owner's devices only.
+        public var libraryID: String?
+        public var takenAt: Date?
+        /// Minutes from GMT where it was taken, to show the time there.
+        public var timeZoneOffset: Int?
+        public var latitude: Double?
+        public var longitude: Double?
+        public var delivery: Delivery
+
+        public init(
+            id: String, libraryID: String? = nil, takenAt: Date? = nil, timeZoneOffset: Int? = nil,
+            latitude: Double? = nil, longitude: Double? = nil, delivery: Delivery = .confirmed
+        ) {
+            self.id = id
+            self.libraryID = libraryID
+            self.takenAt = takenAt
+            self.timeZoneOffset = timeZoneOffset
+            self.latitude = latitude
+            self.longitude = longitude
+            self.delivery = delivery
+        }
+    }
+
+    public struct Words: Identifiable, Equatable, Sendable {
+        public var id: String
+        /// Nil for words on the chapter as a whole.
+        public var photoID: String?
+        /// Who wrote them, as iCloud says. They may have left ``people``.
+        public var authorID: String
+        public var text: String
+        public var writtenAt: Date
+        public var changedAt: Date
+        /// Only one's own words.
+        public var canEdit: Bool
+        /// One's own words, and for the owner everybody's.
+        public var canDelete: Bool
+        public var delivery: Delivery
+
+        public init(
+            id: String, photoID: String?, authorID: String, text: String, writtenAt: Date, changedAt: Date? = nil,
+            canEdit: Bool, canDelete: Bool, delivery: Delivery = .confirmed
+        ) {
+            self.id = id
+            self.photoID = photoID
+            self.authorID = authorID
+            self.text = text
+            self.writtenAt = writtenAt
+            self.changedAt = changedAt ?? writtenAt
+            self.canEdit = canEdit
+            self.canDelete = canDelete
+            self.delivery = delivery
+        }
+    }
+
+    /// The zone's name, `moments-chapter-<uuid>`.
+    public var id: String
+    public var role: Role
+    public var name: String
+    public var state: State
+    public var people: [Person]
+    /// Oldest first.
+    public var photos: [Photo]
+    /// Oldest first.
+    public var words: [Words]
+
+    public init(id: String, role: Role, name: String, state: State, people: [Person], photos: [Photo], words: [Words]) {
+        self.id = id
+        self.role = role
+        self.name = name
+        self.state = state
+        self.people = people
+        self.photos = photos
+        self.words = words
+    }
+}
+
+/// What of a chapter in the library can be shared with friends, for the page
+/// that asks. That page must say what stays out.
+public struct ChapterOffer: Equatable, Sendable {
+    public enum LeftOut: String, CaseIterable, Sendable {
+        /// Photos the partner took, or a friend's daily photo saved here.
+        case othersPhotos
+        /// What the partner wrote.
+        case othersWords
+        /// Words of one's own to be opened together.
+        case sealedWords
+        /// Texts on the chapter that AI made, also if rewritten since.
+        case aiTexts
+        /// Words on a day or a place: nothing says for which chapter.
+        case dayAndPlaceWords
+    }
+
+    public struct Text: Identifiable, Equatable, Sendable {
+        public var id: String
+        public var text: String
+        public init(id: String, text: String) { self.id = id; self.text = text }
+    }
+
+    public var name: String
+    /// One's own photos, by library ID. The words on a photo go with it.
+    public var photoIDs: [String]
+    /// One's own words on the chapter as a whole.
+    public var chapterWords: [Text]
+    public var leftOut: [LeftOut: Int]
+
+    public init(name: String, photoIDs: [String], chapterWords: [Text], leftOut: [LeftOut: Int]) {
+        self.name = name
+        self.photoIDs = photoIDs
+        self.chapterWords = chapterWords
+        self.leftOut = leftOut
+    }
+}
+
+public enum ChapterFriendsError: Error, Equatable, Sendable {
+    /// The switch is off.
+    case off
+    /// iCloud can't be reached. Nothing was changed or kept for later.
+    case offline
+    /// Signed out of iCloud, or sharing isn't ready yet.
+    case notReady
+    case iCloudFull
+    /// The chapter was ended, or this person was removed. It is gone from
+    /// ``ChapterFriends/chapters`` too.
+    case ended
+    /// Not the owner's, or not one's own words.
+    case notAllowed
+    /// This chapter is already shared.
+    case alreadyShared
+    /// The link was used before or withdrawn.
+    case invalidLink
+    /// Something iCloud refused, or a file of this device that can't be read.
+    case failed
+}
+
+/// What came of something that is kept on this device until it is sent.
+public enum ChapterOutcome: Equatable, Sendable {
+    /// iCloud confirmed it.
+    case done
+    /// Saved here and tried again by itself. Until then it has not happened
+    /// for the others, and the page must say so.
+    case waiting
+}
+
+/// Everything pages do with chapters shared with friends. The app has one;
+/// previews and tests use ``InMemoryChapterFriends``.
+///
+/// Adding, taking out, writing and ending are kept on this device and come
+/// back as ``ChapterOutcome``. Inviting, removing a person, joining and leaving
+/// are not kept: they happen now or throw.
+@MainActor
+public protocol ChapterFriends: AnyObject, Observable {
+    var isEnabled: Bool { get }
+    /// Every shared chapter this device knows. One that ended is gone from here
+    /// with everything in it, so an open page must close when its own is gone.
+    var chapters: [FriendChapter] { get }
+
+    /// Sends what waits and reads what is new; returns when both are over.
+    func refresh() async throws
+    /// The photo's small picture (JPEG or HEIC), or nil if it can't be had now.
+    func picture(of photoID: String, in id: FriendChapter.ID) async -> Data?
+
+    // The owner
+
+    func offer(chapterID: String) async throws -> ChapterOffer
+    /// Shares exactly the photos and words the page showed. Nobody sees them
+    /// before someone is invited. Returns the shared chapter's ID.
+    func share(chapterID: String, name: String, photoIDs: [String], chapterWordIDs: [String]) async throws -> (id: FriendChapter.ID, outcome: ChapterOutcome)
+    /// `photoIDs` are library IDs.
+    func add(photoIDs: [String], to id: FriendChapter.ID) async throws -> ChapterOutcome
+    /// `photoIDs` are ``FriendChapter/Photo/id``.
+    func takeOut(photoIDs: [String], from id: FriendChapter.ID) async throws -> ChapterOutcome
+    func rename(_ id: FriendChapter.ID, to name: String) async throws -> ChapterOutcome
+    /// A link that lets one person in, once.
+    func invite(to id: FriendChapter.ID) async throws -> URL
+    /// Returns once iCloud confirmed. Also withdraws an open invitation.
+    func remove(personID: String, from id: FriendChapter.ID) async throws
+    /// Ends it for everybody. Nothing changes in the library.
+    func stop(_ id: FriendChapter.ID) async throws -> ChapterOutcome
+
+    // The friend
+
+    func join(_ link: URL) async throws -> FriendChapter.ID
+    /// Leaves and clears this device. The person's words stay with the others.
+    func leave(_ id: FriendChapter.ID) async throws
+
+    // Words
+
+    /// On a photo, or on the chapter if `photoID` is nil. The owner's become an
+    /// ordinary memory in their library; a friend's are only in this chapter.
+    func write(_ text: String, on photoID: String?, in id: FriendChapter.ID) async throws -> ChapterOutcome
+    func edit(wordsID: String, to text: String, in id: FriendChapter.ID) async throws -> ChapterOutcome
+    func delete(wordsID: String, in id: FriendChapter.ID) async throws -> ChapterOutcome
+}
