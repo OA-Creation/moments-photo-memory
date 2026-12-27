@@ -129,6 +129,11 @@ public struct FriendChapter: Identifiable, Equatable, Sendable {
     /// taken out on another device meanwhile, so they were not added. Each
     /// stays until it is added again or this device restarts.
     public var notAdded: Set<String> = []
+    /// The library was read and the chapter is not in it, though nobody deleted
+    /// it by hand on this device (merged, undone, or gone on another device).
+    /// The others still see everything, and nothing new goes to them, until the
+    /// owner stops the sharing or the chapter is back: ask.
+    public var isMissingFromLibrary = false
 
     public init(id: String, role: Role, name: String, state: State, people: [Person], photos: [Photo], words: [Words]) {
         self.id = id
@@ -202,7 +207,9 @@ public enum ChapterFriendsError: Error, Equatable, Sendable {
     /// The chapter was ended, or this person was removed. It is gone from
     /// ``ChapterFriends/chapters`` too.
     case ended
-    /// Not the owner's, or not one's own words.
+    /// Not the owner's, not one's own words, or, for ``ChapterFriends/offer(chapterID:)``
+    /// and ``ChapterFriends/share(chapterID:name:photoIDs:chapterWordIDs:)``, a
+    /// chapter the partner shared.
     case notAllowed
     /// This chapter is already shared.
     case alreadyShared
