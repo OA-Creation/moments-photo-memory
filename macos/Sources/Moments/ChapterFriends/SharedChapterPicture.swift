@@ -48,9 +48,9 @@ struct SharedChapterPicture: View {
     }
 
     var body: some View {
-        let isThere: Bool = isThere
+        let shows: Bool = isThere
         let state: FriendChapter.State? = friends?.chapters.first { $0.id == chapterID }?.state
-        let image: CGImage? = isThere && loaded?.photoID == photoID ? loaded?.image : nil
+        let image: CGImage? = shows && loaded?.photoID == photoID ? loaded?.image : nil
         Group {
             if fills {
                 Paper.well
@@ -61,13 +61,13 @@ struct SharedChapterPicture: View {
                     .clipped()
             } else if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
-            } else if missingID == photoID || !isThere {
+            } else if missingID == photoID || !shows {
                 missing
             } else {
                 WaitingIndicator()
             }
         }
-        .task(id: Request(photoID: photoID, chapterID: chapterID, state: state, isThere: isThere)) { await load() }
+        .task(id: Request(photoID: photoID, chapterID: chapterID, state: state, isThere: shows)) { await load() }
     }
 
     private func load() async {
