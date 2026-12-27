@@ -31,6 +31,7 @@ final class ChapterServer: @unchecked Sendable {
                         name: name, type: type, fields: fields, isMadeByMe: made, isLastChangedByMe: true, systemFields: Data(String(nextTag).utf8)
                     ), tag: nextTag)
                 case .delete(let name):
+                    // As iCloud does it: whatever is there by now.
                     there[name] = nil
                 }
             }
@@ -73,6 +74,10 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
     let ownZone: ChapterOwnZone
     /// The own zone as this device last saw it.
     var synced: [SyncRecordKey: SyncRecord] = [:]
+    /// Deleted here, or by a deletion that came through the own zone.
+    var deletedChapters = Set<String>()
+    /// Its chapter went by merging, undoing or a restore.
+    var forgetsDeletions = false
     var isOnline = true
     var readsOwnZone = true
     /// Whether this device's changes reach its person's own zone.
@@ -85,6 +90,9 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
     let writing = UnfinishedWords()
     /// Something that happens while the writer waits: see ``Moment``.
     enum Moment { case zoneNames, library, save }
+    /// How many saves go before `meanwhile[.save]`: it can fall before each kind
+    /// of write, as when the system suspends the app there.
+    var savesBeforePause = 0
     var meanwhile: [Moment: () async throws -> Void] = [:]
     lazy var writer = makeWriter()
 
@@ -98,12 +106,16 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
     private func connect() throws { if !isOnline { throw URLError(.notConnectedToInternet) } }
     private func pause(_ moment: Moment) async throws { try await meanwhile.removeValue(forKey: moment)?() }
     func zoneNames() async throws -> [String] { try connect(); let names = server.names; try await pause(.zoneNames); return names }
-    func create(zone: String) async throws { try connect(); server.make(zone) }
+    func create(zone: String) async throws {
+        try connect()
+        server.make(zone)
+        if fault == .lostAnswer { throw URLError(.networkConnectionLost) }
+    }
     func delete(zone: String) async throws { try connect(); server.remove(zone) }
     func readAll(zone: String) async throws -> [ChapterZoneRecord]? { try connect(); return server.records(zone) }
     func save(_ writes: [ChapterZoneWrite], in zone: String) async throws {
         try connect()
-        try await pause(.save)
+        if savesBeforePause == 0 { try await pause(.save) } else { savesBeforePause -= 1 }
         let hasPicture = writes.contains { if case .save(_, .previewAsset, _, _, _) = $0 { true } else { false } }
         if fault == .refuse || savesLeft == 0 || (refusesPictures && hasPicture) { throw URLError(.timedOut) }
         savesLeft -= 1
@@ -115,7 +127,7 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
         ownZone.sync(self)
         let copy = ChapterLibraryCopy(
             records: Array(library.values), notYet: Set(library.keys.filter { library[$0] != synced[$0] || writing.holds($0) }),
-            stillDeleting: synced.values.filter { library[$0.key] == nil }
+            stillInOwnZone: synced.values.filter { library[$0.key] != $0 }, deletedChapters: forgetsDeletions ? [] : deletedChapters
         )
         try await pause(.library)
         return copy
@@ -135,8 +147,10 @@ final class ChapterOwnZone: @unchecked Sendable {
         let changed = Set(device.library.keys).union(device.synced.keys).filter { device.library[$0] != device.synced[$0] }
         if device.sendsOwnZone { for key in changed { records[key] = device.library[key] } }
         let kept = device.sendsOwnZone ? [] : changed
+        let chapters = device.synced.keys.filter { $0.type == .trip }.map(\.id)
         device.library = records.filter { !kept.contains($0.key) }.merging(device.library.filter { kept.contains($0.key) }) { _, mine in mine }
         device.synced = records
+        device.deletedChapters.formUnion(chapters.filter { device.library[SyncRecordKey(.trip, $0)] == nil })
     }
 }
 

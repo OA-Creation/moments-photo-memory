@@ -23,10 +23,23 @@ final class ChapterRandomTests: XCTestCase {
     private enum Step: CaseIterable {
         case add, takeOut, moveOut, moveBack, trash, purge
         case write, seal, deleteWords, writeOnChapter, deleteOnChapter
+        case rename, deleteChapter, putChapterBack, stop
+        case suspend, suspendAgain, suspendOnceMore
         case toggleSending, toggleReading, toggleOnline, loseAnswer, stopMidway, pass, passAgain, passOnceMore
     }
 
-    private enum FriendStep: CaseIterable { case changePhoto, changeMark, deletePhoto, deletePicture, changeWords, deleteWords, foreignType }
+    private enum FriendStep: CaseIterable {
+        case changePhoto, changeMark, deletePhoto, deletePicture, changeWords, deleteWords, foreignType
+        case changeTitle, deleteTitle, foreignTitle
+    }
+
+    /// What the person did, in the order they did it.
+    private final class Truth: @unchecked Sendable {
+        var isAdded = false
+        var isStopped = false
+        var wasDeleted = false
+        var lostAnAnswer = false
+    }
 
     private func t(_ minute: Double) -> Date { Date(timeIntervalSince1970: 1_000_000 + minute * 60) }
     private func put(_ device: ChapterDevice, _ record: SyncRecord) { device.library[record.key] = record }
@@ -40,13 +53,14 @@ final class ChapterRandomTests: XCTestCase {
     func testThreeDevicesOfTheOwner() async throws { try await run(rounds: 1000, seed: 5, withFriend: false) }
     func testThreeDevicesAndAChangedFriendsApp() async throws { try await run(rounds: 1000, seed: 77, withFriend: true) }
 
+    private let trip = SyncRecordKey(.trip, "A")
     private let photo = SyncRecordKey(.mediaItem, "p")
     private let words = SyncRecordKey(.memory, "w")
     private let chapterWords = SyncRecordKey(.collectionMemory, "c")
 
     private func run(rounds: Int, seed: UInt64, withFriend: Bool) async throws {
         var generator = Seeded(state: seed)
-        var shownAtTheEnd = 0
+        var shownAtTheEnd = 0, endedChapters = 0
         for round in 0..<rounds {
             let server = ChapterServer(), own = ChapterOwnZone()
             let devices = (0..<3).map { _ in ChapterDevice(server, own) }
@@ -54,31 +68,50 @@ final class ChapterRandomTests: XCTestCase {
             put(devices[0], R.trip("B", at: t(0)))
             put(devices[0], R.photo("p", trip: "A", at: t(0)))
             put(devices[0], R.words("w", "v0", photo: "p", at: t(0)))
-            var isAdded = round % 3 != 0
-            let zone = try await devices[0].writer.start(chapterID: "A", name: "Trip", photoIDs: isAdded ? ["p"] : [], at: t(0.5))
-            for device in devices { _ = try await pass(device, at: 0.6) }
+            let truth = Truth()
+            truth.isAdded = round % 3 != 0
+            let zone = try await devices[0].writer.start(chapterID: "A", name: "Trip", photoIDs: truth.isAdded ? ["p"] : [], at: t(0.5))
+            for device in devices.dropLast() { _ = try await pass(device, at: 0.6) }
+            // Now and then one device knows the library and never saw the zone.
+            if Bool.random(using: &generator) { _ = try await pass(devices[2], at: 0.6) } else { own.sync(devices[2]) }
             let photoName = ChapterZone.recordName(.mediaItem, "p", in: zone)
             let clocks = devices.map { _ in [0, 0.5, -2, 4000, -4000, 9000].randomElement(using: &generator)! }
             var log = "round \(round), clocks \(clocks):"
             // Whoever deletes the mark of a photo taken out lets an older add in.
-            var friendTouchedPhoto = false
+            var friendDeletedPhoto = false
             for index in 1...Int.random(in: 2...9, using: &generator) {
                 if withFriend, Int.random(in: 0..<4, using: &generator) == 0 {
                     let step = FriendStep.allCases.randomElement(using: &generator)!
                     log += " friend.\(step)"
                     friend(step, server: server, zone: zone)
-                    if step != .changeWords, step != .deleteWords { friendTouchedPhoto = true }
+                    if step == .deletePhoto || step == .foreignType { friendDeletedPhoto = true }
                     continue
                 }
                 let number = Int.random(in: 0..<3, using: &generator)
                 let step = Step.allCases.randomElement(using: &generator)!
                 log += " \(step)\(number)"
-                if step == .add || step == .takeOut {
-                    // The page offers only photos of the chapter.
-                    if step == .add, devices[number].library[photo]?.string("tripID") != "A" { continue }
-                    isAdded = step == .add
+                // These end the chapter, so not in every round.
+                let mayEnd = round % 3 == 1
+                if step == .deleteChapter || step == .stop, !mayEnd { continue }
+                if [.suspend, .suspendAgain, .suspendOnceMore].contains(step) {
+                    // Before one of its writes the device stands still, while
+                    // another one does something and makes a whole pass.
+                    let device = devices[number], other = (number + Int.random(in: 1...2, using: &generator)) % 3
+                    let ways: [Step] = [.add, .takeOut, .moveOut, .trash, .purge, .write, .seal, .deleteWords, .deleteOnChapter, .rename] + (mayEnd ? [.deleteChapter, .stop] : [])
+                    let way = ways.randomElement(using: &generator)!
+                    device.savesBeforePause = Int.random(in: 0...2, using: &generator)
+                    log += "(\(way)\(other) before write \(device.savesBeforePause))"
+                    let text = log
+                    device.meanwhile[.save] = {
+                        try await self.take(way, on: devices[other], clock: clocks[other], index: index + 100, zone: zone, truth: truth, log: text)
+                        _ = try? await self.pass(devices[other], at: Double(index) + clocks[other])
+                    }
+                    _ = try? await pass(device, at: Double(index) + clocks[number])
+                    device.meanwhile = [:]
+                    device.savesBeforePause = 0
+                    continue
                 }
-                try await take(step, on: devices[number], clock: clocks[number], index: index, zone: zone, log: log)
+                try await take(step, on: devices[number], clock: clocks[number], index: index, zone: zone, truth: truth, log: log)
                 for case .save(_, _, let fields, _, _) in server.everySave {
                     let text = fields["text"]?.stringValue ?? ""
                     XCTAssertFalse(text.hasPrefix("sealed") || text == "a friend's", log)
@@ -96,11 +129,22 @@ final class ChapterRandomTests: XCTestCase {
                 }
             }
             let library = devices[0].library
+            // A name that was replaced never comes back.
+            var titles: [String] = []
+            for case .save(_, .trip, let fields, _, _) in server.everySave where titles.last != fields["name"]?.stringValue { titles.append(fields["name"]!.stringValue!) }
+            if !truth.lostAnAnswer { XCTAssertEqual(Set(titles).count, titles.count, log) }
+            if truth.isStopped || library[trip] == nil {
+                XCTAssertEqual(server.names, [], log)
+                endedChapters += 1
+                continue
+            }
+            XCTAssertTrue(truth.wasDeleted || server.names == [zone], log)
+            guard server.names == [zone] else { continue }
             var shown = server.shown(in: zone)
             let isShown = shown.remove(photoName) != nil
             if isShown {
                 shownAtTheEnd += 1
-                XCTAssertTrue((isAdded || friendTouchedPhoto) && isInChapter(library), log)
+                XCTAssertTrue((truth.isAdded || friendDeletedPhoto) && isInChapter(library), log)
             }
             var expected = Set<String>()
             if isShown, let mine = library[words], mine.fields["sealedUntilBothWritten"] == nil { expected.insert(mine.string("text")!) }
@@ -115,17 +159,39 @@ final class ChapterRandomTests: XCTestCase {
             XCTAssertEqual(server.everySave.count, sent, "nothing to do, nothing sent: \(log)")
         }
         XCTAssertGreaterThan(shownAtTheEnd, rounds / 10, "the test must also see photos that stay")
+        XCTAssertGreaterThan(endedChapters, rounds / 20, "and chapters that end")
     }
 
     private func isInChapter(_ library: [SyncRecordKey: SyncRecord]) -> Bool {
-        library[photo]?.string("tripID") == "A" && library[photo]?.fields["deletedAt"] == nil
+        library[trip] != nil && library[photo]?.string("tripID") == "A" && library[photo]?.fields["deletedAt"] == nil
     }
 
-    private func take(_ step: Step, on device: ChapterDevice, clock: Double, index: Int, zone: String, log: String) async throws {
+    private func take(_ step: Step, on device: ChapterDevice, clock: Double, index: Int, zone: String, truth: Truth, log: String) async throws {
         let minute = Double(index) + clock
         switch step {
-        case .add: try await device.writer.add(photoIDs: ["p"], to: zone, at: t(minute))
-        case .takeOut: try await device.writer.takeOut(photoIDs: ["p"], from: zone, at: t(minute))
+        case .add, .takeOut, .rename:
+            // The page offers only photos of the chapter.
+            if step == .add, !isInChapter(device.library) { return }
+            do {
+                switch step {
+                case .add: try await device.writer.add(photoIDs: ["p"], to: zone, at: t(minute))
+                case .takeOut: try await device.writer.takeOut(photoIDs: ["p"], from: zone, at: t(minute))
+                default: try await device.writer.rename(zone, to: "N\(index)")
+                }
+                if step != .rename { truth.isAdded = step == .add }
+            } catch ChapterShareWriter.Failure.unknownZone {
+                // This device never saw the zone, or knows that it is gone.
+            }
+        case .deleteChapter:
+            // As the app does it: the photos stay without a chapter.
+            device.library[trip] = nil
+            put(device, R.photo("p", trip: nil, at: t(minute)))
+            truth.wasDeleted = true
+        case .putChapterBack: put(device, R.trip("A", at: t(minute)))
+        case .stop:
+            try await device.writer.stop(zone)
+            truth.isStopped = true
+        case .suspend, .suspendAgain, .suspendOnceMore: break
         case .moveOut: put(device, R.photo("p", trip: "B", at: t(minute)))
         case .moveBack: put(device, R.photo("p", trip: "A", at: t(minute)))
         case .trash:
@@ -145,13 +211,14 @@ final class ChapterRandomTests: XCTestCase {
         case .toggleReading: device.readsOwnZone.toggle()
         case .toggleOnline: device.isOnline.toggle()
         case .loseAnswer, .stopMidway:
-            if step == .loseAnswer { device.fault = .lostAnswer } else { device.savesLeft = 1 }
+            if step == .loseAnswer { (device.fault, truth.lostAnAnswer) = (.lostAnswer, true) } else { device.savesLeft = 1 }
             _ = try? await pass(device, at: minute)
             device.fault = .none
             device.savesLeft = .max
             device.restart()
         case .pass, .passAgain, .passOnceMore:
             guard let report = try? await pass(device, at: minute + 0.5), report.failed.isEmpty, device.readsOwnZone else { return }
+            if device.library[trip] == nil { XCTAssertEqual(device.server.names, [], log) }
             // Right after its pass nothing is shown that this device's library forbids.
             let shown = device.server.shown(in: zone)
             if !isInChapter(device.library) { XCTAssertFalse(shown.contains(ChapterZone.recordName(.mediaItem, "p", in: zone)), log) }
@@ -173,6 +240,10 @@ final class ChapterRandomTests: XCTestCase {
         case .changeWords:
             server.friendWrites(wordsName, .memory, ["text": .string("a friend's"), "updatedAt": .date(t(99))], in: zone)
         case .deleteWords: server.friendDeletes(wordsName, in: zone)
+        case .changeTitle, .deleteTitle, .foreignTitle:
+            let title = ChapterZone.recordName(.trip, "A", in: zone)
+            if step != .changeTitle { server.friendDeletes(title, in: zone) }
+            if step != .deleteTitle { server.friendWrites(title, step == .changeTitle ? .trip : nil, ["name": .string("a friend's name")], in: zone) }
         case .foreignType:
             server.friendDeletes(photoName, in: zone)
             server.friendWrites(photoName, nil, [:], in: zone)

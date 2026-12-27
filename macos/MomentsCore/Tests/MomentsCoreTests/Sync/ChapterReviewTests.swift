@@ -2,7 +2,8 @@ import Foundation
 import XCTest
 @testable import MomentsCore
 
-final class RoundFiveTests: XCTestCase {
+/// Written by the fifth review, against the version before the last repair.
+final class ChapterReviewTests: XCTestCase {
     private typealias R = ChapterRecords
     private let server = ChapterServer()
     private let own = ChapterOwnZone()
@@ -45,7 +46,7 @@ final class RoundFiveTests: XCTestCase {
         for m in 3...6 { try await pass(phone, at: Double(m)) }
         XCTAssertFalse(server.shown(in: z).contains(name("p", z)), "photo deleted for good still shown")
         XCTAssertFalse(server.shown(in: z).contains("hello"), "words deleted still shown")
-        let zones = try await phone.writer.zones()
+        let zones = try await phone.writer.zones().mapValues(\.chapterID)
         XCTAssertEqual(zones, [z: "A"])
         do { try await phone.writer.stop(z) } catch { XCTFail("cannot stop: \(error)") }
     }
@@ -77,6 +78,10 @@ final class RoundFiveTests: XCTestCase {
         server.friendWrites(title, .trip, ["name": .string("x")], in: z)
         try await pass(phone, at: 3)
         for m in 4...5 { try await pass(mac, at: Double(m)); try await pass(phone, at: Double(m)) }
+        XCTAssertNotEqual(server.records(z)?.first { $0.name == title }?.fields["name"], .string("Trip"))
+        // Nobody restores a name from memory; naming it once more does.
+        try await mac.writer.rename(z, to: "New")
+        for m in 6...7 { try await pass(mac, at: Double(m)); try await pass(phone, at: Double(m)) }
         XCTAssertEqual(server.records(z)?.first { $0.name == title }?.fields["name"], .string("New"))
     }
     // 4
@@ -85,9 +90,7 @@ final class RoundFiveTests: XCTestCase {
         deleteChapter(mac)
         for m in 3...4 { try await pass(mac, at: Double(m)); try await pass(phone, at: Double(m)) }
         XCTAssertEqual(server.shown(in: z), [], "words on a chapter that is gone")
-        let copy = try await mac.copy()
-        let u = try await mac.writer.unconfirmed(in: z, lastRead: server.records(z)!, library: XCTUnwrap(copy))
-        XCTAssertNotEqual(u.notRemoved, [], "and nobody says so")
+        XCTAssertEqual(server.names, [], "the zone goes as one, so nothing is left to be said")
     }
     // 5: one device, nobody else
     func testAddRefusedThoughNobodyTookItOut() async throws {

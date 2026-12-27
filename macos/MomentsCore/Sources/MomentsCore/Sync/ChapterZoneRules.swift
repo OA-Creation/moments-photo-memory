@@ -1,12 +1,20 @@
 // high-risk: sharing: what of a chapter may go to friends, and what one pass changes in its zone
 import Foundation
 
-/// The zone of one chapter shared with friends, `moments-chapter-<uuid>`, in
-/// its owner's private database.
+/// The zone of one chapter shared with friends, `moments-chapter-<uuid>-<digest>`,
+/// in its owner's private database. The digest says to the owner's devices which
+/// chapter it is, where no friend can change it.
 public enum ChapterZone {
     public static let prefix = "moments-chapter-"
 
-    public static func newName() -> String { prefix + UUID().uuidString.lowercased() }
+    public static func newName(for chapterID: String) -> String { name(UUID().uuidString.lowercased(), chapterID) }
+    static func isName(_ zoneName: String, of chapterID: String) -> Bool {
+        isName(zoneName) && zoneName == name(String(zoneName.dropFirst(prefix.count).prefix(36)), chapterID)
+    }
+    private static func name(_ random: String, _ chapterID: String) -> String {
+        prefix + random + "-" + recordName(.trip, chapterID, in: random).dropFirst(SyncRecordType.trip.rawValue.count + 1).prefix(32)
+    }
+
     public static func isName(_ zoneName: String) -> Bool { zoneName.hasPrefix(prefix) }
 
     /// The record's name in this zone. A library ID can hold an Apple Photos
@@ -109,7 +117,12 @@ public enum ChapterZoneWrite: Equatable, Sendable {
     /// Replaces every field: what `fields` does not hold is cleared. For a
     /// preview, `photoID` says whose file goes along.
     case save(name: String, type: SyncRecordType, fields: [String: SyncValue], photoID: String?, systemFields: Data?)
+    /// iCloud does not check a deletion against what was read, so nothing that
+    /// another device may have changed meanwhile is deleted for good by it: my
+    /// photos never, and words come back from the library.
     case delete(name: String)
+
+    var name: String { switch self { case .save(let name, _, _, _, _), .delete(let name): name } }
 }
 
 /// A photo the person put into a shared chapter or took out by hand. Only this
@@ -120,9 +133,9 @@ public struct ChapterAct: Codable, Equatable, Sendable {
     public var photoID: String
     public var at: Date
     public var number: Int
-    /// For an add: the photo's mark in the zone as this device knew it. If the
-    /// zone has another one by then, somebody took the photo out meanwhile.
-    public var sawMark: Date?
+    /// For an add: the photo's marks this device knew of. If the zone has
+    /// another one by then, somebody took the photo out meanwhile.
+    public var sawMarks: [Date] = []
 }
 
 /// The library as it was at one moment.
@@ -133,15 +146,23 @@ public struct ChapterLibraryCopy: Sendable {
     /// (``UnfinishedWords/holds(_:now:)``), and whatever this person's own zone
     /// has not confirmed in this version.
     public var notYet: Set<SyncRecordKey>
-    /// Words deleted here, as the own zone still has them because it has not
-    /// confirmed that. Until then another device may still send them to friends.
-    public var stillDeleting: [SyncRecord]
+    /// What was changed or deleted here and the own zone has not confirmed, in
+    /// the version it still has. Another device may still send that to friends.
+    public var stillInOwnZone: [SyncRecord]
+    /// Chapters known to be deleted: by the person's hand here, or by a deletion
+    /// that came through the own zone. Not one that went by merging, undoing,
+    /// regrouping or a restore here: that is only missing. Kept from then on;
+    /// one that is in `records` again counts as there.
+    public var deletedChapters: Set<String>
 
-    public init(records: [SyncRecord], notYet: Set<SyncRecordKey>, stillDeleting: [SyncRecord]) {
+    public init(records: [SyncRecord], notYet: Set<SyncRecordKey>, stillInOwnZone: [SyncRecord], deletedChapters: Set<String>) {
         self.records = records
         self.notYet = notYet
-        self.stillDeleting = stillDeleting
+        self.stillInOwnZone = stillInOwnZone
+        self.deletedChapters = deletedChapters
     }
+
+    func hasChapter(_ id: String) -> Bool { records.contains { $0.type == .trip && $0.id == id } }
 }
 
 /// What one pass writes into one zone: worked out from the zone as it was
@@ -164,6 +185,8 @@ struct ChapterPlan {
     /// Acts that are settled once `removals`, or everything, is confirmed.
     private(set) var settledByRemovals: Set<Int> = []
     private(set) var settled: Set<Int> = []
+    /// Adds that end before anything is sent: see ``planPhotos``.
+    private(set) var refused: Set<Int> = []
     /// Records somebody else changed or deleted, put right now.
     private(set) var altered = 0
     /// The photos of settled adds that did not come in: taken out meanwhile, or
@@ -177,7 +200,9 @@ struct ChapterPlan {
     private let firstUnseen: Int
     private var zone: [String: ChapterZoneRecord]
 
-    /// `title` is what the chapter should be called; nil leaves it alone.
+    /// `title` is the name this device's person gave it and iCloud does not have
+    /// yet; nil leaves it alone, also if a friend changed it: this device may
+    /// not know the newest name.
     /// `library` is nil while this person's own zone was not read to its end:
     /// then things only leave. `library` was read after every act below
     /// `firstUnseen` was noted; an add from there on waits for the next pass.
@@ -202,6 +227,7 @@ struct ChapterPlan {
         planWords(known, notYet: notYet, isRead: library != nil, chapterID: chapterID, live: live.names, added: live.added)
         settledByRemovals = Self.numbers(settledByRemovals, last, acts)
         settled = Self.numbers(settled, last, acts)
+        refused = Self.numbers(refused, last, acts)
     }
 
     /// Older acts on the same photo are settled with its last one.
@@ -245,7 +271,7 @@ struct ChapterPlan {
 
     private mutating func planTitle(_ title: String, chapterID: String) {
         let name = ChapterZone.recordName(.trip, chapterID, in: zoneName)
-        if isTaken(name) { return }
+        _ = isTaken(name)
         if let there = zone[name], !there.isAltered, there.fields["name"] == .string(title) { return }
         updates.append([save(name, .trip, ["name": .string(title), "updatedAt": .date(now)])])
     }
@@ -270,9 +296,15 @@ struct ChapterPlan {
             let previewName = ChapterZone.preview(ofPhoto: name)
             if isTaken(name) {
                 delete(previewName)
+                // The deletion could hit a mark another device wrote meanwhile:
+                // no add of this device may be left that would not see it.
+                if let wish, wish.kind == .add {
+                    refused.insert(wish.number)
+                    notAdded.insert(name)
+                }
                 continue
             }
-            let isPreviewTaken = isTaken(previewName)
+            _ = isTaken(previewName)
             let record = zone[name], picture = zone[previewName]
             if let wish, wish.kind == .takeOut {
                 // Marked even if it is not there, or out already: another
@@ -285,13 +317,12 @@ struct ChapterPlan {
             // Changed or half deleted by somebody else. Put back only by a hand
             // that added it.
             let isBroken = record?.isAltered == true || picture?.isAltered == true || isLive != (picture != nil)
-            if isBroken {
-                altered += 1
-                if isLive || record == nil { delete(name, previewName) } else { takeOut(name, mark: now) }
-            }
-            guard isRead else { continue }
+            if isBroken { altered += 1 }
+            if isBroken, record == nil { delete(previewName) }
+            if isBroken, record?.mark != nil || (isLive && wish == nil) { takeOut(name, mark: now) }
+            guard isRead, zone[name]?.mark == nil || wish != nil else { continue }
             let content = known[name].flatMap { ChapterAllowList.photo($0, chapterID: chapterID) }
-            if let record, isLive, !isBroken {
+            if let record, isLive, content == nil || !isBroken {
                 if let wish { settled.insert(wish.number) }
                 if let content {
                     if content != record.fields, !notYet.contains(name) { updates.append([save(name, .mediaItem, content)]) }
@@ -302,13 +333,12 @@ struct ChapterPlan {
                 continue
             }
             guard let wish else { continue }
-            guard let content, zone[name]?.mark == nil || zone[name]?.mark == wish.sawMark else {
+            guard let content, zone[name]?.mark.map(wish.sawMarks.contains) ?? true else {
                 settled.insert(wish.number)
                 notAdded.insert(name)
                 continue
             }
-            // Written in the next pass if a record there has to go first.
-            guard !isBroken, !isPreviewTaken, !notYet.contains(name), let preview = previews[wish.photoID] else { continue }
+            guard !notYet.contains(name), let preview = previews[wish.photoID] else { continue }
             settled.insert(wish.number)
             let fields: [String: SyncValue] = ["mediaID": .reference(name), "preview": .asset(preview), "updatedAt": .date(now)]
             additions.append([save(name, .mediaItem, content), save(previewName, .previewAsset, fields, photoID: wish.photoID)])

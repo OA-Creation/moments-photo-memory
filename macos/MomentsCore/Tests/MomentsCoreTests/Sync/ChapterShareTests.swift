@@ -61,7 +61,7 @@ final class ChapterShareTests: XCTestCase {
             let picture = SyncAssetRef(sha256: "small", byteCount: 1, pixelWidth: 1, pixelHeight: 1)
             let plan = ChapterPlan(
                 zoneName: "z", chapterID: "A", title: "Trip", acts: acts, zone: [],
-                library: ChapterLibraryCopy(records: [R.photo("p", trip: "A", at: t(0)), record], notYet: [], stillDeleting: []), previews: ["p": picture, "secret-id": picture], now: t(5)
+                library: ChapterLibraryCopy(records: [R.photo("p", trip: "A", at: t(0)), record], notYet: [], stillInOwnZone: [], deletedChapters: []), previews: ["p": picture, "secret-id": picture], now: t(5)
             )
             var types: [SyncRecordType] = []
             for case .save(let name, let type, let fields, _, _) in (plan.removals + plan.updates + plan.additions).flatMap({ $0 }) {
@@ -365,11 +365,11 @@ final class ChapterShareTests: XCTestCase {
         try await mac.writer.stop(zone)
         mac.isOnline = false
         do { try await pass(mac, at: 2); XCTFail("offline") } catch {}
-        var known = try await mac.writer.zones()
+        var known = try await mac.writer.zones().mapValues(\.chapterID)
         XCTAssertEqual(known, [zone: "A"], "not done before iCloud says so")
         mac.isOnline = true
         try await pass(mac, at: 3)
-        known = try await mac.writer.zones()
+        known = try await mac.writer.zones().mapValues(\.chapterID)
         XCTAssertEqual(known, [:])
         phone.isOnline = true
         let report = try await pass(phone, at: 4)
@@ -533,7 +533,9 @@ final class ChapterShareTests: XCTestCase {
         let zone = try await share()
         server.friendWrites(name("q", zone), .mediaItem, ["updatedAt": .date(t(99))], in: zone)
         try await mac.writer.add(photoIDs: ["q"], to: zone, at: t(2))
-        try await pass(mac, at: 2)
+        let report = try await pass(mac, at: 2)
+        XCTAssertEqual(report.notAdded, [zone: [name("q", zone)]], "no older add may follow a deletion")
+        try await mac.writer.add(photoIDs: ["q"], to: zone, at: t(3))
         try await pass(mac, at: 3)
         XCTAssertEqual(server.shown(in: zone), [name("p", zone), name("q", zone), "hello"])
     }
@@ -587,7 +589,7 @@ final class ChapterShareTests: XCTestCase {
             XCTAssertEqual(report.failed, [])
         }
         XCTAssertEqual(server.shown(in: zone), [name("q", zone)])
-        XCTAssertFalse((server.records(zone) ?? []).contains { $0.type == nil })
+        XCTAssertEqual((server.records(zone) ?? []).filter { $0.type == nil }.map(\.name), [ChapterZone.recordName(.trip, "A", in: zone)], "only naming it touches the name")
     }
 
     func testAnAddThatDoesNotComeInIsSaid() async throws {
@@ -597,6 +599,55 @@ final class ChapterShareTests: XCTestCase {
         try await pass(mac, at: 3)
         let report = try await pass(phone, at: 4)
         XCTAssertEqual(report.notAdded, [zone: [name("p", zone)]])
+    }
+
+    /// A chapter that is only missing is asked about: nothing goes in or out.
+    func testAMissingChapterIsAskedAbout() async throws {
+        let zone = try await share()
+        let new = ChapterDevice(server, ownZone)
+        ownZone.sync(new)
+        new.library[SyncRecordKey(.trip, "A")] = nil
+        new.library[SyncRecordKey(.memory, "w")] = nil
+        new.sendsOwnZone = false
+        ownZone.sync(new)
+        new.forgetsDeletions = true
+        try await pass(new, at: 2)
+        try await new.writer.add(photoIDs: ["q"], to: zone, at: t(2))
+        let report = try await pass(new, at: 3)
+        XCTAssertEqual(report.missing, [zone])
+        XCTAssertEqual(server.shown(in: zone), [name("p", zone), "hello"])
+        let copy = try await new.copy()
+        let now = try await new.writer.unconfirmed(in: zone, lastRead: server.records(zone)!, library: XCTUnwrap(copy))
+        XCTAssertEqual(now.notRemoved.count, 3)
+        try await new.writer.stop(zone)
+        try await pass(new, at: 3)
+        XCTAssertEqual(server.names, [])
+    }
+
+    /// The zone was made, but the answer got lost, and the phone stops it.
+    func testAStoppedZoneIsNotMadeAgainAfterALostAnswer() async throws {
+        put(mac, R.trip("A", at: t(0)), R.photo("p", trip: "A", at: t(0)))
+        mac.fault = .lostAnswer
+        let zone = try await mac.writer.start(chapterID: "A", name: "Trip", photoIDs: ["p"], at: t(1))
+        try await pass(mac, at: 1)
+        XCTAssertEqual(server.names, [zone])
+        try await phone.writer.stop(zone)
+        try await pass(phone, at: 2)
+        mac.fault = .none
+        let report = try await pass(mac, at: 3)
+        XCTAssertEqual(report.gone, [zone])
+        XCTAssertEqual(server.names, [])
+    }
+
+    func testAChapterTheOwnZoneDoesNotHaveIsNotSharedYet() async throws {
+        mac.sendsOwnZone = false
+        put(mac, R.trip("A", at: t(0)), R.photo("p", trip: "A", at: t(0)))
+        _ = try await mac.writer.start(chapterID: "A", name: "Trip", photoIDs: ["p"], at: t(1))
+        try await pass(mac, at: 1)
+        XCTAssertEqual(server.names, [])
+        mac.sendsOwnZone = true
+        try await pass(mac, at: 2)
+        XCTAssertEqual(server.names.count, 1)
     }
 
     func testRenamingAndOff() async throws {
