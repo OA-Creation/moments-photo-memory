@@ -139,6 +139,7 @@ enum SameTripImport {
         var shared: Set<String> = now.tripIDs
         if now.sharesEverything { shared.subtract(made) }
         sharing.tripIDs.formUnion(shared)
+        sharing.friendsTripIDs.formUnion(now.friendsTripIDs)
         sharing.receivesShares = sharing.receivesShares || now.receivesShares
         return sharing
     }

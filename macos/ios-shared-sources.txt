@@ -34,6 +34,8 @@ ChapterFriends/ChapterFriendsDemo.swift
 ChapterFriends/FriendChapterPage.swift
 ChapterFriends/SharedChapterPicture.swift
 ChapterFriends/SharedChapterText.swift
+ChapterFriends/OwnerChapterText.swift
+ChapterFriends/OwnerChapterMissing.swift
 
 # Corrections
 Corrections/CorrectionUndo.swift

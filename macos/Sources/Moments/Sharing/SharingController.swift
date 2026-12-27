@@ -634,6 +634,7 @@ final class SharingController {
             tripIDs: current?.sharedTripIDs ?? [],
             receivesShares: current?.phase == .shared(isOwner: false)
         )
+        sharing.friendsTripIDs = ChapterFriendsSource.current?.sharedChapterIDs ?? []
         guard !AppIdentityMigration.isTestProcess, let root = stateRoot else { return sharing }
         let saved = SyncStateStore.sharingOnThisMac(root: root)
         sharing.tripIDs.formUnion(saved.ownerTripIDs)

@@ -28,6 +28,9 @@ enum TripRegrouping {
     struct Sharing: Equatable {
         /// Trips this Mac shares with the other person.
         var tripIDs: Set<String> = []
+        /// Own chapters friends are let into (`ChapterFriends`): apart from
+        /// `tripIDs`, which the other person is in.
+        var friendsTripIDs: Set<String> = []
         /// This Mac joined the other person's share. Their trips can arrive
         /// before their photos, so a trip with no photos at all is kept.
         var receivesShares = false
@@ -82,6 +85,7 @@ enum TripRegrouping {
             || trip.mergeOverrideID != nil || trip.splitOverrideDayKeys != nil
             || remembered.contains(trip.id) || covered.contains(trip.id)
             || isShared(trip, items: items, sharing: sharing)
+            || sharing.friendsTripIDs.contains(trip.id)
             || items.contains { locked.contains($0.id) }
     }
 
@@ -522,6 +526,7 @@ enum TripRegrouping {
             let hasLockedPhoto: Bool = tripItems.contains { (item: MediaItem) -> Bool in locked.contains(item.id) }
             let onlyDeletedPhotos: Bool = tripItems.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt != nil }
             guard !isShared(trip, items: tripItems, sharing: sharing),
+                  !sharing.friendsTripIDs.contains(trip.id),
                   !hasLockedPhoto,
                   onlyDeletedPhotos else { continue }
             for item in tripItems {

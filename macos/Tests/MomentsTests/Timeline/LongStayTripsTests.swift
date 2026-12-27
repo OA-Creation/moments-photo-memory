@@ -112,4 +112,18 @@ final class LongStayTripsTests: XCTestCase {
         let left: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id))
         XCTAssertEqual(left, ["outing", "shared"])
     }
+
+    /// Regrouping, imports and the judge leave it alone, as one shared with
+    /// the partner; its being shared with friends says nothing about them.
+    @MainActor
+    func testAChapterSharedWithFriendsCountsAsTouched() {
+        let trip = Trip(id: "friends", name: "Friends", updatedAt: .now, suggestionStatusRaw: "suggestion")
+        func isTouched(_ sharing: TripRegrouping.Sharing) -> Bool {
+            TripRegrouping.isTouched(trip, items: [], remembered: [], covered: [], locked: [], sharing: sharing)
+        }
+        XCTAssertFalse(isTouched(TripRegrouping.Sharing()))
+        let sharing = TripRegrouping.Sharing(friendsTripIDs: ["friends"])
+        XCTAssertTrue(isTouched(sharing))
+        XCTAssertFalse(TripRegrouping.isShared(trip, items: [], sharing: sharing))
+    }
 }

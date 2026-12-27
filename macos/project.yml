@@ -76,6 +76,7 @@ targets:
       - path: Sources/Moments/Resources/Settings.xcstrings
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
+      - path: Sources/Moments/Resources/ChapterFriends.xcstrings
     settings:
       configs:
         DebugUnitTests:
@@ -183,6 +184,7 @@ targets:
       - path: Sources/Moments/Resources/Settings.xcstrings
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
+      - path: Sources/Moments/Resources/ChapterFriends.xcstrings
       - path: Sources/Moments/Resources/WorldOutline.bin
         buildPhase: resources
       # Offline town gazetteer (281 KB) for coarse city-name extraction without network.

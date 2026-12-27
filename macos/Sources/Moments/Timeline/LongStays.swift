@@ -428,7 +428,8 @@ extension LongStayFinder {
                 locked: locked
             )
             for outing in stay.outings {
-                guard let other = tripsByID[outing.id], !TripRegrouping.isShared(other, sharing: sharing) else { continue }
+                guard let other = tripsByID[outing.id], !TripRegrouping.isShared(other, sharing: sharing),
+                      !sharing.friendsTripIDs.contains(other.id) else { continue }
                 TripEdits.merge(other, into: created.trip, session: session)
             }
         }
