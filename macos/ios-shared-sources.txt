@@ -29,6 +29,12 @@ UnitTestHost.swift
 # Backup
 Backup/LibraryBackup.swift
 
+# Chapters shared with friends
+ChapterFriends/ChapterFriendsDemo.swift
+ChapterFriends/FriendChapterPage.swift
+ChapterFriends/SharedChapterPicture.swift
+ChapterFriends/SharedChapterText.swift
+
 # Corrections
 Corrections/CorrectionUndo.swift
 Corrections/DateTimeAdjustment.swift

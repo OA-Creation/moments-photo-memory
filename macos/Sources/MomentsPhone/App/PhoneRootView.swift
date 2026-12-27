@@ -55,6 +55,7 @@ struct PhoneRootView: View {
                 .environment(session.daily)
                 .environment(session.exportService)
                 .environment(session.shareInbox)
+                .environment(\.chapterFriends, ChapterFriendsSource.current)
                 .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)

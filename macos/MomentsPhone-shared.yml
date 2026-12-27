@@ -16,6 +16,10 @@ targets:
       - path: Sources/Moments/SelectionModel.swift
       - path: Sources/Moments/UnitTestHost.swift
       - path: Sources/Moments/Backup/LibraryBackup.swift
+      - path: Sources/Moments/ChapterFriends/ChapterFriendsDemo.swift
+      - path: Sources/Moments/ChapterFriends/FriendChapterPage.swift
+      - path: Sources/Moments/ChapterFriends/SharedChapterPicture.swift
+      - path: Sources/Moments/ChapterFriends/SharedChapterText.swift
       - path: Sources/Moments/Corrections/CorrectionUndo.swift
       - path: Sources/Moments/Corrections/DateTimeAdjustment.swift
       - path: Sources/Moments/Corrections/FaceCorrections.swift
