@@ -225,6 +225,35 @@ final class SourceNoteShareTests: XCTestCase {
         }
     }
 
+    /// An older copy that names the chapter from before a merge, a split or a
+    /// delete does not bring that name back.
+    func testAnOlderNameDoesNotComeBack() throws {
+        let old = R.dayNote("line", day: Self.day, trip: "t1")
+        for source in [SourceNotes.chapters(["t2"]), SourceNotes.moved("kept:trip:t1", from: "t1", to: nil)] {
+            var new = R.collectionMemory("line", scope: "day", key: Self.day, source: source)
+            new["updatedAt"] = .date(F.at(50))
+            for (local, server) in [(old, new), (new, old)] {
+                for base in [old, nil] {
+                    XCTAssertEqual(SyncMerger.merge(base: base, local: local, server: server).merged.string("sourceNoteID"), source)
+                }
+            }
+        }
+        for invited in [false, true] {
+            let world = try World(invited: invited)
+            world.write(old, "open", on: world.mac, at: 10)
+            world.sync()
+            let name = SyncRecordName.make(type: old.type, id: old.id)
+            let copy = try XCTUnwrap(world.zone.record(type: old.type, recordName: name))
+            world.write(R.dayNote("line", day: Self.day, trip: "t2"), "open", on: world.mac, at: 20)
+            world.sync()
+            XCTAssertFalse(world.shown.contains("open"), "\(world)")
+            _ = world.zone.save(copy, recordName: name, systemFields: nil)
+            world.sync()
+            XCTAssertFalse(world.shown.contains("open"), "\(world): put back by a device with an old copy")
+            XCTAssertEqual(world.mac.local.record(for: old.key)?.string("sourceNoteID"), SourceNotes.chapters(["t2"]), "\(world)")
+        }
+    }
+
     func testTheNamesOfChapters() {
         XCTAssertEqual(SourceNotes.chapters(["b", "a"]), "kept:trip:a,trip:b")
         XCTAssertNil(SourceNotes.undoable(SourceNotes.chapters(["a"])), "no AI mark")
