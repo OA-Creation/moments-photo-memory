@@ -72,6 +72,12 @@ The app's lab commands:
 - `sendDailyMoment`: enqueues a synthetic gradient photo on `DailySendQueue` (`id`, `target` `couple` or `circle:<id>`, optional `remark`, `place`, `undoAfterMs` to undo inside the 5-second window, or `commitNow` to dispatch immediately).
 - `seedDailyReply` and `seedDailyReaction`: insert synthetic `DailyReply` (`moment`, `text`, optional `id`) and `DailyReaction` (`moment`, `liked`) rows.
 - `promoteDailyMoment`: calls `DailyPromotionService.promote` (`moment`, `chapterName` or `trip`, `allowOthers`) to keep a daily photo in a local chapter.
+- `chapterZones`, `chapterTamper`, `chapterLeftovers` and `chapterPlant` (`SharingLabChapterProbe`): the lab's own look at chapters shared with friends (`moments-chapter-*`), which uses none of the app's sharing code.
+  `chapterZones` reads every such zone this account can open, record by record: type, record name, field names, texts and the picture's hash, how many others are in it, and never an account or a coordinate.
+  `chapterTamper` changes (`text`) or deletes (`delete` `true`) one record (`chapter`, `record`) in a chapter somebody else shared, as iCloud lets every member do.
+  `chapterLeftovers` searches the app's library folder with its backups, its caches and its temporary folder by content, for pictures (`hashes`) and words (`texts`).
+  It counts apart what is only raw bytes in a database file (a freed page may keep them) and what lies in CloudKit's own cache, where `chapterZones` itself downloads pictures too.
+  `chapterPlant` (`kind` `picture`, `text` or `remove`) leaves such a file on purpose, so that a scenario can see its own check go red.
 - `setPersonBinding` and `inspectOwnZoneBinding`: write a `PersonRecipientBinding` (`person`, `target`, `autoSend`) to `LocalDecision` and inspect CloudKit wire storage in `moments-own` (`OwnPeopleGroup`, keyed `ok-*` name, zero plaintext fields, zero copies in `moments-shared` or `moments-circle-*`).
 - `phoneCreatePrivateChapter`, `phoneAddMediaToTrip`, `phoneRenameTrip` and `phoneLocalDeleteMedia` (require `-MomentsPhonePushOnly`): create chapters with rendered `SharedPreviewFiles` previews and explicit `notePhoneSave` wiring, add photos to an existing chapter, rename a chapter (refusing partner renames of a shared chapter's real title per Q3), and locally delete a photo to verify the `PhoneWriteRule` delete guard.
   Snapshots report only redacted daily-circle metadata and never expose remark text, reply text, member names, or sealed time-capsule text.
