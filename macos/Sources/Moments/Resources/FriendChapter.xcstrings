@@ -413,24 +413,24 @@
         }
       }
     },
-    "Some of these photos were taken out on another device, so they weren’t added." : {
+    "Some of these photos were taken out on another device, so they weren’t added. You can add them again." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Einige dieser Fotos wurden auf einem anderen Gerät entfernt und deshalb nicht hinzugefügt."
+            "value" : "Einige dieser Fotos wurden auf einem anderen Gerät entfernt und deshalb nicht hinzugefügt. Du kannst sie noch einmal hinzufügen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Some of these photos were taken out on another device, so they weren’t added."
+            "value" : "Some of these photos were taken out on another device, so they weren’t added. You can add them again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有几张照片在另一台设备上移出了，所以没有加进来。"
+            "value" : "有几张照片在另一台设备上被移出了，所以没有加进来。可以再加一次。"
           }
         }
       }
@@ -479,24 +479,24 @@
         }
       }
     },
-    "The words here have just changed, so nothing was shared yet. Have another look." : {
+    "The words here have just changed, so nothing was sent yet. Have another look." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Text hier hat sich gerade geändert, deshalb wurde noch nichts geteilt. Schau noch einmal drüber."
+            "value" : "Der Text hier hat sich gerade geändert, deshalb wurde noch nichts gesendet. Schau noch einmal drüber."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The words here have just changed, so nothing was shared yet. Have another look."
+            "value" : "The words here have just changed, so nothing was sent yet. Have another look."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这里的字刚刚改过，所以还没有共享。再看一眼吧。"
+            "value" : "这里的字刚刚改过，所以还没有发出去。再看一眼吧。"
           }
         }
       }
