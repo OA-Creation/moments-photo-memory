@@ -44,8 +44,6 @@ struct WordsKeptOnLeaving {
         }
     }
 
-    // MARK: What goes
-
     /// Every memory of the photos that go, the other person's too: replies
     /// under those need to know their photo.
     mutating func add(_ memory: Memory) {
@@ -114,8 +112,6 @@ struct WordsKeptOnLeaving {
     private static func isBlank(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-
-    // MARK: The file
 
     var archive: MemoryArchive.Input {
         func notes(_ lines: [Line]) -> [MemoryBookNote] {

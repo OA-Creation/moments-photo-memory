@@ -828,6 +828,8 @@ final class SharingController {
     /// delayed iCloud Keychain key has since arrived.
     func appBecameActive() async {
         guard !lockedForAccountSwitch else { return }
+        // No account check runs here, and nothing syncs until this is done.
+        do { try await removeReceivedLeftBehind() } catch { noteFailure(error) }
         if ownZoneKey == nil,
            let accountID = accounts?.currentAccountID,
            (boundAccountID == nil || boundAccountID == accountID),
@@ -3423,12 +3425,13 @@ final class SharingController {
             await stopEnginesPreservingDiskState()
             throw problem
         }
+        settings.receivedStays = nil
     }
 
     /// The last share ended, but what it brought is still here, for one
     /// because the person's words on it could not be saved in a file. Tried
-    /// again at each account check, and before this device shares anew. Syncing
-    /// starts again once they are gone.
+    /// again when the app comes to the front, at an account check, and before
+    /// this device shares anew. Syncing starts again once they are gone.
     private func removeReceivedLeftBehind() async throws {
         guard settings.role == nil, settings.receivedStays == true else { return }
         await settleReconcile()

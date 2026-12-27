@@ -53,6 +53,11 @@ final class WordsKeptOnLeavingTests: XCTestCase {
             VoiceMemory(id: "v1", mediaID: photo.id, authorAccountID: me, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "Own spoken words")
         ]
         rows.forEach { context.insert($0) }
+        // An own photo stays with its words, which are none of the file's business.
+        let own = MediaItem(id: "p-own", captureDate: t0, width: 1, height: 1, source: .file)
+        own.ownerAccountID = me
+        context.insert(own)
+        context.insert(Memory(id: "m-own", text: "SECRET private words", authorAccountID: me, mediaItem: own))
         try context.save()
 
         try remove()
@@ -64,22 +69,8 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertTrue(text.contains("Shared trip"))
         XCTAssertFalse(text.contains("SECRET"), text)
         XCTAssertEqual(text.components(separatedBy: "Own sealed").count, 2, "a note already in the memory is not repeated")
-        XCTAssertTrue(try photoIDs().isEmpty)
-    }
-
-    func testWordsOnOwnPhotosStayAndMakeNoFile() throws {
-        _ = try addReceivedPhoto()
-        let own = MediaItem(id: "p-own", captureDate: t0, width: 1, height: 1, source: .file)
-        own.ownerAccountID = me
-        container.mainContext.insert(own)
-        container.mainContext.insert(Memory(id: "m-own", text: "Private words", authorAccountID: me, mediaItem: own))
-        try container.mainContext.save()
-
-        try remove()
-
-        XCTAssertEqual(try files(), [])
         XCTAssertEqual(try photoIDs(), ["p-own"])
-        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text), ["Private words"])
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.id), ["m-own"])
     }
 
     func testWithoutTheFileNothingGoes() throws {
@@ -178,6 +169,13 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertEqual(engineStarts, 0)
         XCTAssertEqual(try photoIDs(), ["p-shared"])
 
+        #if os(iOS)
+        await controller.appBecameActive()
+        XCTAssertEqual(try photoIDs(), ["p-shared"])
+        controller.testRemoveReceivedOverride = nil
+        await controller.appBecameActive()
+        XCTAssertTrue(try photoIDs().isEmpty, "coming back to the app tries again")
+        #endif
         controller.testRemoveReceivedOverride = nil
         try? await controller.testDiscoverRole(accountID: "me-account", store: store, rebuildWhenNone: false)
         XCTAssertEqual(asked, 1)
