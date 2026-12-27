@@ -33,6 +33,9 @@ final class InMemoryChapterFriendsTests: XCTestCase {
         let stop = await thrown { _ = try await friends.stop(theirs) }
         let leave = await thrown { try await friends.leave(InMemoryChapterFriends.mine.id) }
         XCTAssertEqual([edit, stop, leave], [.notAllowed, .notAllowed, .notAllowed])
+        let onNothing = await thrown { _ = try await friends.write("x", on: "taken-out", in: theirs) }
+        let deleted = await thrown { _ = try await friends.edit(wordsID: "deleted", to: "x", in: theirs) }
+        XCTAssertEqual([onNothing, deleted], [.gone, .gone])
         try await friends.leave(theirs)
         let gone = await thrown { _ = try await friends.write("x", on: nil, in: theirs) }
         XCTAssertEqual(gone, .ended)
