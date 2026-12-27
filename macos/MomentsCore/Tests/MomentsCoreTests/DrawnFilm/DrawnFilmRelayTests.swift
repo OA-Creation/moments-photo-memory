@@ -39,6 +39,7 @@ final class DrawnFilmRelayTests: XCTestCase {
         let text = try await DrawnFilmRelay(client: client, pause: {}, told: seen.add).ask(request)
         XCTAssertEqual(text, "//# film 第一次")
         XCTAssertEqual(seen.moments.last, .collected)
+        XCTAssertEqual(seen.moments.filter { $0 == .session(URL(string: "https://claude.ai/code/standin")!) }.count, 1)
         XCTAssertNotNil(seen.job)
         let left = try await client.jobs()
         XCTAssertEqual(left, [])
@@ -92,6 +93,17 @@ final class DrawnFilmRelayTests: XCTestCase {
         let jobs = try await client.jobs()
         XCTAssertEqual(jobs, [])
         XCTAssertEqual(DrawnFilmRelay.failure(ofJob: "fire-401").kind, .badKey, "a dead trigger token")
+    }
+
+    func testARunThatTakesTooLongIsGivenUpAndLeavesNothing() async throws {
+        let relay = FilmRelayStandIn()
+        let client = client(relay)
+        do {
+            _ = try await DrawnFilmRelay(client: client, longest: .zero, pause: {}).ask(request)
+            XCTFail("it was answered")
+        } catch let failure as AIFailure { XCTAssertEqual(failure.kind, .timedOut) }
+        let jobs = try await client.jobs()
+        XCTAssertEqual(jobs, [])
     }
 
     func testALostConnectionDoesNotLoseTheAnswer() async throws {

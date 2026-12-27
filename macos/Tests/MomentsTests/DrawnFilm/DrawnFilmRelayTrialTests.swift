@@ -12,8 +12,8 @@ import XCTest
 /// The device key lives in memory only. It opens no library.
 @MainActor
 final class DrawnFilmRelayTrialTests: XCTestCase {
-    /// As many cloud runs as one press of the button may start.
-    private nonisolated static let most = 4
+    /// The film and its second look; no repair runs.
+    private nonisolated static let most = 2
 
     private final class Log: @unchecked Sendable {
         private let lock = NSLock()
@@ -48,7 +48,7 @@ final class DrawnFilmRelayTrialTests: XCTestCase {
         let status: FilmRelayStatus = try await client.status()
         XCTAssertTrue(status.isOwner)
         XCTAssertNil(status.pause)
-        let model = "opus-5-5"
+        let model = "drawn-5-6"
         XCTAssertTrue(status.models.contains { $0.id == model })
         log.say("joined; the relay offers \(status.models.count) models")
 
@@ -59,10 +59,11 @@ final class DrawnFilmRelayTrialTests: XCTestCase {
                 let number: Int = log.next()
                 guard number <= Self.most else { throw AIFailure(.other, detail: "more than \(Self.most) runs") }
                 log.say("request \(number): \(request.system.count) + \(Self.letters(request)) letters")
-                let relay = DrawnFilmRelay(client: client, model: model) { (moment: DrawnFilmRelay.Moment) in
+                let relay = DrawnFilmRelay(client: client, model: model, longest: .seconds(20 * 60)) { (moment: DrawnFilmRelay.Moment) in
                     switch moment {
                     case .sent: log.say("request \(number): sent")
                     case .step(let step): log.say("request \(number): \(step)")
+                    case .session(let address): log.say("request \(number): session \(address.lastPathComponent)")
                     case .collected: log.say("request \(number): collected")
                     }
                 }

@@ -12,28 +12,34 @@ public struct DrawnFilmRelay: Sendable {
     /// What the run hands back.
     static let answerFile = "answer.txt"
     /// The relay gives a run up after three hours.
-    static let longest: Duration = .seconds(3 * 60 * 60)
+    public static let relaysLimit: Duration = .seconds(3 * 60 * 60)
 
     public enum Moment: Equatable, Sendable {
         /// The relay has the request, under this job.
         case sent(String)
         /// A new state or step of the run.
         case step(String)
+        /// Where the run's record is on claude.ai.
+        case session(URL)
         case collected
     }
 
     private let client: FilmRelayClient
     private let model: String?
+    private let longest: Duration
     private let pause: @Sendable () async throws -> Void
     private let told: @Sendable (Moment) -> Void
 
-    /// `model`: one the relay offers; nil for its own choice.
+    /// `model`: one the relay offers; nil for its own choice. `longest`: how
+    /// long one answer may take, from the moment the relay has the request.
     public init(
-        client: FilmRelayClient, model: String? = nil, pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) },
+        client: FilmRelayClient, model: String? = nil, longest: Duration = DrawnFilmRelay.relaysLimit,
+        pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) },
         told: @escaping @Sendable (Moment) -> Void = { _ in }
     ) {
         self.client = client
         self.model = model
+        self.longest = longest
         self.pause = pause
         self.told = told
     }
@@ -52,7 +58,7 @@ public struct DrawnFilmRelay: Sendable {
         do {
             _ = try await failing { try await client.uploadPackage(job: id, package: package) }
             told(.sent(id))
-            let end = ContinuousClock.now + Self.longest
+            let end = ContinuousClock.now + longest
             try await wait(for: id, until: end)
             // Written and paid for: a lost connection must not lose it.
             let answer = try await patiently(until: end) { try await client.output(job: id, name: Self.answerFile) }
@@ -71,11 +77,16 @@ public struct DrawnFilmRelay: Sendable {
 
     private func wait(for id: String, until end: ContinuousClock.Instant) async throws {
         var last = ""
+        var session: URL?
         while ContinuousClock.now < end {
             let job = try await patiently(until: end) { try await client.job(id) }
             let now = [job.status?.rawValue, job.step].compactMap { $0 }.joined(separator: " ")
             if now != last { told(.step(now)) }
             last = now
+            if session == nil, let address = job.sessionURL {
+                session = address
+                told(.session(address))
+            }
             if job.status == .done { return }
             if job.status == .failed { throw Self.failure(ofJob: job.error ?? "") }
             try await pause()
