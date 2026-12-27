@@ -35,37 +35,64 @@ struct SharedChapterPicture: View {
 
     private struct Request: Equatable {
         let photoID: String
+        let chapterID: FriendChapter.ID
         /// Asks again once the chapter was read or is online again.
         let state: FriendChapter.State?
+        let isThere: Bool
+    }
+
+    /// Whether the chapter still has the photo: the picture goes with it.
+    private var isThere: Bool {
+        guard let friends, friends.isEnabled else { return false }
+        return friends.chapters.first { $0.id == chapterID }?.photos.contains { $0.id == photoID } == true
     }
 
     var body: some View {
-        let image: CGImage? = loaded?.photoID == photoID ? loaded?.image : nil
+        let isThere: Bool = isThere
+        let state: FriendChapter.State? = friends?.chapters.first { $0.id == chapterID }?.state
+        let image: CGImage? = isThere && loaded?.photoID == photoID ? loaded?.image : nil
         Group {
             if fills {
                 Paper.well
-                    .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+                    .overlay {
+                        if let image { Image(decorative: image, scale: 1).resizable().scaledToFill().allowsHitTesting(false) }
+                    }
                     .overlay { if image == nil, missingID == photoID { missing } }
                     .clipped()
             } else if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
-            } else if missingID == photoID {
+            } else if missingID == photoID || !isThere {
                 missing
             } else {
                 WaitingIndicator()
             }
         }
-        .task(id: Request(photoID: photoID, state: friends?.chapters.first { $0.id == chapterID }?.state)) {
-            guard loaded?.photoID != photoID else { return }
-            let id: String = photoID
-            let size: Int = maxPixelSize
+        .task(id: Request(photoID: photoID, chapterID: chapterID, state: state, isThere: isThere)) { await load() }
+    }
+
+    private func load() async {
+        guard isThere else {
+            loaded = nil
+            return
+        }
+        guard loaded?.photoID != photoID else { return }
+        loaded = nil
+        let id: String = photoID
+        let size: Int = maxPixelSize
+        // A picture that can't be had now is asked for a few times more.
+        for pause in [5, 20, 60, 0] {
             let data: Data? = await friends?.picture(of: id, in: chapterID)
             let picture: CGImage? = await Task.detached(priority: .userInitiated) { () -> CGImage? in
                 data.flatMap { ImageDecoding.propertiesAndThumbnail(from: $0, maxPixelSize: size)?.thumbnail }
             }.value
-            guard !Task.isCancelled else { return }
-            if let picture { loaded = (id, picture) }
-            missingID = picture == nil ? id : nil
+            guard !Task.isCancelled, isThere else { return }
+            if let picture {
+                loaded = (id, picture)
+                missingID = nil
+                return
+            }
+            missingID = id
+            guard pause > 0, (try? await Task.sleep(for: .seconds(pause))) != nil else { return }
         }
     }
 

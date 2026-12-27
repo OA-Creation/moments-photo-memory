@@ -80,7 +80,9 @@ enum SharedChapterText {
             single.timeZone = .gmt
             var range = Date.IntervalFormatStyle(date: .abbreviated, time: .omitted)
             range.timeZone = .gmt
-            parts.append(first < last ? range.format(first..<last) : first.formatted(single))
+            // Noon: a range that ends at midnight is written without its last day.
+            let noon: TimeInterval = 12 * 3_600
+            parts.append(first < last ? range.format(first.addingTimeInterval(noon)..<last.addingTimeInterval(noon)) : first.formatted(single))
             if reading.dayCount > 1 {
                 parts.append(String(localized: "friendChapter.days", defaultValue: "\(reading.dayCount) days", table: "FriendChapter"))
             }

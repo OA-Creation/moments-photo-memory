@@ -9,7 +9,7 @@ struct FriendChapterPage: View {
     @Environment(\.chapterFriends) private var friends
 
     var body: some View {
-        if let chapter = friends?.chapters.first(where: { $0.id == chapterID }) {
+        if let friends, friends.isEnabled, let chapter = friends.chapters.first(where: { $0.id == chapterID }) {
             Text(verbatim: chapter.name).font(PaperType.title).foregroundStyle(Paper.ink)
         }
     }
