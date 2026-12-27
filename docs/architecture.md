@@ -134,6 +134,7 @@ code goes:
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
 | What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see `.claude/rules/data.md`) |
 | What goes into each person's own zone, and which spaces a record type may reach | `macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift` |
+| What of a chapter goes to friends, and when | `macos/MomentsCore/Sources/MomentsCore/Sync/ChapterZoneRules.swift` (what), `ChapterShareWriter.swift` (when); what pages may do: `macos/MomentsCore/Sources/MomentsCore/Sharing/ChapterFriends.swift` |
 | A new file that keeps people's data (a store, a file beside it, a backup) | the file itself: a line `// high-risk: <what it keeps>`, so the PRs that change it run the whole UI suite (`scripts/check_high_risk.py`) |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
@@ -408,6 +409,13 @@ Change one only with the owner's answer.
   When sharing between the two ends, each side deletes the picture it received, from iCloud and from its devices, an offline device when it next syncs; the name stays only with words that stay.
 - **Exact places in shared chapters (owner, 2026-12-25):** the photos of a shared chapter carry their exact coordinates to each person the owner shares that chapter with.
   Daily moments sent to a small group still carry none, and the limits for AI services and other third parties are unchanged.
+- **Chapters shared with friends (owner, 2026-12-27; behind `ChapterFriendsFlag`, off):** each such chapter has a zone of its own, `moments-chapter-<uuid>`, in the owner's private database, and everybody in it sees everything in it.
+  The owner's app writes there only what `ChapterAllowList` lists (`macos/MomentsCore/Sources/MomentsCore/Sync/ChapterZoneRules.swift`): the chapter's name, the owner's own photos (small preview, date, exact coordinates) and the owner's own words on them and on the chapter.
+  Words follow the library by themselves: finished words written later on a shared photo or on the chapter go too, and leave when they are deleted, sealed or their photo leaves. Nothing goes there before the owner's own zone has it, so once both zones were read to their ends the library is never older than the chapter: what it does not allow leaves, what differs is sent, and no two devices' times are compared.
+  Two limits: until the own zone has a deletion or a sealing, another device may still send those words, and the page says so; and a device in the middle of a pass can send words that were not in the chapter yet and were just deleted elsewhere, which its next pass takes out.
+  A text the owner accepted from AI on a photo is stored as their own memory and goes like one (waits for the owner's answer).
+  Never the partner's photos or words, hearts, letters, voices, tags, people, place names, a chapter's text that AI made (rewritten or not), words on a day or a place, or a library ID (record names are hashes).
+  Only a hand adds a photo to the zone, and nothing in it ever enters the library; `ChapterShareTests` and `ChapterRandomTests` pin both.
 - **One's own zone holds one's own library, never the other person's (owner, 2026-12-03).** Each person's own zone (in their own iCloud private database, used only by their own devices) is filled by `OwnZoneScope.swift`: whatever rests on a photo goes where the photo goes.
   The other person's photos and everything on them, one's own words on them included, never enter it, so when the other person takes a photo out of the share it leaves every device, and a new device never gets it back.
   What the owner of the share wrote on that photo stays in the library of each of the owner's devices that had it, without the photo and unseen, and in the shared zone, and is on the photo again when it returns (`SyncCoordinator.leaveInTheZone`).
