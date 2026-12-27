@@ -851,6 +851,7 @@ struct MomentsApp: App {
                 }
             }
             .environment(peopleController)
+            .environment(libraryStore)
             .environment(photosImportController)
             .environment(sharing)
             .environment(backups)

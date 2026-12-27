@@ -117,6 +117,9 @@ enum TripEdits {
         /// Trips whose dates this change was the first to set by hand.
         fileprivate(set) var newDatesByHand: Set<String> = []
 
+        /// Trips that go again when this is undone.
+        var createdTripIDs: [String] { trips.filter { $0.value == nil }.map(\.key) }
+
         var isEmpty: Bool { trips.isEmpty && items.isEmpty && memoryKeys.isEmpty && groups.isEmpty && memberships.isEmpty }
     }
 

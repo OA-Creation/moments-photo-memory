@@ -20,6 +20,7 @@ targets:
       - path: Sources/Moments/ChapterFriends/FriendChapterPage.swift
       - path: Sources/Moments/ChapterFriends/SharedChapterPicture.swift
       - path: Sources/Moments/ChapterFriends/SharedChapterText.swift
+      - path: Sources/Moments/ChapterFriends/ChapterFriendsSamples.swift
       - path: Sources/Moments/ChapterFriends/OwnerChapterText.swift
       - path: Sources/Moments/ChapterFriends/OwnerChapterMissing.swift
       - path: Sources/Moments/Corrections/CorrectionUndo.swift

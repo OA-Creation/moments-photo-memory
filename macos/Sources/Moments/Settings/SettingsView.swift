@@ -208,6 +208,7 @@ struct SettingsView: View {
         case .sharing:
             SharingSettingsSections(hasStore: hasStore)
                 .id(SettingsJump.sharing)
+            OwnerChaptersSettingsSection()
         case .aiFilms:
             AISettingsSections(opening: closings)
             if hasStore {

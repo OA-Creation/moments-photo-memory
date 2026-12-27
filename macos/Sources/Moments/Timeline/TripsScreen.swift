@@ -95,6 +95,10 @@ struct TripsScreen: View {
     @State private var isCreatingTrip = false
     /// The trip "This is not a trip" was chosen on.
     @State private var notTripRequest: NotTripRequest?
+    @Environment(\.chapterFriends) private var chapterFriends
+    /// A chapter shared with friends that is about to leave the library.
+    @State private var farewell: OwnerChapterFarewell.Request?
+    @State private var farewellSteps = OwnerChapterSteps()
     /// The received shared chapter "Rename for me…" was chosen on.
     @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
     /// Places the photos call home, found after the photos change.
@@ -879,6 +883,8 @@ struct TripsScreen: View {
             try? await Task.sleep(for: .seconds(10))
             if self.notice?.id == notice.id { self.notice = nil }
         }
+        .modifier(OwnerChapterFarewell(request: $farewell, steps: farewellSteps, friends: chapterFriends))
+        .modifier(OwnerChapterMissingQuestion())
         .sheet(item: $notTripRequest) { request in
             NotTripSheet(
                 tripName: request.name,
@@ -1957,6 +1963,14 @@ struct TripsScreen: View {
                 post(TripNotice(message: String(localized: "Split off “\(part.effectiveName)”"), undo: session.undo))
             },
             merge: { other, trip in
+                // One of the two goes: this trip into the one the other
+                // person shared, else the other into this.
+                let ids: (other: String, trip: String) = (other.id, trip.id)
+                let isAsking: Bool = asksFriendsFirst(isReceivedNow(other) ? ids.trip : ids.other, .merge) {
+                    guard let other = storedTrip(ids.other), let trip = storedTrip(ids.trip) else { return }
+                    actions.merge(other, trip)
+                }
+                guard !isAsking else { return }
                 // A trip the other person shared is never merged away here:
                 // this person's trip joins it instead, without her deleted
                 // photos and old screenshots.
@@ -1965,6 +1979,7 @@ struct TripsScreen: View {
                     let name = PrivateChapterNamePolicy.displayTitle(for: other, sharing: sharing)
                     edit(String(localized: "Merged into “\(name)”")) { SharedTripJoining.merge(trip, into: other, session: $0) }
                     flight?.forgetPath(of: other.id)
+                    guard !isAnotherOpen(than: ids.trip) else { return }
                     withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                         selection.openTripID = other.id
                     }
@@ -1981,8 +1996,17 @@ struct TripsScreen: View {
                 if case let .group(group) = target, !UserGroupRuleEngine.canDelete(group) { return }
                 // Only the person who shared a trip deletes it.
                 if case let .trip(trip) = target, isReceivedNow(trip) { return }
+                var isElsewhere = false
+                if case let .trip(trip) = target {
+                    let id: String = trip.id
+                    let isAsking: Bool = asksFriendsFirst(id, .delete) {
+                        if let trip = storedTrip(id) { actions.delete(.trip(trip)) }
+                    }
+                    guard !isAsking else { return }
+                    isElsewhere = isAnotherOpen(than: id)
+                }
                 let name = target.name
-                closeTrip(atOnce: true)
+                if !isElsewhere { closeTrip(atOnce: true) }
                 // Brought back with Undo, the judge asks about it rather
                 // than taking it away again.
                 var deleted: ChapterJudgeUndo?
@@ -2020,6 +2044,11 @@ struct TripsScreen: View {
             },
             notTrip: { trip in
                 guard !isReceivedNow(trip) else { return }
+                let id: String = trip.id
+                let isAsking: Bool = asksFriendsFirst(id, .other) {
+                    if let trip = storedTrip(id) { actions.notTrip(trip) }
+                }
+                guard !isAsking else { return }
                 notTripRequest = NotTripRequest(trip: trip, summary: notTripSummary(trip), place: KnownPlaceStore.placeOfTrip(trip.items))
             },
             setCover: { tripID, itemID in
@@ -2082,6 +2111,11 @@ struct TripsScreen: View {
         // Waits for edits still running on the edit worker.
         guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { joinOwnPhotos(suggestion) } }
         guard let trip = tripByID[suggestion.tripID] else { return }
+        // An own chapter that is left with nothing else goes.
+        let offered: Set<String> = Set(suggestion.photoIDs)
+        for id in suggestion.emptiedTripIDs where id != trip.id && isEmptied(id, by: offered) {
+            if asksFriendsFirst(id, .merge, then: { joinOwnPhotos(suggestion) }) { return }
+        }
         let session = TripEdits.Session(context: modelContext)
         let joined = SharedTripJoining.join(suggestion, into: trip, session: session)
         guard !session.undo.isEmpty else { return }
@@ -2092,15 +2126,27 @@ struct TripsScreen: View {
         post(TripNotice(message: message, undo: session.undo))
     }
 
+    /// Whether taking these photos leaves the chapter with none to show.
+    private func isEmptied(_ id: String, by photoIDs: Set<String>) -> Bool {
+        guard let trip = tripByID[id] else { return false }
+        let live: [MediaItem] = trip.items.filter { (item: MediaItem) -> Bool in item.deletedAt == nil && !item.isScreenshot }
+        return !live.isEmpty && live.allSatisfy { (item: MediaItem) -> Bool in photoIDs.contains(item.id) }
+    }
+
     /// Review item 16: an import's photos of the same trip join a chapter
     /// the person touched, which keeps its name, memories and cover; with
     /// Undo. Off the main thread: a camera's card can be thousands of photos.
     private func joinNewPhotos(_ offer: SameTripImport.Offer) {
+        // An import's chapter that is left with nothing else goes.
+        let offeredIDs: Set<String> = Set(offer.photos.values.joined())
+        for id in offer.photos.keys.sorted() where id != offer.chapterID && isEmptied(id, by: offeredIDs) {
+            if asksFriendsFirst(id, .merge, then: { joinNewPhotos(offer) }) { return }
+        }
         newPhotoOffers[offer.chapterID] = nil
         let chapterID: String = offer.chapterID
         // As many as joined: some offered may have gone since, or fall
         // outside dates the person changed.
-        let offered: Set<String> = Set(offer.photos.values.joined())
+        let offered: Set<String> = offeredIDs
         let message: @Sendable (TripEdits.Undo) -> String = { (undo: TripEdits.Undo) -> String in
             let joined: Int = undo.items.keys.filter { (id: String) -> Bool in offered.contains(id) }.count
             return String(localized: "Added \(joined) photos")
@@ -2272,6 +2318,7 @@ struct TripsScreen: View {
     }
 
     private func undo(_ notice: TripNotice) {
+        guard !Self.takesAwayShared(notice.undo, friends: chapterFriends) else { return post(notice.waitingForFriends) }
         undoManager?.removeAllActions(withTarget: selection)
         if modelContext.hasChanges { modelContext.saveOrReport() }
         if let undo = notice.undo { undoInBackground(undo) }
@@ -2282,8 +2329,11 @@ struct TripsScreen: View {
     }
 
     /// Shows the note and puts the change on ⌘Z, replacing the previous one.
-    private func post(_ notice: TripNotice) {
-        undoManager?.removeAllActions(withTarget: selection)
+    private func post(_ notice: TripNotice) { post(notice, on: undoManager) }
+
+    private func post(_ notice: TripNotice, on manager: UndoManager?) {
+        manager?.removeAllActions(withTarget: selection)
+        let friends: (any ChapterFriends)? = chapterFriends
         let container: ModelContainer = modelContext.container
         let context = modelContext
         let undo = notice.undo
@@ -2291,8 +2341,13 @@ struct TripsScreen: View {
         let frequent = notice.frequentBefore
         let judged = notice.judgeUndo
         if let undo {
-            undoManager?.registerUndo(withTarget: selection) { _ in
+            manager?.registerUndo(withTarget: selection) { _ in
                 MainActor.assumeIsolated {
+                    if Self.takesAwayShared(undo, friends: friends) {
+                        // This press used the change up: put back once it is over.
+                        Task { @MainActor in post(notice.waitingForFriends, on: manager) }
+                        return
+                    }
                     if context.hasChanges { context.saveOrReport() }
                     Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
                     if let places { KnownPlaceStore.save(places) }
@@ -2300,9 +2355,15 @@ struct TripsScreen: View {
                     if let judged { judged.apply() }
                 }
             }
-            undoManager?.setActionName(notice.message)
+            manager?.setActionName(notice.message)
         }
         self.notice = notice
+    }
+
+    /// A chapter the change made goes with it, and friends are in it by now.
+    /// Then nothing is undone: the note says what to do first.
+    private static func takesAwayShared(_ undo: TripEdits.Undo?, friends: (any ChapterFriends)?) -> Bool {
+        undo?.createdTripIDs.contains { friends?.isShared(chapterID: $0) == true } ?? false
     }
 
     // MARK: Chapter kinds
@@ -2338,11 +2399,13 @@ struct TripsScreen: View {
     }
 
     /// Trips the judge is not sure about and has not put off, newest first.
-    /// The other person's trips are theirs to answer for.
+    /// The other person's trips are theirs to answer for; one shared with
+    /// friends is a chapter, and "daily life" would take it away from them.
     private var questionTrips: [Trip] {
         let now = Date.now
         return trips
             .filter { judgeBook.isQuestion($0.id, now: now) && !$0.items.isEmpty && !receivedTripIDs.contains($0.id) }
+            .filter { (trip: Trip) -> Bool in chapterFriends?.isShared(chapterID: trip.id) != true }
             .sorted { ($0.startDate ?? .distantPast) > ($1.startDate ?? .distantPast) }
     }
 
@@ -2411,6 +2474,28 @@ struct TripsScreen: View {
         return sharing.receivesShares && !sharing.tripIDs.contains(trip.id)
     }
 
+    /// Asks before a chapter shared with friends leaves the library. True:
+    /// `then` runs once its sharing is over, or never; nothing goes on now.
+    private func asksFriendsFirst(_ chapterID: String, _ way: OwnerChapterFarewell.Way, then: @escaping () -> Void) -> Bool {
+        guard chapterFriends?.isShared(chapterID: chapterID) == true else { return false }
+        // One at a time: it stays as it is and can be chosen again.
+        guard !farewellSteps.isActing else { return true }
+        farewell = OwnerChapterFarewell.request(for: chapterID, way, friends: chapterFriends, goOn: then)
+        return farewell != nil
+    }
+
+    /// Another chapter was opened while the sharing of this one was stopped:
+    /// the person stays there.
+    private func isAnotherOpen(than id: String) -> Bool {
+        selection.openTripID != nil && selection.openTripID != id
+    }
+
+    /// The trip as it is in the library now: it may have gone while the
+    /// sharing was being stopped.
+    private func storedTrip(_ id: String) -> Trip? {
+        try? modelContext.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first
+    }
+
     /// Judges the trips that need it, then settles the ones it is sure were
     /// ordinary days.
     private func judgeChapters(targetTrips: [Trip]? = nil, manual: Bool = false) async {
@@ -2473,6 +2558,8 @@ struct TripsScreen: View {
         let byID = tripByID
         for id in candidates {
             guard let trip = byID[id] else { continue }
+            // What friends look at is never taken away unasked.
+            guard !shared.friendsTripIDs.contains(id) else { continue }
             let touched = TripRegrouping.isTouched(trip, remembered: remembered, covered: covered, locked: locked, sharing: shared)
                 || trip.confirmedAt != nil
             if touched {
@@ -2511,6 +2598,8 @@ struct TripsScreen: View {
               let evidence = ChapterJudgeEvidence.evidence(of: trip, places: placeBook, found: foundPlaces) else { return true }
         // Only the person who shared a trip takes it away.
         if kind == .daily, isReceivedNow(trip) { return true }
+        // Daily life takes the chapter away, so its friends are asked about first.
+        if kind == .daily, asksFriendsFirst(tripID, .other, then: { _ = setKind(tripID, kind, usualPlace: usualPlace) }) { return true }
         let before = ChapterJudgeStore.book().entries(for: [tripID])
         var kept = false
         judgeBook = ChapterJudgeStore.change { kept = $0.decide(kind, for: trip.id, title: trip.effectiveName, evidence: evidence, now: .now) }
@@ -2790,10 +2879,13 @@ struct TripsScreen: View {
     private func markNotTrip(_ request: NotTripRequest, as choice: NotTripChoice, remember: Bool) {
         // Waits for edits still running on the edit worker.
         guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { markNotTrip(request, as: choice, remember: remember) } }
-        let trip = request.trip
+        guard let trip = storedTrip(request.id) else { return }
+        // Shared on another device while the sheet was open.
+        guard !asksFriendsFirst(trip.id, .other, then: { markNotTrip(request, as: choice, remember: remember) }) else { return }
         let name = trip.effectiveName
         let dates = trip.items.compactMap(\.effectiveCaptureDate)
-        closeTrip(atOnce: true)
+        let isElsewhere: Bool = isAnotherOpen(than: trip.id)
+        if !isElsewhere { closeTrip(atOnce: true) }
         let session = TripEdits.Session(context: modelContext)
         var chapterID: String?
         var message: String
@@ -2818,7 +2910,7 @@ struct TripsScreen: View {
             placeBook = KnownPlaceStore.book()
         }
         post(TripNotice(message: message, undo: session.undo, placesBefore: placesBefore))
-        if let chapterID {
+        if let chapterID, !isElsewhere {
             withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                 selection.openTripID = chapterID
             }
@@ -3037,8 +3129,10 @@ struct TripNotice: Identifiable {
         let itemIDs: [String]
     }
 
-    let id = UUID()
+    private(set) var id = UUID()
     let message: String
+    /// Shown instead of the message: why Undo has to wait.
+    private(set) var hint: String?
     var undo: TripEdits.Undo? = nil
     var offer: Offer?
     /// The places as they were, when the change also named a place.
@@ -3048,6 +3142,14 @@ struct TripNotice: Identifiable {
     /// What Undo changes in the chapter judge's book, when the judge or an
     /// answer to it removed the chapters.
     var judgeUndo: ChapterJudgeUndo?
+
+    /// The same change, still there to be undone later.
+    var waitingForFriends: TripNotice {
+        var again: TripNotice = self
+        again.id = UUID()
+        again.hint = String(localized: "Friends can see this chapter. Stop sharing it first, then undo.", table: "ChapterFriends")
+        return again
+    }
 }
 
 /// Undo for the chapter judge: only the chapters the change was about, so
@@ -3110,7 +3212,7 @@ private struct TripNoticeBar: View {
             HStack(spacing: 12) {
                 Image(systemName: notice.undo == nil ? "info.circle.fill" : "checkmark.circle.fill")
                     .foregroundStyle(notice.undo == nil ? Paper.muted : Paper.accent)
-                Text(notice.message)
+                Text(notice.hint ?? notice.message)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(2)
                     .accessibilityIdentifier("trips.notice")
@@ -4058,6 +4160,7 @@ private struct TripDetailView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(\.chapterFriends) private var chapterFriends
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     @Environment(\.modelContext) private var modelContext
@@ -4279,6 +4382,9 @@ private struct TripDetailView: View {
     private var canShowFilmButton: Bool {
         target != nil && !trip.isUnsorted
     }
+
+    /// Off until sharing with friends is finished (``ChapterFriendsFlag``).
+    private var sharesWithFriends: Bool { chapterFriends?.isEnabled == true }
 
     /// Films drawn with the person's own AI take the toolbar button; the way
     /// over the relay moves into "More".
@@ -4718,9 +4824,13 @@ private struct TripDetailView: View {
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
-            if let model, let sharing, sharing.canOfferSharing {
+            if let model, let sharing, sharing.canOfferSharing || sharesWithFriends {
                 ToolbarItem {
-                    TripShareButton(tripID: model.id, tripName: realTitleForExternalSharing)
+                    TripShareButton(
+                        tripID: model.id, tripName: realTitleForExternalSharing,
+                        friends: sharesWithFriends ? chapterFriends : nil,
+                        isReceived: isReceived
+                    )
                 }
             }
             if let target {

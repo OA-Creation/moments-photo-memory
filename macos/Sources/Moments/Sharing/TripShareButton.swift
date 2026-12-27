@@ -1,5 +1,6 @@
 // high-risk: sharing: the trip's Share button, which starts sharing a trip
 import CloudKit
+import MomentsCore
 import SwiftUI
 
 /// The visible "Share" button in a trip's toolbar. Before anything is shared
@@ -8,13 +9,22 @@ import SwiftUI
 struct TripShareButton: View {
     let tripID: String
     let tripName: String
+    /// Set while chapters can be shared with friends too: the button then
+    /// always opens a menu, with the partner's part unchanged behind it.
+    var friends: (any ChapterFriends)?
+    /// The partner shared this chapter. Its name is theirs, or one only this
+    /// person sees: neither goes to friends, so it is not offered to them.
+    var isReceived = false
     @Environment(SharingController.self) private var sharing
     @Environment(\.openSettings) private var openSettings
     @State private var confirmStop = false
+    @State private var isShowingFriends = false
 
     var body: some View {
         Group {
-            if sharing.isShared(tripID: tripID) {
+            if let friends {
+                menu(friends)
+            } else if sharing.isShared(tripID: tripID) {
                 TrailingMenuButton(
                     identifier: "trips.share",
                     help: String(localized: "Shared with your partner"),
@@ -41,12 +51,46 @@ struct TripShareButton: View {
             }
         }
         .accessibilityIdentifier("trips.share")
+        .sheet(isPresented: $isShowingFriends) { OwnerChapterSheet(chapterID: tripID) }
         .confirmationDialog(String(localized: "Stop sharing “\(tripName)” with your partner?"), isPresented: $confirmStop) {
             Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
                 sharing.setTrip(tripID, shared: false)
             }
         } message: {
             Text(String(localized: "Your partner will no longer see this chapter's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."))
+        }
+    }
+
+    private func menu(_ friends: any ChapterFriends) -> some View {
+        let isWithPartner: Bool = sharing.isShared(tripID: tripID)
+        let isWithFriends: Bool = friends.sharedChapter(of: tripID) != nil
+        let isShared: Bool = isWithPartner || isWithFriends
+        return TrailingMenuButton(identifier: "trips.share", help: String(localized: "Share"), style: .toolbar) {
+            if isWithPartner, sharing.canOfferSharing {
+                TrailingMenuItem.action(
+                    title: String(localized: "Stop sharing with your partner…", table: "ChapterFriends"),
+                    isDestructive: true, systemImage: "person.2.slash", identifier: "trips.share.stop"
+                ) { confirmStop = true }
+            } else if sharing.canOfferSharing {
+                TrailingMenuItem.action(
+                    title: String(localized: "Share with your partner", table: "ChapterFriends"),
+                    systemImage: "person.2", identifier: "trips.share.partner"
+                ) { share() }
+            }
+            TrailingMenuItem.action(
+                title: isReceived && !isWithFriends
+                    ? String(localized: "\(AuthorNames.label(isOwn: false)) shared this chapter; only they can share it with friends", table: "ChapterFriends")
+                    : isWithFriends
+                    ? String(localized: "Shared with friends…", table: "ChapterFriends")
+                    : String(localized: "Share with friends…", table: "ChapterFriends"),
+                isEnabled: !isReceived || isWithFriends,
+                systemImage: "person.3", identifier: "trips.share.friends"
+            ) { isShowingFriends = true }
+        } label: {
+            Label(
+                isShared ? String(localized: "Shared") : String(localized: "Share"),
+                systemImage: isShared ? "person.2.fill" : "person.2"
+            )
         }
     }
 

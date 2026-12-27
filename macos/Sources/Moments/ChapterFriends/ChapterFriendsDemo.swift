@@ -12,10 +12,16 @@ import UniformTypeIdentifiers
 enum ChapterFriendsDemo {
     static func requested(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> InMemoryChapterFriends? {
         guard arguments.contains("-MomentsUITesting"), arguments.contains("-MomentsUITestChapterFriends") else { return nil }
-        let friends = InMemoryChapterFriends(pictures: { (photoID: String) -> Data? in picture(for: photoID) })
+        let friends = InMemoryChapterFriends(
+            chapters: ChapterFriendsSamples.chapters, offers: ChapterFriendsSamples.offers,
+            pictures: { (photoID: String) -> Data? in picture(for: photoID) }
+        )
         if arguments.contains("-MomentsUITestChapterFriendsOffline") { friends.isOffline = true }
         if arguments.contains("-MomentsUITestChapterFriendsLoading") {
             friends.change(InMemoryChapterFriends.fromAFriend.id) { $0.state = .loading }
+        }
+        if arguments.contains("-MomentsUITestChapterFriendsMissing") {
+            friends.change(InMemoryChapterFriends.mine.id) { $0.isMissingFromLibrary = true }
         }
         return friends
     }

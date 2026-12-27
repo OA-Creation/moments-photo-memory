@@ -2010,6 +2010,67 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A chapter shared with friends, as its owner sees it: choosing what to
+    /// share, who is in it, the questions, adding and taking out photos.
+    func test22ChapterFriendsOwner() {
+        begin("22", "把篇章共享给朋友", arguments: ["-MomentsUITestChapterFriends"])
+        guard openFriendsSheet("journeyA", item: "Share with friends…"), find("owner-chapter.share") != nil else {
+            missing("01", "选要共享的照片", "篇章的共享菜单没有打开共享给朋友的页面")
+            return finish()
+        }
+        settle(0.8)
+        shot("01", "选要共享的照片")
+        escapeAll()
+        waitForNoSheet()
+        back()
+        guard openFriendsSheet("journeyB", item: "Shared with friends…"), let invite = find("owner-chapter.invite") else {
+            missing("02", "谁在这个篇章里", "已共享的篇章没有显示里面的人")
+            return finish()
+        }
+        settle(0.8)
+        shot("02", "谁在这个篇章里")
+        let questions: [(id: String, title: String, button: XCUIElement?)] = [
+            ("03", "邀请前确认", invite),
+            ("04", "移出前确认", find("owner-chapter.remove.ben")),
+            ("05", "停止共享前确认", find("owner-chapter.stop"))
+        ]
+        for question in questions {
+            guard let button = question.button else {
+                missing(question.id, question.title, "页面上没有这个按钮")
+                continue
+            }
+            button.click()
+            settle(0.6)
+            shot(question.id, question.title)
+            escape()
+        }
+        shootFriendsPhotoPage("06", "加照片", opens: "owner-chapter.add", shows: "owner-chapter.add.confirm")
+        shootFriendsPhotoPage("07", "拿掉照片", opens: "owner-chapter.take-out", shows: "owner-chapter.take-out.confirm")
+        escapeAll()
+        app.terminate()
+        launch(["-MomentsUITestChapterFriends", "-MomentsUITestChapterFriendsMissing"])
+        find("sidebar.trips")?.click()
+        settle(1.2)
+        shot("08", "一个篇章不见了")
+        escapeAll()
+        finish()
+    }
+
+    private func openFriendsSheet(_ chapterID: String, item: String) -> Bool {
+        find("sidebar.trips")?.click()
+        find("trips.card.\(chapterID)", timeout: 25)?.click()
+        guard let share = find("trips.share") else { return false }
+        return openMenuItem(share, identifier: "trips.share.friends", title: item)
+    }
+
+    private func shootFriendsPhotoPage(_ id: String, _ title: String, opens button: String, shows confirm: String) {
+        find(button)?.click()
+        guard find(confirm) != nil else { return missing(id, title, "没有打开选照片页") }
+        settle(0.6)
+        shot(id, title)
+        escape()
+    }
+
     private func begin(_ group: String, _ title: String, arguments: [String]) {
         self.group = group
         groupTitle = title
@@ -2259,7 +2320,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         for _ in 0..<4 { products = products.deletingLastPathComponent() }
         let folder: URL = products.appendingPathComponent("Moments.app/Contents/Resources/\(language).lproj", isDirectory: true)
         var table: [String: String] = [:]
-        for name in ["Localizable.strings", "Review.strings", "MainWindow.strings"] {
+        for name in ["Localizable.strings", "Review.strings", "MainWindow.strings", "ChapterFriends.strings"] {
             let url: URL = folder.appendingPathComponent(name)
             if let entries = NSDictionary(contentsOf: url) as? [String: String] {
                 table.merge(entries) { (_: String, new: String) -> String in new }
