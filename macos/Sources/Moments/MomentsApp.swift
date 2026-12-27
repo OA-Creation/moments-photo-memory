@@ -477,6 +477,7 @@ struct MomentsApp: App {
                     .environment(sharing)
                     .environment(viewerCommands)
                     .environment(libraryZoomCommands)
+                    .environment(\.chapterFriends, ChapterFriendsSource.current)
                     .environment(\.translationCoordinator, translationCoordinator)
                     .modifier(TranslationSettingsOpenerModifier())
                     .translationSessionHost(translationSessionHost)
@@ -854,6 +855,7 @@ struct MomentsApp: App {
             .environment(sharing)
             .environment(backups)
             .environment(updates)
+            .environment(\.chapterFriends, ChapterFriendsSource.current)
             .environment(\.translationCoordinator, translationCoordinator)
             .preferredColorScheme(.light)
         }
