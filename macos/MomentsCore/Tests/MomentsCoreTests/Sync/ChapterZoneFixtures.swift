@@ -74,9 +74,9 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
     let ownZone: ChapterOwnZone
     /// The own zone as this device last saw it.
     var synced: [SyncRecordKey: SyncRecord] = [:]
-    /// Deleted here, or by a deletion that came through the own zone.
+    /// Deleted by hand here, and not back since.
     var deletedChapters = Set<String>()
-    /// Its chapter went by merging, undoing or a restore.
+    /// Chapters that go from here on go by merging, undoing or a restore.
     var forgetsDeletions = false
     var isOnline = true
     var readsOwnZone = true
@@ -107,7 +107,7 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
     private func pause(_ moment: Moment) async throws { try await meanwhile.removeValue(forKey: moment)?() }
     func zoneNames() async throws -> [String] { try connect(); let names = server.names; try await pause(.zoneNames); return names }
     func create(zone: String) async throws {
-        try connect()
+        guard isOnline else { throw ChapterZoneNotMade() }
         server.make(zone)
         if fault == .lostAnswer { throw URLError(.networkConnectionLost) }
     }
@@ -127,7 +127,7 @@ final class ChapterDevice: ChapterZoneCloud, ChapterLibrary, @unchecked Sendable
         ownZone.sync(self)
         let copy = ChapterLibraryCopy(
             records: Array(library.values), notYet: Set(library.keys.filter { library[$0] != synced[$0] || writing.holds($0) }),
-            stillInOwnZone: synced.values.filter { library[$0.key] != $0 }, deletedChapters: forgetsDeletions ? [] : deletedChapters
+            stillInOwnZone: synced.values.filter { library[$0.key] != $0 }, deletedChapters: deletedChapters
         )
         try await pause(.library)
         return copy
@@ -147,10 +147,11 @@ final class ChapterOwnZone: @unchecked Sendable {
         let changed = Set(device.library.keys).union(device.synced.keys).filter { device.library[$0] != device.synced[$0] }
         if device.sendsOwnZone { for key in changed { records[key] = device.library[key] } }
         let kept = device.sendsOwnZone ? [] : changed
-        let chapters = device.synced.keys.filter { $0.type == .trip }.map(\.id)
+        let deleted = changed.filter { $0.type == .trip && device.library[$0] == nil }.map(\.id)
         device.library = records.filter { !kept.contains($0.key) }.merging(device.library.filter { kept.contains($0.key) }) { _, mine in mine }
         device.synced = records
-        device.deletedChapters.formUnion(chapters.filter { device.library[SyncRecordKey(.trip, $0)] == nil })
+        if !device.forgetsDeletions { device.deletedChapters.formUnion(deleted) }
+        device.deletedChapters = device.deletedChapters.filter { device.library[SyncRecordKey(.trip, $0)] == nil }
     }
 }
 

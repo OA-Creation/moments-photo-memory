@@ -1,9 +1,14 @@
 // high-risk: sharing: which chapters this device shares with friends, and what still has to go to their zones
 import Foundation
 
+/// Thrown by ``ChapterZoneCloud/create(zone:)`` if the zone was surely not made:
+/// iCloud was not reached or refused.
+public struct ChapterZoneNotMade: Error { public init() {} }
+
 /// The owner's private database, as the writer needs it.
 public protocol ChapterZoneCloud: Sendable {
     func zoneNames() async throws -> [String]
+    /// Throws ``ChapterZoneNotMade``, or anything else if it may have been made.
     func create(zone: String) async throws
     /// Returns once iCloud has confirmed that the zone is gone, or was.
     func delete(zone: String) async throws
@@ -53,6 +58,9 @@ public actor ChapterShareWriter {
             /// iCloud was asked to make the zone.
             var isCreated = false
             var isStopping = false
+            /// The person deleted the chapter here, so its sharing ends, unless
+            /// the chapter is back before iCloud confirmed that.
+            var isDeleted = false
             /// Not in the library, and not known to be deleted.
             var isMissing = false
             var acts: [ChapterAct] = []
@@ -67,12 +75,16 @@ public actor ChapterShareWriter {
     }
 
     public struct Report: Equatable, Sendable {
-        /// Zones that are gone: stopped here, on another device or in iCloud.
+        /// Each zone that was read, as it is after what iCloud confirmed in this
+        /// pass. Keep it: ``unconfirmed(in:lastRead:library:)`` needs it later.
+        public var zones: [String: [ChapterZoneRecord]] = [:]
+        /// Zones that are gone: stopped here, on another device or in iCloud, or
+        /// asked for without an answer and not there afterwards.
         public var gone: [String] = []
         /// Zones that could not be read or written: nothing of theirs is settled.
         public var failed: [String] = []
         /// Zones whose chapter is no longer in the library, though nobody is
-        /// known to have deleted it. Nothing of the library goes in or out until
+        /// known to have deleted it by hand here. Nothing of the library goes in or out until
         /// the person stops the sharing or the chapter is back: ask them.
         public var missing: [String] = []
         /// Records other people had changed, put right now, by zone. Not the
@@ -157,7 +169,7 @@ public actor ChapterShareWriter {
     /// Every zone this device knows of; one that is being stopped stays until
     /// iCloud confirmed.
     public func zones() throws -> [String: SharedZone] {
-        try load().chapters.mapValues { SharedZone(chapterID: $0.chapterID, name: $0.name, isStopping: $0.isStopping, isMissing: $0.isMissing) }
+        try load().chapters.mapValues { SharedZone(chapterID: $0.chapterID, name: $0.name, isStopping: $0.isStopping || $0.isDeleted, isMissing: $0.isMissing) }
     }
 
     /// The photos whose adding or taking out iCloud has not confirmed yet.
@@ -165,7 +177,8 @@ public actor ChapterShareWriter {
 
     /// What the others do not see yet, and what they still see although it was
     /// taken out, deleted, moved or sealed here: names of records of the zone
-    /// as the last pass read it, against the library now. Works offline.
+    /// as the last pass left it (``Report/zones``), against the library now.
+    /// Works offline.
     /// Words that were deleted or sealed here count as not removed until this
     /// person's other devices can know: until then one of them may send them.
     public func unconfirmed(
@@ -243,12 +256,23 @@ public actor ChapterShareWriter {
             // somebody may have stopped it, so it stays gone.
             guard let copy, let id = chapter.chapterID else { continue }
             if !copy.hasChapter(id) {
-                if copy.deletedChapters.contains(id) { try change { $0.chapters[zone] = nil } }
+                if copy.deletedChapters.contains(id) {
+                    try change { $0.chapters[zone] = nil }
+                } else {
+                    try change { $0.chapters[zone]?.isMissing = true }
+                    report.missing.append(zone)
+                }
             } else if !copy.notYet.contains(SyncRecordKey(.trip, id)) {
                 do {
-                    try change { $0.chapters[zone]?.isCreated = true }
+                    try change { state in
+                        state.chapters[zone]?.isCreated = true
+                        state.chapters[zone]?.isMissing = false
+                    }
                     try await cloud.create(zone: zone)
                     read[zone] = []
+                } catch is ChapterZoneNotMade {
+                    try change { $0.chapters[zone]?.isCreated = false }
+                    report.failed.append(zone)
                 } catch {
                     report.failed.append(zone)
                 }
@@ -257,7 +281,8 @@ public actor ChapterShareWriter {
         for zone in read.keys.sorted() {
             do {
                 guard let chapter = try learn(zone, from: read[zone] ?? [], library: copy) else { continue }
-                if chapter.isStopping {
+                report.zones[zone] = read[zone]
+                if chapter.isStopping || chapter.isDeleted {
                     await end(zone, report: &report)
                 } else {
                     if chapter.isMissing { report.missing.append(zone) }
@@ -277,6 +302,7 @@ public actor ChapterShareWriter {
         do {
             try await cloud.delete(zone: zone)
             try change { $0.chapters[zone] = nil }
+            report.zones[zone] = nil
             report.gone.append(zone)
         } catch {
             report.failed.append(zone)
@@ -293,7 +319,8 @@ public actor ChapterShareWriter {
             let trip = trips.first { $0.id == chapter.chapterID }
             if chapter.name.isEmpty { chapter.name = trip?.string("name") ?? "" }
             chapter.isMissing = trip == nil
-            if trip == nil, let id = chapter.chapterID, library.deletedChapters.contains(id) { chapter.isStopping = true }
+            chapter.isDeleted = trip == nil && chapter.chapterID.map(library.deletedChapters.contains) == true
+            if chapter.isDeleted { chapter.isMissing = false }
         }
         let title = chapter.chapterID.map { ChapterZone.recordName(.trip, $0, in: zone) }
         if chapter.isNameSent, let name = records.first(where: { $0.name == title && $0.isMadeByMe && !$0.isAltered })?.fields["name"]?.stringValue {
@@ -330,29 +357,41 @@ public actor ChapterShareWriter {
                 state.chapters[zone]?.mayBeSeen.insert(name)
             }
         }
-        try await save(plan.removals, in: zone)
+        try await save(plan.removals, in: zone, report: &report)
         try change { state in
             state.chapters[zone]?.acts.removeAll { plan.settledByRemovals.contains($0.number) }
             state.chapters[zone]?.mayBeSeen.subtract(plan.removals.joined().map(\.name))
         }
-        try await save(plan.updates, in: zone)
-        try await save(plan.additions, in: zone)
+        try await save(plan.updates, in: zone, report: &report)
+        try await save(plan.additions, in: zone, report: &report)
         try change { state in
             state.chapters[zone]?.acts.removeAll { plan.settled.contains($0.number) }
             if copy != nil, state.chapters[zone]?.name == chapter.name { state.chapters[zone]?.isNameSent = true }
         }
     }
 
-    private func save(_ groups: [[ChapterZoneWrite]], in zone: String) async throws {
-        var batch: [ChapterZoneWrite] = []
+    private func save(_ groups: [[ChapterZoneWrite]], in zone: String, report: inout Report) async throws {
+        var batches: [[ChapterZoneWrite]] = [], batch: [ChapterZoneWrite] = []
         for group in groups {
             if !batch.isEmpty, batch.count + group.count > Self.batch {
-                try await cloud.save(batch, in: zone)
+                batches.append(batch)
                 batch = []
             }
             batch += group
         }
-        if !batch.isEmpty { try await cloud.save(batch, in: zone) }
+        if !batch.isEmpty { batches.append(batch) }
+        for batch in batches {
+            try await cloud.save(batch, in: zone)
+            var there = Dictionary((report.zones[zone] ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            for write in batch {
+                switch write {
+                case .save(let name, let type, let fields, _, let system):
+                    there[name] = ChapterZoneRecord(name: name, type: type, fields: fields, isMadeByMe: true, isLastChangedByMe: true, systemFields: system)
+                case .delete(let name): there[name] = nil
+                }
+            }
+            report.zones[zone] = Array(there.values)
+        }
     }
 
     // MARK: On disk

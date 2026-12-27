@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import MomentsCore
 
-/// Written by the fifth review, against the version before the last repair.
+/// Written by the fifth and sixth reviews, each red before the repair after it.
 final class ChapterReviewTests: XCTestCase {
     private typealias R = ChapterRecords
     private let server = ChapterServer()
@@ -131,5 +131,97 @@ final class ChapterReviewTests: XCTestCase {
         let copy = try await mac.copy()
         let u = try await mac.writer.unconfirmed(in: z, lastRead: last, library: XCTUnwrap(copy))
         XCTAssertEqual(u.notRemoved, [ChapterZone.recordName(.memory, "n", in: z)])
+    }
+
+    // MARK: The sixth review
+
+    private func word(_ id: String, _ z: String) -> String { ChapterZone.recordName(.memory, id, in: z) }
+    private func shareWithWordsOnQ() async throws -> String {
+        put(mac, R.words("wq", "on q", photo: "q", at: t(0)))
+        return try await share()
+    }
+    private func unconfirmed(_ z: String, _ last: [ChapterZoneRecord]) async throws -> (notSent: Set<String>, notRemoved: Set<String>) {
+        let copy = try await mac.copy()
+        return try await mac.writer.unconfirmed(in: z, lastRead: last, library: XCTUnwrap(copy))
+    }
+
+    // A merge on the Mac (TripEdits.merge: photos move, trip record deleted).
+    func testMergeOnOneDeviceEndsTheZoneOnTheOther() async throws {
+        let z = try await shareWithWordsOnQ()
+        server.friendWrites("Memory-friend", .memory, ["mediaID": .reference(name("p", z)), "text": .string("theirs")], in: z)
+        mac.forgetsDeletions = true
+        put(mac, R.photo("p", trip: "B", at: t(2)), R.photo("q", trip: "B", at: t(2)))
+        mac.library[SyncRecordKey(.trip, "A")] = nil
+        let onMac = try await pass(mac, at: 2)
+        XCTAssertEqual(onMac.missing, [z], "the Mac asks")
+        XCTAssertEqual(server.names, [z])
+        let onPhone = try await pass(phone, at: 3)
+        XCTAssertEqual(onPhone.missing, [z], "nobody deleted the chapter by hand")
+        XCTAssertEqual(server.names, [z], "zone and the friend's words are gone")
+    }
+
+    // The read of the pass that sent p and its words is what the page has.
+    func testAfterASuccessfulAddTakingOutHidesItsWords() async throws {
+        let z = try await shareWithWordsOnQ()
+        try await mac.writer.add(photoIDs: ["q"], to: z, at: t(2))
+        let sent = try await pass(mac, at: 2)
+        let last = try XCTUnwrap(sent.zones[z])
+        XCTAssertTrue(server.shown(in: z).contains("on q"))
+        try await mac.writer.takeOut(photoIDs: ["q"], from: z, at: t(3))
+        mac.isOnline = false
+        let u = try await unconfirmed(z, last)
+        XCTAssertTrue(u.notRemoved.contains(name("q", z)))
+        XCTAssertTrue(u.notRemoved.contains(word("wq", z)), "friends still see the words")
+    }
+    func testAfterASuccessfulAddNewWordsAreNotSaidToWait() async throws {
+        let z = try await shareWithWordsOnQ()
+        try await mac.writer.add(photoIDs: ["q"], to: z, at: t(2))
+        let sent = try await pass(mac, at: 2)
+        let last = try XCTUnwrap(sent.zones[z])
+        mac.isOnline = false
+        put(mac, R.words("wq", "on q, edited", photo: "q", at: t(3)), R.words("n", "new on q", photo: "q", at: t(3)))
+        let u = try await unconfirmed(z, last)
+        XCTAssertTrue(u.notSent.contains(word("n", z)), "friends don't have the new words")
+        XCTAssertTrue(u.notSent.contains(word("wq", z)), "friends don't have the edit")
+        let fresh = try await unconfirmed(z, server.records(z)!)
+        XCTAssertEqual(fresh.notSent, [word("n", z), word("wq", z)])
+    }
+
+    // Deleted by hand, the zone's end fails, the deletion is undone.
+    func testUndoneDeletionStillEnds() async throws {
+        let z = try await shareWithWordsOnQ()
+        mac.library[SyncRecordKey(.trip, "A")] = nil
+        put(mac, R.photo("p", trip: nil, at: t(2)))
+        mac.meanwhile[.library] = { self.mac.isOnline = false }
+        try await pass(mac, at: 2)
+        mac.isOnline = true
+        put(mac, R.trip("A", at: t(3)), R.photo("p", trip: "A", at: t(3)))
+        try await pass(mac, at: 3)
+        XCTAssertEqual(server.names, [z])
+    }
+
+    // Merged away before the zone was made.
+    func testMissingBeforeTheZoneExists() async throws {
+        put(mac, R.trip("A", at: t(0)), R.photo("p", trip: "A", at: t(0)))
+        mac.sendsOwnZone = false
+        let z = try await mac.writer.start(chapterID: "A", name: "Trip", photoIDs: ["p"], at: t(1))
+        try await pass(mac, at: 1)
+        mac.forgetsDeletions = true
+        mac.library[SyncRecordKey(.trip, "A")] = nil
+        mac.sendsOwnZone = true
+        let r = try await pass(mac, at: 2)
+        XCTAssertEqual(r.missing, [z])
+    }
+
+    // iCloud refuses to make the zone (full, busy): never made, nobody stopped it.
+    func testARefusedZoneIsTriedAgain() async throws {
+        put(mac, R.trip("A", at: t(0)), R.photo("p", trip: "A", at: t(0)))
+        let z = try await mac.writer.start(chapterID: "A", name: "Trip", photoIDs: ["p"], at: t(1))
+        mac.meanwhile[.library] = { self.mac.isOnline = false }
+        try await pass(mac, at: 1)
+        mac.isOnline = true
+        let r = try await pass(mac, at: 2)
+        XCTAssertEqual(r.gone, [])
+        XCTAssertEqual(server.names, [z])
     }
 }

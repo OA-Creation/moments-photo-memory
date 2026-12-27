@@ -149,10 +149,11 @@ public struct ChapterLibraryCopy: Sendable {
     /// What was changed or deleted here and the own zone has not confirmed, in
     /// the version it still has. Another device may still send that to friends.
     public var stillInOwnZone: [SyncRecord]
-    /// Chapters known to be deleted: by the person's hand here, or by a deletion
-    /// that came through the own zone. Not one that went by merging, undoing,
-    /// regrouping or a restore here: that is only missing. Kept from then on;
-    /// one that is in `records` again counts as there.
+    /// Chapters the person deleted by hand on this device, and only those: their
+    /// zones go, with what friends wrote. Not one that went by merging, undoing,
+    /// regrouping or a restore, nor one that another device, or an own zone that
+    /// was emptied, took away: iCloud does not say why, so that is only missing
+    /// here. Kept until the chapter is in the library again.
     public var deletedChapters: Set<String>
 
     public init(records: [SyncRecord], notYet: Set<SyncRecordKey>, stillInOwnZone: [SyncRecord], deletedChapters: Set<String>) {

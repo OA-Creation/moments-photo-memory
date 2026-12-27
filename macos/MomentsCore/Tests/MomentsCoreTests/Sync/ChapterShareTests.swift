@@ -609,8 +609,8 @@ final class ChapterShareTests: XCTestCase {
         new.library[SyncRecordKey(.trip, "A")] = nil
         new.library[SyncRecordKey(.memory, "w")] = nil
         new.sendsOwnZone = false
-        ownZone.sync(new)
         new.forgetsDeletions = true
+        ownZone.sync(new)
         try await pass(new, at: 2)
         try await new.writer.add(photoIDs: ["q"], to: zone, at: t(2))
         let report = try await pass(new, at: 3)

@@ -23,7 +23,7 @@ final class ChapterRandomTests: XCTestCase {
     private enum Step: CaseIterable {
         case add, takeOut, moveOut, moveBack, trash, purge
         case write, seal, deleteWords, writeOnChapter, deleteOnChapter
-        case rename, deleteChapter, putChapterBack, stop
+        case rename, deleteChapter, mergeAway, putChapterBack, stop
         case suspend, suspendAgain, suspendOnceMore
         case toggleSending, toggleReading, toggleOnline, loseAnswer, stopMidway, pass, passAgain, passOnceMore
     }
@@ -38,6 +38,7 @@ final class ChapterRandomTests: XCTestCase {
         var isAdded = false
         var isStopped = false
         var wasDeleted = false
+        var wasMerged = false
         var lostAnAnswer = false
     }
 
@@ -92,12 +93,12 @@ final class ChapterRandomTests: XCTestCase {
                 log += " \(step)\(number)"
                 // These end the chapter, so not in every round.
                 let mayEnd = round % 3 == 1
-                if step == .deleteChapter || step == .stop, !mayEnd { continue }
+                if [.deleteChapter, .mergeAway, .stop].contains(step), !mayEnd { continue }
                 if [.suspend, .suspendAgain, .suspendOnceMore].contains(step) {
                     // Before one of its writes the device stands still, while
                     // another one does something and makes a whole pass.
                     let device = devices[number], other = (number + Int.random(in: 1...2, using: &generator)) % 3
-                    let ways: [Step] = [.add, .takeOut, .moveOut, .trash, .purge, .write, .seal, .deleteWords, .deleteOnChapter, .rename] + (mayEnd ? [.deleteChapter, .stop] : [])
+                    let ways: [Step] = [.add, .takeOut, .moveOut, .trash, .purge, .write, .seal, .deleteWords, .deleteOnChapter, .rename] + (mayEnd ? [.deleteChapter, .mergeAway, .stop] : [])
                     let way = ways.randomElement(using: &generator)!
                     device.savesBeforePause = Int.random(in: 0...2, using: &generator)
                     log += "(\(way)\(other) before write \(device.savesBeforePause))"
@@ -133,6 +134,15 @@ final class ChapterRandomTests: XCTestCase {
             var titles: [String] = []
             for case .save(_, .trip, let fields, _, _) in server.everySave where titles.last != fields["name"]?.stringValue { titles.append(fields["name"]!.stringValue!) }
             if !truth.lostAnAnswer { XCTAssertEqual(Set(titles).count, titles.count, log) }
+            if truth.wasMerged, library[trip] == nil, !truth.isStopped {
+                // Only a deletion by hand may end it; otherwise everyone asks.
+                XCTAssertTrue(truth.wasDeleted || server.names == [zone], log)
+                for device in devices where server.names == [zone] {
+                    let report = try await pass(device, at: 30)
+                    XCTAssertEqual(report.missing, [zone], log)
+                }
+                continue
+            }
             if truth.isStopped || library[trip] == nil {
                 XCTAssertEqual(server.names, [], log)
                 endedChapters += 1
@@ -186,7 +196,13 @@ final class ChapterRandomTests: XCTestCase {
             // As the app does it: the photos stay without a chapter.
             device.library[trip] = nil
             put(device, R.photo("p", trip: nil, at: t(minute)))
+            device.forgetsDeletions = false
             truth.wasDeleted = true
+        case .mergeAway:
+            device.library[trip] = nil
+            put(device, R.photo("p", trip: "B", at: t(minute)))
+            device.forgetsDeletions = true
+            truth.wasMerged = true
         case .putChapterBack: put(device, R.trip("A", at: t(minute)))
         case .stop:
             try await device.writer.stop(zone)
@@ -218,9 +234,10 @@ final class ChapterRandomTests: XCTestCase {
             device.restart()
         case .pass, .passAgain, .passOnceMore:
             guard let report = try? await pass(device, at: minute + 0.5), report.failed.isEmpty, device.readsOwnZone else { return }
-            if device.library[trip] == nil { XCTAssertEqual(device.server.names, [], log) }
+            if device.library[trip] == nil { XCTAssertTrue(device.server.names.isEmpty || report.missing == [zone], log) }
             // Right after its pass nothing is shown that this device's library forbids.
             let shown = device.server.shown(in: zone)
+            guard device.library[trip] != nil else { return }
             if !isInChapter(device.library) { XCTAssertFalse(shown.contains(ChapterZone.recordName(.mediaItem, "p", in: zone)), log) }
             if device.library[words]?.fields["sealedUntilBothWritten"] != nil || device.library[words] == nil {
                 XCTAssertFalse(shown.contains { $0.hasPrefix("v") }, log)
