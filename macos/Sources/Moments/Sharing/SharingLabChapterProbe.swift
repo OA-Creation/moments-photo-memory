@@ -3,6 +3,7 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import ImageIO
 import MomentsCore
 
 /// The sharing lab's look at chapters shared with friends that does not go
@@ -17,18 +18,26 @@ struct SharingLabChapterProbe {
 
     /// The app's own iCloud container; nil while signed out.
     let cloud: () -> CKContainer?
-    /// Where the app keeps things: its library folder (backups, previews and
-    /// sync state included), its caches and its temporary folder.
+    /// The library folder, which must be there.
+    let library: URL
+    /// Wherever else the app keeps things; one that is not there is empty.
     let appFolders: [URL]
     /// Where CloudKit itself keeps what it downloaded.
     let systemFolders: [URL]
 
-    /// The folders of the app that runs, with its library in `library`.
-    static func liveFolders(library: URL) -> (app: [URL], system: [URL]) {
+    /// The probe on the app that runs. A new place where the app keeps
+    /// photos or words belongs in this list.
+    static func live(library: LibraryLocation, cloud: @escaping () -> CKContainer?) -> SharingLabChapterProbe {
         let caches = URL.cachesDirectory
-        let own = Bundle.main.bundleIdentifier.map { [caches.appending(path: $0, directoryHint: .isDirectory)] } ?? []
-        return ([library, FileManager.default.temporaryDirectory] + own,
-                [caches.appending(path: "CloudKit", directoryHint: .isDirectory)])
+        let bundle = Bundle.main.bundleIdentifier ?? "Moments"
+        let named = ["ChapterFilms", "BoundPersonPrototypes", "Moments", bundle].map { caches.appending(path: $0) }
+        let preferences = URL.libraryDirectory.appending(path: "Preferences/\(bundle).plist")
+        let others = [library.filmsFolderURL, WidgetSnapshotWriter.shared.containerURL].compactMap { $0 }
+        return SharingLabChapterProbe(
+            cloud: cloud, library: library.folder,
+            appFolders: [MomentsPersistence.appDataFolder, FileManager.default.temporaryDirectory, preferences] + named + others,
+            systemFolders: [caches.appending(path: "CloudKit")]
+        )
     }
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
@@ -41,10 +50,10 @@ struct SharingLabChapterProbe {
         case "chapterLeftovers":
             let decoder = JSONDecoder()
             let texts = try decoder.decode([String].self, from: Data(command.argument("texts").utf8))
-            let hashes = try decoder.decode([String].self, from: Data(command.argument("hashes").utf8))
-            let app = appFolders, system = systemFolders
+            let pictures = try decoder.decode([Picture].self, from: Data(command.argument("pictures").utf8))
+            let (library, app, system) = (self.library, self.appFolders, self.systemFolders)
             return try await Task.detached { () throws -> [String: SharingLabValue] in
-                try Self.leftovers(texts: texts, hashes: Set(hashes), app: app, system: system).values
+                try Self.leftovers(texts: texts, pictures: pictures, library: library, app: app, system: system).values
             }.value
         case "chapterPlant":
             try await plant(command)
@@ -90,8 +99,11 @@ struct SharingLabChapterProbe {
         }
     }
 
-    /// What the script checks: field names, all texts (made up by the lab),
-    /// a picture's hash. Never an account, a coordinate or a person's name.
+    /// The only fields whose texts are told; other fields only by name, for
+    /// they may hold an account or a person's name.
+    private static let toldFields: Set<String> = ["name", "text", "mediaID"]
+
+    /// What the script checks. Never an account, a coordinate or a person.
     static func describe(_ zoneID: CKRecordZone.ID, mine: Bool, records: [CKRecord]) -> SharingLabValue {
         let share = records.compactMap { $0 as? CKShare }.first
         let others = share?.participants.filter { $0.role != .owner && $0.acceptanceStatus != .removed }.count ?? 0
@@ -99,7 +111,7 @@ struct SharingLabChapterProbe {
             .sorted { $0.recordID.recordName < $1.recordID.recordName }
             .map(Self.describe(record:))
         return .object([
-            "chapter": .string(String(zoneID.zoneName.dropFirst(zonePrefix.count))),
+            "chapter": .string(zoneID.zoneName),
             "mine": .bool(mine),
             "others": .int(others),
             "publicPermission": .string(share.map { $0.publicPermission == .none ? "none" : "open" } ?? "no share"),
@@ -109,7 +121,7 @@ struct SharingLabChapterProbe {
 
     static func describe(record: CKRecord) -> SharingLabValue {
         let fields = Set(record.allKeys()).union(record.encryptedValues.allKeys()).sorted()
-        let strings = fields.compactMap { (field: String) -> String? in
+        let strings = fields.filter(toldFields.contains).compactMap { (field: String) -> String? in
             (record[field] as? String) ?? (record.encryptedValues[field] as? String)
         }
         let picture = fields.lazy.compactMap { (field: String) -> Data? in
@@ -122,7 +134,7 @@ struct SharingLabChapterProbe {
             "name": .string(record.recordID.recordName),
             "fields": .array(fields.map { .string($0) }),
             "strings": .array(strings.map { .string($0) }),
-            "hash": .optional(picture.map(hash)),
+            "picture": .optional(picture.flatMap { Picture($0) }?.encoded),
             "takenOut": .bool(emptied),
         ])
     }
@@ -131,8 +143,8 @@ struct SharingLabChapterProbe {
     /// somebody else: the owner's own data is never changed this way.
     private func joined(_ command: SharingLabCommand) async throws -> (database: CKDatabase, record: CKRecord) {
         let database = try requireCloud().sharedCloudDatabase
-        let zoneName = Self.zonePrefix + (try command.argument("chapter"))
-        guard let zone = try await database.allRecordZones().first(where: { $0.zoneID.zoneName == zoneName }) else {
+        let zoneName = try command.argument("chapter")
+        guard zoneName.hasPrefix(Self.zonePrefix), let zone = try await database.allRecordZones().first(where: { $0.zoneID.zoneName == zoneName }) else {
             throw SharingLabError.notFound("a chapter somebody shared")
         }
         let id = CKRecord.ID(recordName: try command.argument("record"), zoneID: zone.zoneID)
@@ -158,75 +170,149 @@ struct SharingLabChapterProbe {
 
     // MARK: The disk
 
+    /// What to know a picture by: as a file of its own, inside another file
+    /// (a database's row), and scaled or encoded again (a thumbnail).
+    struct Picture: Codable, Equatable, Sendable {
+        var hash: String
+        /// Three short pieces of its bytes; a database may split a long one.
+        var pieces: [Data]
+        /// Its colours on a grid of 4 by 4. The lab's photos are gradients of
+        /// clearly different colours, so this tells them apart.
+        var look: [UInt8]
+
+        init?(_ data: Data) {
+            guard let look = Self.look(CGImageSourceCreateWithData(data as CFData, nil)), data.count > 400 else { return nil }
+            hash = SharingLabChapterProbe.hash(data)
+            pieces = [2, 3, 4].map { (part: Int) -> Data in
+                let start = data.startIndex + data.count * part / 5
+                return data.subdata(in: start..<(start + 48))
+            }
+            self.look = look
+        }
+
+        var encoded: String? { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } }
+
+        var isUsable: Bool { hash.count == 64 && pieces.count == 3 && pieces.allSatisfy { $0.count == 48 } && look.count == 48 }
+
+        func resembles(_ other: [UInt8]) -> Bool {
+            look.count == other.count && zip(look, other).allSatisfy { abs(Int($0) - Int($1)) <= 20 }
+        }
+
+        static func look(_ source: CGImageSource?) -> [UInt8]? {
+            guard let source, let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+            var pixels = [UInt8](repeating: 0, count: 64)
+            let drawn = pixels.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
+                guard let context = CGContext(
+                    data: buffer.baseAddress, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+                    space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ) else { return false }
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 4, height: 4))
+                return true
+            }
+            return drawn ? pixels.enumerated().filter { $0.offset % 4 != 3 }.map(\.element) : nil
+        }
+    }
+
     struct Leftovers: Equatable {
-        /// Files that are one of the pictures, byte for byte.
+        /// Files that are, hold or show one of the pictures, databases left out.
         var pictures = 0
         /// Files with one of the texts in them, databases left out.
         var texts = 0
-        /// Database files with a text in their raw bytes: a row, or a page
-        /// SQLite has freed and not written over yet.
+        /// Database files with a text or a piece of a picture in their raw
+        /// bytes: a row, or a page SQLite has freed and not written over yet.
         var databaseTraces = 0
         /// Files of CloudKit's own cache with one of the pictures.
         var systemCopies = 0
-        /// Files that could not be read: the search proves nothing about them.
+        /// What could not be read: the search proves nothing about it.
         var unread = 0
+        var systemUnread = 0
         /// The kinds of file found, never their paths (they may name an account).
         var kinds: Set<String> = []
 
         var values: [String: SharingLabValue] {
             ["pictures": .int(pictures), "texts": .int(texts), "databaseTraces": .int(databaseTraces),
-             "systemCopies": .int(systemCopies), "unread": .int(unread), "kinds": .array(kinds.sorted().map { .string($0) })]
+             "systemCopies": .int(systemCopies), "unread": .int(unread), "systemUnread": .int(systemUnread),
+             "kinds": .array(kinds.sorted().map { .string($0) })]
         }
     }
 
-    nonisolated static func leftovers(texts: [String], hashes: Set<String>, app: [URL], system: [URL]) throws -> Leftovers {
+    nonisolated static func leftovers(
+        texts: [String], pictures: [Picture], library: URL, app: [URL], system: [URL]
+    ) throws -> Leftovers {
+        // A search for nothing, or for words a file may hold in another
+        // spelling (escaped, UTF-16), would find nothing and look like success.
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -.")
+        guard !(texts.isEmpty && pictures.isEmpty), pictures.allSatisfy(\.isUsable),
+              texts.allSatisfy({ $0.count >= 8 && $0.unicodeScalars.allSatisfy(plain.contains) }) else {
+            throw SharingLabError.refused("nothing to search for, or not in plain letters")
+        }
+        guard FileManager.default.fileExists(atPath: library.path) else { throw SharingLabError.refused("no library folder") }
         var found = Leftovers()
-        let needles = texts.map { Data($0.utf8) }
-        for file in try files(in: app) {
-            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
-                // A file the app removed meanwhile is gone, not unread.
-                if FileManager.default.fileExists(atPath: file.path) { found.unread += 1 }
+        let words = texts.map { Data($0.utf8) }, pieces = pictures.flatMap(\.pieces)
+        for file in files(in: [library] + app, unread: &found.unread) {
+            guard let data = read(file, unread: &found.unread) else { continue }
+            let hasWords = words.contains { data.range(of: $0) != nil }
+            let hasPicture = shows(pictures, pieces, data)
+            guard hasWords || hasPicture else { continue }
+            if data.starts(with: Data("SQLite format 3".utf8)) || file.path.hasSuffix("-wal") || file.path.hasSuffix("-shm") {
+                found.databaseTraces += 1
                 continue
             }
-            let kind = file.pathExtension.isEmpty ? "no extension" : file.pathExtension
-            if hashes.contains(hash(data)) {
-                found.pictures += 1
-                found.kinds.insert(kind)
-            }
-            guard needles.contains(where: { data.range(of: $0) != nil }) else { continue }
-            if isDatabase(file, data) {
-                found.databaseTraces += 1
-            } else {
-                found.texts += 1
-                found.kinds.insert(kind)
-            }
+            if hasPicture { found.pictures += 1 }
+            if hasWords { found.texts += 1 }
+            found.kinds.insert(file.pathExtension.isEmpty ? "no extension" : file.pathExtension)
         }
-        for file in try files(in: system) {
-            if let data = try? Data(contentsOf: file, options: .mappedIfSafe), hashes.contains(hash(data)) { found.systemCopies += 1 }
+        for file in files(in: system, unread: &found.systemUnread) {
+            if let data = read(file, unread: &found.systemUnread), shows(pictures, pieces, data) { found.systemCopies += 1 }
         }
         return found
     }
 
-    nonisolated private static func isDatabase(_ file: URL, _ data: Data) -> Bool {
-        data.starts(with: Data("SQLite format 3".utf8)) || file.path.hasSuffix("-wal") || file.path.hasSuffix("-shm")
+    nonisolated private static func shows(_ pictures: [Picture], _ pieces: [Data], _ data: Data) -> Bool {
+        guard !pictures.isEmpty else { return false }
+        let digest = Self.hash(data)
+        if pictures.contains(where: { $0.hash == digest }) { return true }
+        // Two different gradients may share a run of bytes, so a file that is
+        // a picture is told by its colours, and only others by the pieces.
+        if let look = Picture.look(CGImageSourceCreateWithData(data as CFData, nil)) {
+            return pictures.contains { $0.resembles(look) }
+        }
+        return pieces.contains { data.range(of: $0) != nil }
     }
 
-    /// Every regular file below `folders`, hidden ones too. A folder that is
-    /// not there has none; one that cannot be read fails the search.
-    nonisolated private static func files(in folders: [URL]) throws -> [URL] {
-        var out: [URL] = []
-        for folder in folders where FileManager.default.fileExists(atPath: folder.path) {
-            var failure: (any Error)?
-            let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) { (url: URL, error: any Error) -> Bool in
-                if FileManager.default.fileExists(atPath: url.path) { failure = error }
-                return true
+    /// A file the app removed meanwhile is gone, not unread.
+    nonisolated private static func read(_ file: URL, unread: inout Int) -> Data? {
+        if let data = try? Data(contentsOf: file, options: .mappedIfSafe) { return data }
+        if FileManager.default.fileExists(atPath: file.path) { unread += 1 }
+        return nil
+    }
+
+    /// Every file at or below `places`, hidden ones too, each once.
+    nonisolated private static func files(in places: [URL], unread: inout Int) -> [URL] {
+        let fm = FileManager.default
+        var out: [String: URL] = [:]
+        var missed = 0
+        for place in places.map({ $0.resolvingSymlinksInPath() }) where fm.fileExists(atPath: place.path) {
+            var below: [URL] = [place]
+            while let next = below.popLast() {
+                // The temporary folder also holds other programs' own.
+                if next != place, next.lastPathComponent.hasPrefix("com.apple.") { continue }
+                do {
+                    let kind = try next.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+                    if kind.isDirectory == true {
+                        below += try fm.contentsOfDirectory(at: next, includingPropertiesForKeys: nil)
+                    } else if kind.isRegularFile == true {
+                        out[next.path] = next
+                    }
+                } catch {
+                    if fm.fileExists(atPath: next.path) { missed += 1 }
+                }
             }
-            while let file = walk?.nextObject() as? URL {
-                if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { out.append(file) }
-            }
-            if let failure { throw failure }
         }
-        return out
+        unread += missed
+        return Array(out.values)
     }
 
     nonisolated static func hash(_ data: Data) -> String {
@@ -236,8 +322,7 @@ struct SharingLabChapterProbe {
     /// Leaves one picture or text where the app keeps things, so the script
     /// sees its own check go red; `remove` takes it away again.
     private func plant(_ command: SharingLabCommand) async throws {
-        guard let folder = appFolders.first else { throw SharingLabError.refused("this Mac has no library folder") }
-        let file = folder.appending(path: "lab-planted-leftover")
+        let file = library.appending(path: "lab-planted-leftover")
         switch try command.argument("kind") {
         case "picture":
             let record = try await joined(command).record
