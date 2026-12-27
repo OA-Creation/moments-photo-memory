@@ -1511,6 +1511,110 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(macPhoneSaveCount, 0)
     }
 
+    // MARK: - Pictures of an ended circle leave the disk
+
+    private func makeCircleMomentCK(id: String, picture: Data, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        let file: URL = folder.appending(path: "incoming-\(UUID().uuidString)", directoryHint: .notDirectory)
+        try picture.write(to: file)
+        let ref = SyncAssetRef(sha256: SharedPreview.sha256(picture), byteCount: picture.count, pixelWidth: 0, pixelHeight: 0)
+        return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyMoment, id: id, fields: [
+                "authorAccountID": .string("_friend"), "authorDisplayName": .string("Ajie"),
+                "createdAt": .date(t0), "updatedAt": .date(t0),
+                "mediaKindRaw": .string("photo"), "remarkText": .string("Hi"), "preview": .asset(ref),
+                SyncSchema.idField: .string(id), SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle, recordName: SyncRecordName.make(type: .dailyMoment, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in file }
+        ))
+    }
+
+    /// Received through the real engine, into the folder the app itself uses
+    /// (a temporary one in tests), then ended in each of the three ways.
+    func testEndedCirclesTakeTheirPicturesOffTheDiskAndLeaveAllOthers() async throws {
+        let container = try makeContainer()
+        let settingsStore = try SyncStateStore(folder: dir("pictures-store"))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = FakeCircleCloud()
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "_me", settingsStore: settingsStore, settings: SyncStateStore.Settings()
+        )
+
+        let run: String = UUID().uuidString.lowercased()
+        let ids = (left: "left-\(run)", gone: "gone-\(run)", kept: "kept-\(run)", owned: "owned-\(run)")
+        func zone(_ id: String, owner: String = "_friend") -> CKRecordZone.ID {
+            CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: owner)
+        }
+        for id in [ids.left, ids.gone, ids.kept] {
+            _ = try await controller.acceptCircleInvitation(.init(zoneName: zone(id).zoneName, zoneOwnerName: "_friend", ownerAccountID: "_friend"))
+        }
+        _ = try await controller.createCircle(id: ids.owned, name: "Owned")
+
+        let previews = try XCTUnwrap(SharedPreviewFiles.standard)
+        let picture = Data("synthetic picture".utf8)
+        func pictureURL(_ circleID: String) -> URL {
+            previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-\(circleID)"))
+        }
+        func isOnDisk(_ circleID: String) -> Bool { FileManager.default.fileExists(atPath: pictureURL(circleID).path) }
+        let libraryPicture: URL = try previews.write(picture, mediaID: "media-\(run)")
+        // The id of a moment is also a photo's id: only the daily picture goes.
+        let sameIDPicture: URL = try previews.write(picture, mediaID: "dm-\(ids.left)")
+        let couplePicture: URL = try previews.write(picture, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-couple-\(run)"))
+        try seedDailyStream(circleID: SyncModelCoding.coupleCircleID, momentID: "dm-couple-\(run)", replyID: "r-\(run)", reactionID: "x-\(run)", in: container)
+        defer {
+            for url in [libraryPicture, sameIDPicture, couplePicture] + [ids.left, ids.gone, ids.kept, ids.owned].map(pictureURL) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        let sharedEngine = try XCTUnwrap(controller.testSharedEngine)
+        let privateEngine = try XCTUnwrap(controller.testPrivateEngine)
+        for id in [ids.left, ids.gone, ids.kept] {
+            _ = await sharedEngine.testApplyFetched(modifications: [try makeCircleMomentCK(id: "dm-\(id)", picture: picture, zoneID: zone(id))])
+        }
+        let ownedZone = zone(ids.owned, owner: CKCurrentUserDefaultName)
+        _ = await privateEngine.testApplyFetched(modifications: [try makeCircleMomentCK(id: "dm-\(ids.owned)", picture: picture, zoneID: ownedZone)])
+        for id in [ids.left, ids.gone, ids.kept, ids.owned] {
+            XCTAssertTrue(isOnDisk(id), "the picture must have arrived first: \(id)")
+        }
+
+        try await controller.leaveCircle(circleID: ids.left)
+        XCTAssertFalse(isOnDisk(ids.left), "left by oneself")
+        _ = await controller.handleRemoteCircleZoneEnded(circleID: ids.gone, zoneID: zone(ids.gone), isSharedDatabase: true)
+        XCTAssertFalse(isOnDisk(ids.gone), "removed by the owner, or the owner ended it")
+        try await controller.dissolveCircle(circleID: ids.owned)
+        XCTAssertFalse(isOnDisk(ids.owned), "ended by its owner")
+
+        XCTAssertTrue(isOnDisk(ids.kept), "another circle's picture stays")
+        for url in [libraryPicture, sameIDPicture, couplePicture] {
+            XCTAssertEqual(try? Data(contentsOf: url), picture)
+        }
+
+        // Joining the same circle again brings its picture again.
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: zone(ids.left).zoneName, zoneOwnerName: "_friend", ownerAccountID: "_friend"))
+        _ = await sharedEngine.testApplyFetched(modifications: [try makeCircleMomentCK(id: "dm-\(ids.left)", picture: picture, zoneID: zone(ids.left))])
+        XCTAssertTrue(isOnDisk(ids.left))
+    }
+
+    func testPurgeKeepsAPictureAnotherMomentStillUsesAndBearsAMissingFile() throws {
+        let container = try makeContainer()
+        let previews = SharedPreviewFiles(folder: dir("purge-previews"))
+        let context = ModelContext(container)
+        // The same id in two circles must not happen; if it does, keep the file.
+        for (id, circleID) in [("dm-both", "ends"), ("dm-both", "stays"), ("dm-missing", "ends"), ("dm-only", "ends")] {
+            context.insert(DailyMoment(id: id, circleID: circleID, createdAt: t0, updatedAt: t0))
+        }
+        try context.save()
+        let both: URL = try previews.write(Data("both".utf8), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-both"))
+        let only: URL = try previews.write(Data("only".utf8), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-only"))
+
+        XCTAssertEqual(try CircleSharingManager.purgeLocalCircleData(circleID: "ends", in: container, previews: previews), 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: both.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: only.path))
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.circleID), ["stays"])
+    }
+
     // MARK: - S7 Regression: notShared account check must not rebuild active circle engines
 
     func testNotSharedAccountCheckWithActiveCircleEngineNeverRebuildsOrStallsSync() async throws {
