@@ -121,6 +121,13 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         let photo: MediaItem = try addReceivedPhoto(words: "Before the edit")
         let deleted = Memory(id: "m-deleted", text: "Deleted words", authorAccountID: me, mediaItem: photo)
         container.mainContext.insert(deleted)
+        // A second photo whose only memory was deleted; the AI's note stays behind.
+        let other = MediaItem(id: "p-other", captureDate: t0, width: 1, height: 1, source: .file)
+        other.sourceRaw = SyncModelCoding.sharedSourceRaw
+        other.ownerAccountID = partner
+        container.mainContext.insert(other)
+        container.mainContext.insert(PhotoNote(id: "n-old", mediaID: "p-other", authorAccountID: me, text: "Deleted words too", status: .done))
+        container.mainContext.insert(PhotoNote(id: "n-new", mediaID: "p-other", authorAccountID: me, text: "Not organized yet", status: .waiting))
         try container.mainContext.save()
         // Not saved yet when the end arrives.
         try XCTUnwrap(photo.memories.first { $0.id == "m-1" }).text = "After the edit"
@@ -135,7 +142,7 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         defer { new.forEach { try? FileManager.default.removeItem(at: $0) } }
         XCTAssertEqual(new.count, 1)
         let text: String = try String(contentsOf: XCTUnwrap(new.first), encoding: .utf8)
-        XCTAssertTrue(text.contains("After the edit"))
+        XCTAssertTrue(text.contains("After the edit") && text.contains("Not organized yet"))
         XCTAssertFalse(text.contains("Before the edit") || text.contains("Deleted words"), text)
         XCTAssertTrue(try photoIDs().isEmpty)
         XCTAssertNil(controller.testSettingsSnapshot.receivedStays)
@@ -157,16 +164,24 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         // Heard twice, and a new share: neither forgets it.
         await controller.shareEnded()
         XCTAssertEqual(store.loadSettings().receivedStays, true)
+        // No syncing either: the other's chapters would enter the own zone.
+        var engineStarts = 0
+        controller.testOnRebuildEngines = { _ in engineStarts += 1 }
+        try await controller.testDiscoverRole(accountID: "me-account", store: store)
+        XCTAssertEqual(controller.phase, .notShared)
+        XCTAssertFalse(controller.scheduleSync())
         do {
             try await controller.testDiscoverRole(accountID: "me-account", store: store, rebuildWhenNone: false)
             XCTFail("a share must not be taken up while the old photos are here")
         } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace) }
         XCTAssertEqual(asked, 0)
+        XCTAssertEqual(engineStarts, 0)
         XCTAssertEqual(try photoIDs(), ["p-shared"])
 
         controller.testRemoveReceivedOverride = nil
         try? await controller.testDiscoverRole(accountID: "me-account", store: store, rebuildWhenNone: false)
         XCTAssertEqual(asked, 1)
+        XCTAssertEqual(engineStarts, 1, "syncing goes on once they are gone")
         XCTAssertTrue(try photoIDs().isEmpty)
         XCTAssertNil(store.loadSettings().receivedStays)
     }
@@ -191,7 +206,7 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIFileSharingEnabled") as? Bool, true)
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, true)
         // The library itself is never in the folder that Files shows.
-        let store: String = try MomentsPersistence.defaultStoreURL().path(percentEncoded: false)
+        let store: String = MomentsPersistence.defaultStoreFolder().path(percentEncoded: false)
         XCTAssertFalse(store.hasPrefix(place), store)
         #else
         XCTAssertTrue(place.hasSuffix("/Library/Backups/"), place)

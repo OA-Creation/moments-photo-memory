@@ -1124,7 +1124,7 @@ final class SharingController {
                     await active.readZoneDirectly()
                 }
             }
-            if depth == .fetchUserID, let accountID = liveAccount, let store = settingsStore {
+            if depth == .fetchUserID || settings.receivedStays == true, let accountID = liveAccount, let store = settingsStore {
                 await rediscoverRoleWhileNotShared(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             }
@@ -1272,7 +1272,7 @@ final class SharingController {
             try await removeReceivedLeftBehind()
         } catch {
             guard rebuildWhenNone else { throw error }
-            // The person's own library syncs on; no share is taken up meanwhile.
+            // No share is taken up meanwhile.
             noteFailure(error)
             phase = .notShared
             sharedTripIDs = []
@@ -3420,22 +3420,25 @@ final class SharingController {
             settings = SyncStateStore.Settings(receivedStays: true)
             phase = .notShared
             try? store.saveSettings(settings)
+            await stopEnginesPreservingDiskState()
             throw problem
         }
     }
 
     /// The last share ended, but what it brought is still here, for one
     /// because the person's words on it could not be saved in a file. Tried
-    /// again at each account check, and before this device shares anew.
+    /// again at each account check, and before this device shares anew. Syncing
+    /// starts again once they are gone.
     private func removeReceivedLeftBehind() async throws {
         guard settings.role == nil, settings.receivedStays == true else { return }
         await settleReconcile()
         guard settings.role == nil, settings.receivedStays == true else { return }
         try removeReceivedRecords()
         settings.receivedStays = nil
-        try settingsStore?.saveSettings(settings)
         if effectiveSyncScaleEnabled { partnerTripsEpoch.withLock { $0 &+= 1 } }
-        scheduleSync(after: 2)
+        guard let store = settingsStore else { return }
+        try store.saveSettings(settings)
+        try await rebuildEngines(folder: store.folder)
     }
 
     /// Photos that came from the other person's share, the trips that held
@@ -3833,6 +3836,10 @@ final class SharingController {
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
         guard !lockedForAccountSwitch else { return }
+        // With no role left, the other person's chapters still here would
+        // count as this person's and enter the own zone: nothing syncs until
+        // they are gone (`removeReceivedLeftBehind`).
+        guard settings.receivedStays != true else { return await stopEnginesPreservingDiskState() }
         #if DEBUG
         if let testOnRebuildEngines {
             try await testOnRebuildEngines(folder)
@@ -4495,7 +4502,7 @@ final class SharingController {
     /// (Sync now). Returns false when there is no active engine to sync with.
     @discardableResult
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
-        guard !lockedForAccountSwitch else { return false }
+        guard !lockedForAccountSwitch, settings.receivedStays != true else { return false }
         let capturedPrivate = privateEngine
         let capturedShared = sharedEngine
         guard capturedPrivate != nil || capturedShared != nil else { return false }

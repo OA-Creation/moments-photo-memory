@@ -22,6 +22,7 @@ struct WordsKeptOnLeaving {
     private var chapters: [String: MemoryArchive.Chapter] = [:]
     private var photos: [String: MemoryArchive.Photo] = [:]
     private var photoOfMemory: [String: String] = [:]
+    private var photosWithOwnMemory = Set<String>()
     private var photoLines: [String: [Line]] = [:]
     private var chapterLines: [String: [Line]] = [:]
     private var dayLines: [String: [Line]] = [:]
@@ -50,7 +51,8 @@ struct WordsKeptOnLeaving {
     mutating func add(_ memory: Memory) {
         guard let mediaID = memory.mediaItem?.id ?? memory.mediaID, photoOfMemory[memory.id] == nil else { return }
         photoOfMemory[memory.id] = mediaID
-        guard memory.isOwn else { return }
+        guard memory.isOwn, !Self.isBlank(memory.text) else { return }
+        photosWithOwnMemory.insert(mediaID)
         add(Line(date: memory.createdAt, id: memory.id, text: memory.text), toPhoto: mediaID)
     }
 
@@ -68,10 +70,13 @@ struct WordsKeptOnLeaving {
     }
 
     /// Called after all memories: a note whose words are in one is not repeated.
+    /// An organized note without a memory is what is left of a deleted one.
     mutating func add(_ note: PhotoNote) {
         let text: String = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard AuthorNames.isLocal(note.authorAccountID),
               photoLines[note.mediaID]?.contains(where: { $0.text.contains(text) }) != true else { return }
+        let isOrganized: Bool = note.status == .done || note.status == .ready
+        guard !isOrganized || photosWithOwnMemory.contains(note.mediaID) else { return }
         add(Line(date: note.createdAt, id: note.id, text: note.text), toPhoto: note.mediaID)
     }
 

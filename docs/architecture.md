@@ -415,7 +415,8 @@ Change one only with the owner's answer.
   If the photo is deleted for good, they stay unseen until the zone goes.
   When the share itself ends, by leaving or from the owner's side, the partner's devices remove what it brought, the partner's own words on it included.
   Each device first saves those own words in a text file (`WordsKeptOnLeaving`): on the Mac in the library's `Backups` folder, on the iPhone in the app's Documents folder, which Files shows and nothing else may use.
-  If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again before this device takes up or starts another share.
+  If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again at each account check and before this device takes up or starts another share.
+  Until then the device syncs nothing, as the other person's chapters would count as its person's own.
   The file never syncs and is never read back; after joining again the zone's own copies return.
   Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
   The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
