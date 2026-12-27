@@ -143,7 +143,7 @@ enum TripRegrouping {
         (try? remembered(context: context)) ?? []
     }
 
-    private static func remembered(context: ModelContext) throws -> Set<String> {
+    static func remembered(context: ModelContext) throws -> Set<String> {
         let tripScope = NoteMemoryScope.trip.rawValue
         let memories: [CollectionMemory] = try context.fetch(
             FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.scopeRaw == tripScope || $0.sourceNoteID != nil })

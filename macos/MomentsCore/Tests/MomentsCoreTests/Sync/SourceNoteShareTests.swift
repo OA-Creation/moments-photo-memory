@@ -212,6 +212,19 @@ final class SourceNoteShareTests: XCTestCase {
         }
     }
 
+    /// Two devices of one person name an old line at the same time, one of
+    /// them without the photo in the private chapter: the text waits.
+    func testTwoNamesOfOneLineAreBothKept() throws {
+        let bare = R.collectionMemory("line", scope: "day", key: Self.day)
+        let some = R.dayNote("line", day: Self.day, trip: "t1")
+        let all = R.collectionMemory("line", scope: "day", key: Self.day, source: SourceNotes.chapters(["t1", "t2"]))
+        for (local, server) in [(some, all), (all, some)] {
+            for base in [bare, nil] {
+                XCTAssertEqual(SyncMerger.merge(base: base, local: local, server: server).merged.string("sourceNoteID"), all.string("sourceNoteID"))
+            }
+        }
+    }
+
     func testTheNamesOfChapters() {
         XCTAssertEqual(SourceNotes.chapters(["b", "a"]), "kept:trip:a,trip:b")
         XCTAssertNil(SourceNotes.undoable(SourceNotes.chapters(["a"])), "no AI mark")

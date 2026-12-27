@@ -173,6 +173,10 @@ public enum SyncMerger {
                     value = serverValue
                 } else if base != nil && serverValue == baseValue {
                     value = localValue
+                } else if name == "sourceNoteID", let mine = localValue?.stringValue, let theirs = serverValue?.stringValue {
+                    // Two devices named different sources: the text waits
+                    // for all of them.
+                    value = SourceNotes.kept(SourceNotes.ids(mine) + SourceNotes.ids(theirs)).map { .reference($0) }
                 } else {
                     conflicts.append(name)
                     value = localWins ? localValue : serverValue
