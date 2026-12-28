@@ -222,6 +222,11 @@ final class SharingLabRemote {
     }
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        if SharingLabChapterProbe.operations.contains(command.op) {
+            try requireDevelopment()
+            let sharing = self.sharing
+            return try await SharingLabChapterProbe.live(library: requireLibrary(), cloud: { sharing.labCloud }).perform(command)
+        }
         switch command.op {
         case "ping":
             return status()
