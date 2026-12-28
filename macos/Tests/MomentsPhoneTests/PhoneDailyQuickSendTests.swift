@@ -101,6 +101,30 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertTrue(coordinator.circles.isEmpty)
     }
 
+    func testEndingACircleTakesItsPicturesOffThePhoneAndLeavesTheOthers() async throws {
+        let container = try makeInMemoryContainer()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "PhoneDailyQuickSendTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        tempFolders.append(folder)
+        let previews = SharedPreviewFiles(folder: folder)
+        let coordinator = PhoneDailyQuickSend(container: container, previews: previews, dailyCirclesEnabled: { true })
+        let ended = try await coordinator.createCircle(name: "Weekend Coffee")
+        let kept = try await coordinator.createCircle(name: "Book Club")
+
+        let context = ModelContext(container)
+        context.insert(DailyMoment(id: "dm-ended", circleID: ended.id))
+        context.insert(DailyMoment(id: "dm-kept", circleID: kept.id))
+        try context.save()
+        let picture: Data = try makeJPEGData()
+        let endedURL: URL = try previews.write(picture, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-ended"))
+        let keptURL: URL = try previews.write(picture, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-kept"))
+        let photoURL: URL = try previews.write(picture, mediaID: "dm-ended")
+
+        try await coordinator.dissolveCircle(id: ended.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: endedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photoURL.path), "a photo's own preview is never a daily picture")
+    }
+
     func testRenderExternalShareCardRunsOffMainThreadAndStripsEXIF() async throws {
         let container = try makeInMemoryContainer()
         let jpeg = try makeJPEGData()

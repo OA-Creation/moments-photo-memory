@@ -384,7 +384,10 @@ final class CircleSharingManager {
         return purged
     }
     @discardableResult
-    static func purgeLocalCircleData(circleID: String, in container: ModelContainer) throws -> Int {
+    static func purgeLocalCircleData(
+        circleID: String, in container: ModelContainer,
+        previews: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) throws -> Int {
         let validID = try validateCircleID(circleID), context = ModelContext(container)
         let moments = try context.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == validID }))
         let momentIDs = Set(moments.map(\.id))
@@ -397,12 +400,26 @@ final class CircleSharingManager {
         for circle in deletedCircles { context.delete(circle) }
         let (updatedBindings, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
         try context.save()
+        removePreviews(ofPurged: momentIDs, in: container, from: previews)
         if bindingsChanged {
             PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: container)
         } else if !deletedCircles.isEmpty {
             NotificationCenter.default.post(name: .libraryDecisionChanged, object: PeopleDecisionKeys.recipientBindings)
         }
         return moments.count
+    }
+    /// Only after the rows are gone for good, and in the same main-actor step,
+    /// so joining the circle again can't bring a picture that this removes.
+    /// A daily picture's name comes from its moment's id: a picture whose id
+    /// still has a row stays, and so do all when the library can't be read.
+    private static func removePreviews(ofPurged momentIDs: Set<String>, in container: ModelContainer, from previews: SharedPreviewFiles?) {
+        guard let previews, !momentIDs.isEmpty else { return }
+        do {
+            let kept = Set(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.id))
+            previews.removeFiles(for: Set(momentIDs.subtracting(kept).map(SharedPreview.dailyMomentPreviewKey(momentID:))))
+        } catch {
+            MomentsLog.error(.sharing, "circle-previews-cleanup-failed", error: error)
+        }
     }
     static func validateCircleID(_ rawID: String) throws -> String {
         guard rawID != SyncModelCoding.coupleCircleID else { throw CircleSharingError.invalidCircleID }
