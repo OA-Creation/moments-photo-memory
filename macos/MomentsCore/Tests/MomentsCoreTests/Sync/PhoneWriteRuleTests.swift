@@ -322,14 +322,17 @@ enum PhoneRuleFixtures {
         return record
     }
 
-    static func revision(_ id: String, of memory: String, by editor: String) -> SyncRecord {
+    /// An earlier version of a memory, or of another text (`type`) that came from `source`.
+    static func revision(
+        _ id: String, of memory: String, by editor: String, type: SyncRecordType = .memory, source: String? = nil
+    ) -> SyncRecord {
         SyncRecord(type: .memoryRevision, id: id, fields: [
             "memoryID": .reference(memory),
             "text": .string("earlier synthetic words"),
             "editedBy": .string(editor),
             "editedAt": .date(SyncFixtures.t0),
             "baseRevision": .int(1),
-            "reason": .string("conflict")
+            "reason": .string(SyncMerger.conflictReason(for: type, source: source))
         ])
     }
 
@@ -364,6 +367,6 @@ enum PhoneRuleFixtures {
         collectionMemory("from-note", scope: "event", key: "e1", source: "pn1"),
         revision("r1", of: "mem1", by: SyncAccountMap.localAlias),
         revision("r2", of: "mem2", by: SyncAccountMap.localAlias),
-        revision("r3", of: "cn1", by: SyncAccountMap.localAlias)
+        revision("r3", of: "cn1", by: SyncAccountMap.localAlias, type: .collectionMemory)
     ]
 }

@@ -60,20 +60,35 @@ public enum SyncMerger {
     }
 
     /// Canonical `MemoryRevision.reason` for a concurrent edit conflict on `type`.
-    public static func conflictReason(for type: SyncRecordType) -> String {
-        type == .memory ? conflictReason : conflictReason + ":" + type.rawValue
+    /// An earlier version of a text about a day, a place or a chapter also says
+    /// where its words come from (`source`, ``SourceNotes``): its text may be
+    /// deleted, and come back from a copy that never had these words.
+    public static func conflictReason(for type: SyncRecordType, source: String? = SourceNotes.unknown) -> String {
+        reason(conflictReason, for: type, source: source)
     }
 
     /// Canonical `MemoryRevision.reason` for unsynced local edits rescued when the
     /// server deleted `type`.
-    public static func deleteConflictReason(for type: SyncRecordType) -> String {
-        type == .memory ? deleteConflictReason : deleteConflictReason + ":" + type.rawValue
+    public static func deleteConflictReason(for type: SyncRecordType, source: String? = SourceNotes.unknown) -> String {
+        reason(deleteConflictReason, for: type, source: source)
     }
 
     /// Canonical `MemoryRevision.reason` when preserving the previous live text
     /// before restoring an earlier version onto `type`.
-    public static func restoreReason(for type: SyncRecordType) -> String {
-        type == .memory ? restoreReason : restoreReason + ":" + type.rawValue
+    public static func restoreReason(for type: SyncRecordType, source: String? = SourceNotes.unknown) -> String {
+        reason(restoreReason, for: type, source: source)
+    }
+
+    private static func reason(_ kind: String, for type: SyncRecordType, source: String?) -> String {
+        if type == .memory { return kind }
+        return SourceNotes.isText(type) ? "\(kind):\(type.rawValue):\(source ?? "")" : "\(kind):\(type.rawValue)"
+    }
+
+    /// Where the words of an earlier version come from, empty for a text that
+    /// named no source. Nil when `reason` does not say: up to 1.2.3 none did.
+    public static func source(ofRevisionReason reason: String?) -> String? {
+        guard let parts = reason?.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false), parts.count == 3 else { return nil }
+        return String(parts[2])
     }
 
     /// Whether `reason` marks a revision produced by a sync conflict (including
@@ -95,8 +110,8 @@ public enum SyncMerger {
         for prefix in [conflictReason, deleteConflictReason, restoreReason] {
             if reason == prefix { return .memory }
             if reason.hasPrefix(prefix + ":") {
-                let raw = String(reason.dropFirst(prefix.count + 1))
-                return SyncRecordType(rawValue: raw)
+                let raw = reason.dropFirst(prefix.count + 1).prefix { $0 != ":" }
+                return SyncRecordType(rawValue: String(raw))
             }
         }
         return nil
@@ -222,7 +237,7 @@ public enum SyncMerger {
     /// A revision holding words that lost a conflict. Its ID comes from the
     /// record and the words, so retrying the same merge never adds a copy.
     public static func keptRevision(of loser: SyncRecord, text: String) -> SyncRecord {
-        let reason = conflictReason(for: loser.type)
+        let reason = conflictReason(for: loser.type, source: loser.string("sourceNoteID"))
         var revision = SyncRecord(
             type: .memoryRevision,
             id: loser.id + ":conflict:" + SyncDigest.hex(text)
@@ -240,7 +255,7 @@ public enum SyncMerger {
     /// server deleted the record (`fetchedDeletion` or `unknownItem`). Stored
     /// locally so offline edits to a deleted record never disappear silently.
     public static func deletedEditRevision(of local: SyncRecord, text: String) -> SyncRecord {
-        let reason = deleteConflictReason(for: local.type)
+        let reason = deleteConflictReason(for: local.type, source: local.string("sourceNoteID"))
         var revision = SyncRecord(
             type: .memoryRevision,
             id: local.id + ":deleteConflict:" + SyncDigest.hex(text)

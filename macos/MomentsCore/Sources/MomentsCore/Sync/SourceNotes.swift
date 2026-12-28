@@ -167,6 +167,20 @@ public enum SourceNotes {
         return named
     }
 
+    /// `text`, with the names of `source`, words that were in it before.
+    static func keeping(_ source: String, in text: SyncRecord) -> SyncRecord {
+        var named = text
+        named.setReference("sourceNoteID", including(source, in: text.string("sourceNoteID")))
+        return named
+    }
+
+    /// The source of a text that takes back the words of an earlier version,
+    /// which came from `earlier`. Nil for `earlier`: nobody knows from where.
+    public static func including(_ earlier: String?, in source: String?) -> String? {
+        let earlier = earlier ?? unknown
+        return earlier.isEmpty ? withoutMark(source) : joined(earlier, source, sameText: false)
+    }
+
     /// The texts that name a source.
     static func isText(_ type: SyncRecordType) -> Bool { type == .placeNote || type == .collectionMemory }
 

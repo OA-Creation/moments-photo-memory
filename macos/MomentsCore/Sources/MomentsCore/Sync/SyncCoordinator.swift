@@ -606,29 +606,10 @@ public final class SyncCoordinator {
     /// Whether the photo behind a text's source still waits for the own zone,
     /// which may know that it is private: the text waits with it.
     private func sourceWaitsForOwnZone(_ key: SyncRecordKey) -> Bool {
-        if earlierVersionWaits(key) { return true }
         guard space == .shared, ownZone != nil, Self.mayHaveASource(key), let record = liveRow(key) else { return false }
         return SharingScopeResolver.waitsForItsSource(record, unsourcedWaits: false, find: { liveRow($0) ?? state.base(for: $0) }, photoIsShared: {
             !waitsForOwnZone($0, deleting: false)
         }, tripIsShared: { _ in true })
-    }
-
-    /// An earlier version of a text names no source itself: who may read it,
-    /// its text says. So it follows the text's names: into the own zone only
-    /// after them, and into the shared zone only once the own zone was read
-    /// again, which may have brought names this device had not heard of.
-    private func earlierVersionWaits(_ key: SyncRecordKey) -> Bool {
-        guard key.type == .memoryRevision, let record = liveRow(key), accounts.canEdit(record) else { return false }
-        let texts = record.anchorKeys().filter { SourceNotes.isText($0.type) }.compactMap(liveRow)
-        guard !texts.isEmpty else { return false }
-        if space == .own {
-            return texts.contains { text in
-                pending.hasPendingSave(text.key) && state.base(for: text.key).map { SourceNotes.names(text, missingIn: $0) } ?? true
-            }
-        }
-        guard space == .shared, let ownZone, !ownZone.isMissing() else { return false }
-        if ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 { return true }
-        return queuedAtRead[key].map { ownZone.completedReads() <= $0 } ?? false
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {

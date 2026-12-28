@@ -636,7 +636,11 @@ extension OutboundSnapshotTests {
             }
         }
         for parent in ["m", "comment", "lake", "day", "source", "chapter", "fromPhoto", "areaNote", "bySource"] {
-            rows.append(row(.memoryRevision, "revision-" + parent, ["memoryID": .reference(parent)]))
+            var fields: [String: SyncValue] = ["memoryID": .reference(parent)]
+            if let text = rows.first(where: { $0.id == parent && ($0.type == .placeNote || $0.type == .collectionMemory) }) {
+                fields["reason"] = .string(SyncMerger.conflictReason(for: text.type, source: text.string("sourceNoteID")))
+            }
+            rows.append(row(.memoryRevision, "revision-" + parent, fields))
         }
         return rows
     }

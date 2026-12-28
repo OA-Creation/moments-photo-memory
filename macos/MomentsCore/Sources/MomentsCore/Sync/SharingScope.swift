@@ -238,16 +238,16 @@ public enum SharingScopeResolver {
                 return !photoIsShared(SyncRecordKey(.mediaItem, photo))
             }
         case .memoryRevision:
-            // An earlier version is judged by its text; without that nobody
-            // can tell where the words were written.
-            if let type = SyncMerger.targetType(ofRevisionReason: record.string("reason")), type == .placeNote || type == .collectionMemory,
-               !record.anchorKeys().contains(where: { $0.type == type && find($0) != nil }) { return true }
-            return record.anchorKeys().contains { (key: SyncRecordKey) -> Bool in
-                guard key.type == .placeNote || key.type == .collectionMemory, let text = find(key) else { return false }
-                return waitsForItsSource(
-                    text, unsourcedWaits: unsourcedWaits, find: find, photoIsShared: photoIsShared, tripIsShared: tripIsShared
-                )
-            }
+            // An earlier version waits for its own sources and for its text's,
+            // which know what became of a chapter since. When it does not say
+            // where its words come from, or its text is not here, nobody can tell.
+            let named = SyncMerger.targetType(ofRevisionReason: record.string("reason")).flatMap { SourceNotes.isText($0) ? $0 : nil }
+            guard let type = named ?? record.anchorKeys().first(where: { SourceNotes.isText($0.type) && find($0) != nil })?.type else { return false }
+            guard let source = SyncMerger.source(ofRevisionReason: record.string("reason")),
+                  let text = record.string("memoryID").flatMap({ find(SyncRecordKey(type, $0)) }) else { return true }
+            return waitsForItsSource(
+                SourceNotes.keeping(source, in: text), unsourcedWaits: unsourcedWaits, find: find, photoIsShared: photoIsShared, tripIsShared: tripIsShared
+            )
         default:
             return false
         }

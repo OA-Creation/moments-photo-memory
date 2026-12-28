@@ -441,7 +441,7 @@ Change one only with the owner's answer.
   Merging, splitting and deleting a chapter by hand (`TripEdits`) take the name along (`SourceNotes.moved`, Undo: `restored`), and regrouping never replaces a chapter with such words.
   **Names only add up:** a name never leaves its text; after a merge, split or delete its entry says where the words are now and counts the change. When two copies of a text meet, in whatever order and through whichever zone, the higher count wins and equal ones keep both places (`SourceNotes`).
   `SyncCoordinator` puts records into the library only through its `store` functions, which add the names the text has here. A zone's first copy of such a text replaces the words here silently only when it holds them all and is no older; otherwise the later text stays and the other becomes an earlier version.
-  An earlier version is judged by its text, and waits while that is not here or its names have not reached the own zone.
+  An earlier version of such a text keeps its own names in its `reason` (`SyncMerger.conflictReason`), as its text may be deleted and come back from a poorer copy. It waits for its own chapters and its text's, and while its text is not here. One that does not say its names (up to 1.2.3) stays with the writer, and a text that takes back its words then does too.
   So a line can wait for good for a chapter that is gone, never go out too early; its writer always has it.
   "Write about this day" goes on only with words typed in the same place (`CollectionMemory.isTyped`), else it starts a new text.
   A page shows every own text of the day; changed on another chapter's page, a text names that chapter too and later words wait for both (`SourceNotes.rewritten`).
