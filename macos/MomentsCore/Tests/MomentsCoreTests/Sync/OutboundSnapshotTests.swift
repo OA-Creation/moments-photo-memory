@@ -612,7 +612,9 @@ extension OutboundSnapshotTests {
             row(.photoNote, "source", media), row(.placeNote, "lake", ["placeKey": .string("lake")]),
             row(.placeNote, "areaNote", ["placeKey": .string("area")]),
             row(.placeNote, "bySource", ["sourceNoteID": .reference("source")]),
-            row(.collectionMemory, "day", ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14")]),
+            row(.collectionMemory, "day", [
+                "scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "sourceNoteID": .reference(SourceNotes.chapters(["t"]))
+            ]),
             row(.collectionMemory, "chapter", ["scopeRaw": .string("trip"), "scopeKey": .string("t")]),
             row(.collectionMemory, "fromPhoto", ["sourceNoteID": .reference("source")]),
             row(.dailyMoment, "post"), row(.dailyReply, "reply", daily), row(.dailyReaction, "reaction", daily),

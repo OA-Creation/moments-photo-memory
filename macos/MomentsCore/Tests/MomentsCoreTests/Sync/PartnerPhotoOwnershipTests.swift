@@ -557,6 +557,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
     private func dayMemory(_ id: String, day: String = "2023-11-14", text: String) -> SyncRecord {
         SyncRecord(type: .collectionMemory, id: id, fields: [
             "scopeRaw": .string("day"), "scopeKey": .string(day), "text": .string(text),
+            "sourceNoteID": .reference(SourceNotes.chapters(["t1"])),
             "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(SyncFixtures.t0),
             "updatedAt": .date(SyncFixtures.t0)
         ])

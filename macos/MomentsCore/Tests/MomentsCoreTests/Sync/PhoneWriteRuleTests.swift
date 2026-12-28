@@ -290,8 +290,9 @@ enum PhoneRuleFixtures {
         collectionMemory(id, scope: "trip", key: trip, author: author)
     }
 
-    static func dayNote(_ id: String, day: String, author: String = SyncAccountMap.localAlias) -> SyncRecord {
-        collectionMemory(id, scope: "day", key: day, author: author)
+    /// Words about a day, typed in the page of `trip`.
+    static func dayNote(_ id: String, day: String, trip: String = "t1", author: String = SyncAccountMap.localAlias) -> SyncRecord {
+        collectionMemory(id, scope: "day", key: day, source: SourceNotes.chapters([trip]), author: author)
     }
 
     static func collectionMemory(_ id: String, scope: String, key: String, source: String? = nil, author: String = SyncAccountMap.localAlias) -> SyncRecord {
@@ -359,7 +360,7 @@ enum PhoneRuleFixtures {
         chapterNote("cn1", trip: "t1"),
         chapterNote("cn2", trip: "t2"),
         dayNote("dn1", day: "2023-11-14"),
-        dayNote("dn2", day: "2023-12-01"),
+        dayNote("dn2", day: "2023-12-01", trip: "t2"),
         collectionMemory("from-note", scope: "event", key: "e1", source: "pn1"),
         revision("r1", of: "mem1", by: SyncAccountMap.localAlias),
         revision("r2", of: "mem2", by: SyncAccountMap.localAlias),

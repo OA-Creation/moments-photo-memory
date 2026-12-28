@@ -490,19 +490,20 @@ public struct PhoneWriteRule {
         }
     }
 
-    /// ``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)`` as
+    /// ``SharingScopeResolver/waitsForItsSource`` as
     /// this phone knows the zone. This person's own photo is shared only in a
     /// chapter that is, also when the zone holds the other person's photo of
     /// the same file.
     private func waitsForItsSource(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
-        SharingScopeResolver.waitsForItsSource(record, find: { zoneCopy.localRecord(for: $0) ?? zoneCopy.zoneRecord(for: $0) }) { key in
+        func isShared(_ trip: SyncRecordKey) -> Bool {
+            !zoneCopy.isLeavingZone(tripID: trip.id) && (zoneCopy.isInZone(trip) || isAllowedQueuedSharedParent(trip, in: zoneCopy))
+        }
+        return SharingScopeResolver.waitsForItsSource(record, find: { zoneCopy.localRecord(for: $0) ?? zoneCopy.zoneRecord(for: $0) }, photoIsShared: { key in
             guard let photo = zoneCopy.localRecord(for: key),
                   zoneCopy.isInZone(key) || isAllowedQueuedSharedParent(key, in: zoneCopy) else { return false }
             guard accounts.role(of: photo.string("ownerAccountID")) == .me else { return true }
-            guard let trip = photo.string("tripID"), !zoneCopy.isLeavingZone(tripID: trip) else { return false }
-            let tripKey = SyncRecordKey(.trip, trip)
-            return zoneCopy.isInZone(tripKey) || isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
-        }
+            return photo.string("tripID").map { isShared(SyncRecordKey(.trip, $0)) } ?? false
+        }, tripIsShared: isShared)
     }
 
     private func anchorLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {

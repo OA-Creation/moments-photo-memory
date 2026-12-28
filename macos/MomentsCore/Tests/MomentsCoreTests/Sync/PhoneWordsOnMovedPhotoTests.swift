@@ -330,7 +330,7 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         P.placeNote("on-spot", placeKey: "synthetic spot"),
         P.placeNote("from-note", placeKey: "made up", source: "note"),
         P.collectionMemory("event", scope: "event", key: "e", source: "note"),
-        P.dayNote("day", day: "2023-11-14"),
+        P.dayNote("day", day: "2023-11-14", trip: "open"),
         voice("voice", media: "photo"), capsule("capsule", media: "photo"),
         stamp(on: "mem"), stamp(on: "theirs")
     ]
@@ -351,7 +351,7 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         let phone = try Phone(Self.zoneRows)
         phone.move("photo", to: "secret")
         let words: [SyncRecord] = [
-            F.memory("fine", media: "stays", text: "shared"), P.dayNote("day2", day: "2023-11-15"),
+            F.memory("fine", media: "stays", text: "shared"), P.dayNote("day2", day: "2023-11-15", trip: "open"),
             P.placeNote("on-city", placeKey: "synthetic city"), P.placeName(media: nil, place: "city"),
             P.chapterNote("chapter", trip: "open")
         ]

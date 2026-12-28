@@ -169,11 +169,7 @@ enum SameTripImport {
         let locked: Set<String> = TripAssignmentLocks.lockedIDs(defaults: decisions)
         let covered = Set(TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
         let byHand: Set<String> = datesByHand(defaults: decisions)
-        let tripScope: String = NoteMemoryScope.trip.rawValue
-        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(
-            predicate: #Predicate { $0.scopeRaw == tripScope }
-        ))) ?? []
-        let remembered = Set(memories.map(\.scopeKey))
+        let remembered: Set<String> = (try? TripRegrouping.remembered(context: context)) ?? []
         func isTouched(_ trip: Trip, _ items: [MediaItem]) -> Bool {
             TripRegrouping.isTouched(trip, items: items, remembered: remembered, covered: covered, locked: locked, sharing: setting.sharing)
         }

@@ -317,7 +317,9 @@ public final class SyncCoordinator {
                 switch row.string("scopeRaw") {
                 case "trip": return follows(.trip, row.string("scopeKey"))
                 case "day":
-                    guard let day = row.string("scopeKey") else { return false }
+                    guard let day = row.string("scopeKey"), !SourceNotes.isOfAnotherChapter(
+                        row, isShared: { follows(.trip, $0) }, isKnown: { liveRow(SyncRecordKey(.trip, $0)) != nil }
+                    ) else { return false }
                     return witnessed(.day(day)) { $0.string("localDayKey") == day }
                 default: return SourceNotes.keys(of: row).contains { follows(.photoNote, $0.id) }
                 }
@@ -589,28 +591,25 @@ public final class SyncCoordinator {
         key.type == .placeNote || key.type == .collectionMemory || key.type == .memoryRevision
     }
 
-    /// On the Mac: ``SharingScopeResolver/waitsForItsSource(_:find:photoIsShared:)``
+    /// On the Mac: ``SharingScopeResolver/waitsForItsSource``
     /// against what the last scope update shared and where the photo is now.
     /// The iPhone asks the same in ``PhoneWriteRule``.
     private func waitsForItsSource(_ record: SyncRecord) -> Bool {
         guard space == .shared, !isPhoneMode, Self.mayHaveASource(record.key) else { return false }
-        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) { key in
-            guard let photo = liveRow(key) else { return false }
-            let trip = photo.string("tripID").map { SyncRecordKey(.trip, $0) }
-            guard let shared = scopeKeys ?? sharedKeys else {
-                return state.hasBase(for: key) && trip.map { state.hasBase(for: $0) } == true
-            }
-            return shared.contains(key) && trip.map { shared.contains($0) } == true
-        }
+        func isShared(_ key: SyncRecordKey) -> Bool { (scopeKeys ?? sharedKeys)?.contains(key) ?? state.hasBase(for: key) }
+        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }, photoIsShared: { key in
+            guard let trip = liveRow(key)?.string("tripID") else { return false }
+            return isShared(key) && isShared(SyncRecordKey(.trip, trip))
+        }, tripIsShared: isShared)
     }
 
     /// Whether the photo behind a text's source still waits for the own zone,
     /// which may know that it is private: the text waits with it.
     private func sourceWaitsForOwnZone(_ key: SyncRecordKey) -> Bool {
         guard space == .shared, ownZone != nil, Self.mayHaveASource(key), let record = liveRow(key) else { return false }
-        return SharingScopeResolver.waitsForItsSource(record, find: { liveRow($0) ?? state.base(for: $0) }) {
+        return SharingScopeResolver.waitsForItsSource(record, unsourcedWaits: false, find: { liveRow($0) ?? state.base(for: $0) }, photoIsShared: {
             !waitsForOwnZone($0, deleting: false)
-        }
+        }, tripIsShared: { _ in true })
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
