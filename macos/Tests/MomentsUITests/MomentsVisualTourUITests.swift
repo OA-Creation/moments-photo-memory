@@ -1455,8 +1455,16 @@ final class MomentsVisualTourUITests: XCTestCase {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
             settle(0.6)
             shot("13", "共享：邀请卡片", base: settings)
+            find("sharing.card.style.receipt")?.click()
+            settle(0.6)
+            if find("sharing.card.style.receipt")?.isSelected == true {
+                shot("14", "共享：换一张邀请卡片", base: settings)
+            } else {
+                missing("14", "共享：换一张邀请卡片", "点小票那张没有选中")
+            }
         } else {
             missing("13", "共享：邀请卡片", "设置里没有打开邀请卡片")
+            missing("14", "共享：换一张邀请卡片", "设置里没有打开邀请卡片")
         }
         app.terminate()
 

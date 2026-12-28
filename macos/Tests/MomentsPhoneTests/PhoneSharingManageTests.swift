@@ -547,14 +547,16 @@ final class PhoneSharingManageTests: XCTestCase {
 
     func testInvitationCardIsTheSameInDarkMode() throws {
         let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
-        var pictures: [Data] = []
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            var picture: CGImage?
-            UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link) }
-            let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data)
-            pictures.append(bytes as Data)
+        for card in InvitationCardStyle.allCases {
+            var pictures: [Data] = []
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                var picture: CGImage?
+                UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link, style: card) }
+                let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data, card.rawValue)
+                pictures.append(bytes as Data)
+            }
+            XCTAssertEqual(pictures[0], pictures[1], "\(card.rawValue): the card is a picture, the same for every reader")
         }
-        XCTAssertEqual(pictures[0], pictures[1], "the card is paper: dark on light for every reader")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {
