@@ -1849,13 +1849,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> PhoneSyncWriter.RemovalScope) {
+    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> PhoneSyncWriter.RemovalScope, areCurrent: (@Sendable () -> Bool)? = nil) {
         guard !forgotten, scope == .privateDatabase, let sharedSlot, let writer = sharedSlot.phoneWriter,
               writer.rule.libraryWritePolicy.isOwner else { return }
         // A private database normally starts complete. The phone must first
         // see the other chapters before deciding which references can go.
         sharedSlot.coordinator.zoneIsComplete = false
         writer.ownerRemovalScope = provider
+        writer.removalsAreCurrent = areCurrent
         writer.refreshRemovals()
         // The engine may fetch or read before the first catch-up.
         if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {

@@ -24,6 +24,14 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
     public var sharedTripIDs: Set<String> { Set(entries.compactMap { $0.value.shared ? $0.key : nil }) }
     public var sharingScope: SharingScope { .selectedTrips(sharedTripIDs) }
 
+    /// Whether a device that knows only `older` would still take a trip for
+    /// shared that no longer is.
+    func ends(sharingIn older: OwnerSharingScopeLedger?) -> Bool {
+        guard let older else { return entries.contains { !$0.value.shared } }
+        if !older.sharedTripIDs.isSubset(of: sharedTripIDs) { return true }
+        return entries.contains { !$0.value.shared && older.entries[$0.key] == nil }
+    }
+
     public mutating func record(tripID: String, shared: Bool, at updatedAt: Date) {
         if let existing = entries[tripID] {
             if existing.updatedAt < updatedAt {

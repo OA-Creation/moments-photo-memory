@@ -1,0 +1,156 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// The owner stops sharing a trip on the Mac and goes on in it at once. The
+/// iPhone reads all of it from the own zone, and may not have heard yet that
+/// the trip is no longer shared: nothing of it may reach the other person.
+final class SharingEndedTests: XCTestCase {
+    private typealias F = SyncFixtures
+    private typealias R = PhoneRuleFixtures
+
+    /// The owner's Mac and iPhone and the other person's Mac, with t1 and t3 shared.
+    private struct Home {
+        let zone = InMemorySyncServer(), ownZone = InMemorySyncServer()
+        let mac: ModelDevice, phone: ModelDevice, partner: ModelDevice
+
+        init() throws {
+            let records = [
+                F.trip("t1"), F.trip("t3", name: "Trip"), F.place("spot", name: "Spot"),
+                F.media("one", trip: "t1", place: "spot"), F.media("third", trip: "t3", place: "spot"),
+                F.memory("mine", media: "third", text: "open")
+            ]
+            mac = try ModelDevice(kind: .mac, isOwner: true, sharedZone: zone, ownZone: ownZone, records: records, hasSharingList: true)
+            phone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: zone, ownZone: ownZone, hasSharingList: true)
+            partner = try ModelDevice(kind: .mac, isOwner: false, sharedZone: zone, ownZone: InMemorySyncServer())
+            for device in [mac, phone] { SyncCoordinator.join(shared: device.shared.coordinator, own: device.own.coordinator) }
+            mac.sharedTrips = ["t1", "t3"]
+            for _ in 0..<3 { sync() }
+        }
+
+        func sync() {
+            mac.macSync()
+            phoneSync()
+            partner.macSync()
+        }
+
+        func phoneSync() {
+            for link in phone.links { phone.fetch(link) }
+            phone.phoneCatchUp()
+            for link in phone.links { link.driver.send() }
+        }
+
+        /// Everything the shared zone holds, as text.
+        var shown: String {
+            SyncRecordType.allCases.flatMap { zone.records(of: $0) }.map { "\($0.type.rawValue) \($0.id) \($0.fields)" }.joined(separator: "\n")
+        }
+    }
+
+    /// What the owner does in t3 after its sharing ended.
+    private static let changes: [(name: String, rows: [SyncRecord])] = [
+        ("a new photo", [F.media("secret", trip: "t3", place: "spot")]),
+        ("a photo at a new place", [F.place("secret", name: "secret"), F.media("new", trip: "t3", place: "secret")]),
+        ("the photo's new place", [F.place("secret", name: "secret"), later(F.media("third", trip: "t3", place: "secret"))]),
+        ("the trip's name", [F.trip("t3", name: "secret", at: 50)]),
+        ("words on a photo", [F.memory("mine", media: "third", text: "secret", at: 50)]),
+        ("new words on a photo", [F.memory("secret", media: "third", text: "secret", at: 50)]),
+        ("a comment", [F.comment("secret", memory: "mine", text: "secret")]),
+        ("a day's line", [R.dayNote("secret", day: "2023-11-14", trip: "t3")]),
+        ("the trip's words", [R.chapterNote("secret", trip: "t3")]),
+        ("a photo note", [R.photoNote("secret", media: "third")]),
+        ("a tag", [F.tag("secret", name: "secret"), F.mediaTag(media: "third", tag: "secret")])
+    ]
+
+    private static func later(_ record: SyncRecord) -> SyncRecord {
+        var record = record
+        record["updatedAt"] = .date(F.at(50))
+        return record
+    }
+
+    /// `listLands`: whether the Mac's save of the list gets through at once.
+    /// `actsAtOnce`: whether the iPhone acts on the list before it sends.
+    private func leaks(listLands: Bool, actsAtOnce: Bool) throws -> [String] {
+        var leaked: [String] = []
+        for change in Self.changes {
+            let home = try Home()
+            XCTAssertFalse(home.shown.contains("secret"), change.name)
+            XCTAssertTrue(home.phone.has(.trip, "t3"))
+            if !listLands { home.mac.own.coordinator.holdLocalSave = { $0 == ModelDevice.sharingListKey } }
+            home.phone.actsOnSharingList = actsAtOnce
+            home.mac.sharedTrips = ["t1"]
+            for row in change.rows { home.mac.macEdit(row) }
+            home.mac.syncOwnZone()
+            for _ in 0..<2 { home.phoneSync() }
+            if home.shown.contains("secret") { leaked.append(change.name) }
+            // Then everything gets through.
+            home.mac.own.coordinator.holdLocalSave = nil
+            home.phone.actsOnSharingList = true
+            for _ in 0..<3 { home.sync() }
+            if !leaked.contains(change.name), home.shown.contains("secret") { leaked.append(change.name + ", later") }
+            for row in change.rows {
+                XCTAssertEqual(home.phone.local.record(for: row.key)?.string("text"), row.string("text"), "\(change.name): on the iPhone")
+                XCTAssertTrue(home.phone.has(row.type, row.id), "\(change.name): on the iPhone")
+            }
+        }
+        return leaked
+    }
+
+    func testNothingGoesOutWhenTheIPhoneKnows() throws {
+        XCTAssertEqual(try leaks(listLands: true, actsAtOnce: true), [])
+    }
+
+    func testNothingGoesOutBeforeTheListIsInTheOwnZone() throws {
+        XCTAssertEqual(try leaks(listLands: false, actsAtOnce: true), [])
+    }
+
+    /// The same the other way round: the iPhone ends it, the Mac hears late.
+    func testNothingGoesOutWhenTheIPhoneEndsTheSharing() throws {
+        for listLands in [true, false] {
+            let home = try Home()
+            if !listLands { home.phone.own.coordinator.holdLocalSave = { $0 == ModelDevice.sharingListKey } }
+            home.phone.sharedTrips = ["t1"]
+            home.phone.phoneWrite(F.memory("mine", media: "third", text: "secret", at: 50))
+            home.phone.phoneWrite(R.dayNote("line", day: "2023-11-14", trip: "t3"))
+            home.phone.own.driver.send()
+            for _ in 0..<2 { home.mac.macSync() }
+            XCTAssertFalse(home.shown.contains("secret"), "lands: \(listLands)")
+            XCTAssertFalse(home.shown.contains("line"), "lands: \(listLands)")
+            home.phone.own.coordinator.holdLocalSave = nil
+            for _ in 0..<3 { home.sync() }
+            XCTAssertFalse(home.shown.contains("secret"), "lands: \(listLands)")
+            XCTAssertEqual(home.mac.sharedTrips, ["t1"])
+            XCTAssertEqual(home.mac.text(of: "mine"), "secret")
+        }
+    }
+
+    /// Shared, ended and shared again before anything was sent.
+    func testATripSharedAgainAtOnceGoesOn() throws {
+        let home = try Home()
+        home.mac.sharedTrips = ["t1"]
+        home.mac.macEdit(F.memory("new", media: "third", text: "new", at: 50))
+        home.mac.sharedTrips = ["t1", "t3"]
+        for _ in 0..<3 { home.sync() }
+        XCTAssertEqual(home.partner.text(of: "new"), "new")
+        XCTAssertEqual(home.phone.text(of: "new"), "new")
+    }
+
+    func testNothingGoesOutBeforeTheIPhoneActsOnTheList() throws {
+        XCTAssertEqual(try leaks(listLands: true, actsAtOnce: false), [])
+    }
+
+    /// When another device's list is behind: a trip it does not name may
+    /// still be shared for it, and a trip newly shared harms nobody.
+    func testWhichListsAreBehind() {
+        func list(_ trips: [String: Bool]) -> OwnerSharingScopeLedger {
+            var list = OwnerSharingScopeLedger(shareEpoch: 1)
+            for (id, shared) in trips { list.record(tripID: id, shared: shared, at: F.at(1)) }
+            return list
+        }
+        XCTAssertTrue(list(["t1": true, "t3": false]).ends(sharingIn: list(["t1": true, "t3": true])))
+        XCTAssertTrue(list(["t1": true, "t3": false]).ends(sharingIn: list(["t1": true])))
+        XCTAssertTrue(list(["t3": false]).ends(sharingIn: nil))
+        XCTAssertFalse(list(["t1": true, "t3": false]).ends(sharingIn: list(["t1": true, "t3": false])))
+        XCTAssertFalse(list(["t1": true, "t3": true]).ends(sharingIn: list(["t1": true, "t3": false])))
+        XCTAssertFalse(list(["t1": true]).ends(sharingIn: nil))
+    }
+}

@@ -3256,16 +3256,29 @@ public final class SyncCoordinator {
         ownerShare && (ownerSaveKeys == nil || ownerScopeIsCurrent?() == false)
     }
 
+    /// The owner stopped sharing a trip, and this person's other devices may
+    /// not know: this device's list of shared trips is not in the own zone
+    /// yet, or on the iPhone a new list is stored but not acted on. What could
+    /// go into the shared zone waits, as they would pass it on.
+    private var otherDevicesStillShare: Bool {
+        if space == .shared { return removalWriter?.removalsAreCurrent?() == false }
+        let key = SyncRecordKey(.peopleGroup, SyncMerger.ownerSharingScopeRecordID)
+        guard space == .own, let list = SyncMerger.decodeOwnerSharingScope(liveRow(key)?.string("memberPersonIDs")) else { return false }
+        return list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(state.base(for: key)?.string("memberPersonIDs")))
+    }
+
     private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
         let waiting = awaitingOwnerScope
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
         let unsaved = unsavedExitMerges
+        let otherDevicesStillShare = otherDevicesStillShare
         // What waits for the own zone is left out by the callers, one by one
         // until their batch is full: telling reads the library.
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !isHeld($0))
+                || (otherDevicesStillShare && $0.type.spaces.contains(.shared))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
                 || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
@@ -3741,14 +3754,15 @@ public final class SyncCoordinator {
     }
 
     /// The version `server` was made from, when it is this zone's first copy
-    /// of a text about a day, a place or a chapter: it has all the words here
-    /// and is no older than they are. Nil when that is not certain. (A merge
+    /// of a text about a day, a place or a chapter: it begins with all the
+    /// words here ("fine" inside "not fine" is another text) and is no older
+    /// than they are. Nil when that is not certain. (A merge
     /// or split gives a text a later time but no words, so a time alone never
     /// says whose words are newer; the other zone's copy of these words may
     /// still have theirs.)
     private func versionBehind(_ server: SyncRecord, here mine: SyncRecord) -> SyncRecord? {
         guard SourceNotes.isText(mine.type), accounts.canEdit(mine),
-              let words = mine.string("text"), server.string("text")?.contains(words) == true else { return nil }
+              let words = mine.string("text"), server.string("text")?.hasPrefix(words) == true else { return nil }
         let other = space == .shared ? ownZone?.version(mine.key) ?? ownZoneVersion?(mine.key) : sharedZoneVersion?(mine.key)
         let version = other.flatMap { $0.string("text") == words ? $0 : nil } ?? mine
         return Self.changedLater(version, than: server) ? nil : version
