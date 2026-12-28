@@ -106,7 +106,7 @@ struct InvitationCardView: View {
             entry(Text("Same dinner, again", tableName: "Settings"), Text(verbatim: "× 6"), y: 166)
             entry(Text("Clouds", tableName: "Settings"), Text(verbatim: "× 3"), y: 194)
             entry(Text("Total", tableName: "Settings"), Text("Free", tableName: "Settings"), 18, .black, y: 240)
-            steps(wide: true, x: 56, y: opensPage ? 396 : 388, width: 248, .center, .soft)
+            steps(wide: true, x: opensPage ? 56 : 60, y: opensPage ? 396 : 388, width: opensPage ? 248 : 240, .center, .soft)
         case .photos:
             line(Text("Lately,\nin photos", tableName: "Settings"), 30, .black, x: 24, y: 338, width: 190, lines: 2)
             steps(x: 24, y: 386, width: 184)
@@ -119,7 +119,7 @@ struct InvitationCardView: View {
             }
             .frame(width: 140, alignment: .leading)
             .offset(x: 24, y: 58)
-            steps(x: 24, y: 394, width: 128, .leading, .dusk)
+            steps(x: 24, y: 394, width: opensPage ? 128 : 116, .leading, .dusk)
         case .hey:
             line(Text("Hey", tableName: "Settings"), 210, .black, x: 20, y: 134, width: 306, .leading, .cream)
             line(Text("Photos are in here.", tableName: "Settings"), 22, .bold, x: 28, y: 277, width: 300, .leading, .cream)

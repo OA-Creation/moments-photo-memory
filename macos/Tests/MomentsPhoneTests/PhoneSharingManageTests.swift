@@ -551,7 +551,7 @@ final class PhoneSharingManageTests: XCTestCase {
             var pictures: [Data] = []
             for style in [UIUserInterfaceStyle.light, .dark] {
                 var picture: CGImage?
-                UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link, style: card) }
+                UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link, style: card, page: nil) }
                 let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data, card.rawValue)
                 pictures.append(bytes as Data)
             }

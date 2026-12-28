@@ -18,7 +18,7 @@ final class InvitationCardTests: XCTestCase {
         for style in InvitationCardStyle.allCases {
             for text in [shortLink, longLink] {
                 let link: URL = try XCTUnwrap(URL(string: text))
-                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style), style.rawValue)
+                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style, page: nil), style.rawValue)
                 XCTAssertEqual(picture.width, 1080)
                 XCTAssertEqual(picture.height, 1440)
                 XCTAssertEqual(InvitationCard.read(picture), text, style.rawValue)
@@ -30,7 +30,7 @@ final class InvitationCardTests: XCTestCase {
         for style in InvitationCardStyle.allCases {
             for text in [shortLink, longLink] {
                 let link: URL = try XCTUnwrap(URL(string: text))
-                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style), style.rawValue)
+                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style, page: nil), style.rawValue)
                 let repacked: CGImage = try smallerJPEG(picture, width: 720, quality: 0.5)
                 XCTAssertEqual(InvitationCard.read(repacked), text, style.rawValue)
             }
