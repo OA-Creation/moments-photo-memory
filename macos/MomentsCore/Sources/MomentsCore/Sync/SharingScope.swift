@@ -343,6 +343,11 @@ public enum SourceNotes {
 
     static func trips(of record: SyncRecord) -> [String] { trips(record.string("sourceNoteID")) }
 
+    /// Whether `record` names a source that `other` does not.
+    static func names(_ record: SyncRecord, missingIn other: SyncRecord) -> Bool {
+        !Set(ids(record.string("sourceNoteID"))).isSubset(of: ids(other.string("sourceNoteID")))
+    }
+
     /// Whether words about a day were typed only in chapters that are not
     /// shared: they leave the zone although it has photos of that day. A
     /// chapter that is not here, and not deleted here, says nothing: it may

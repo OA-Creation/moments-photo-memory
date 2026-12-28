@@ -3684,7 +3684,7 @@ public final class SyncCoordinator {
             discardPending(change.key)
             return nil
         }
-        let result = merged(base: base, local: mine, server: server, sent: sent)
+        let result = merged(base: base, local: mine, server: server, sent: sent, isFirstCopy: base == nil)
         local.apply(result.merged)
         keep(result.keptRevisions)
         if result.needsUpload {
@@ -3693,6 +3693,31 @@ public final class SyncCoordinator {
             markPendingSent(change, allowThrottle: false)
         }
         return result
+    }
+
+    /// The own zone's version of a record, as this device last saw it.
+    private func versionInOwnZone(_ key: SyncRecordKey) -> SyncRecord? {
+        ownZone?.version(key) ?? ownZoneVersion?(key)
+    }
+
+    /// The source of a text (``SourceNotes``) that this zone shows here for the
+    /// first time. No common version says whether a source that only one side
+    /// names was added or taken away, so the person's other zone does.
+    ///
+    /// In the shared zone the source here stays: a copy may come from a device
+    /// that had not read a chapter named since, and the own zone brings every
+    /// real change. In the own zone the shared zone's version is the common
+    /// one, unless the own zone's copy is older: then all names stay until
+    /// the device that sent the later words sends them here too.
+    private func keepSources(of mine: SyncRecord, against server: SyncRecord, in merged: inout SyncRecord) {
+        guard let here = mine.string("sourceNoteID"), let there = server.string("sourceNoteID") else { return }
+        if space == .shared, versionInOwnZone(mine.key) != nil, SourceNotes.names(mine, missingIn: server) {
+            merged.fields["sourceNoteID"] = nil
+            merged = SourceNotes.keeping(mine, in: merged)
+        } else if space == .own, let was = sharedZoneVersion?(mine.key), Set(SourceNotes.ids(here)) != Set(SourceNotes.ids(there)) {
+            let base = Self.changedLater(was, than: server) ? nil : was.string("sourceNoteID")
+            merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: base))
+        }
     }
 
     /// The three-way merge, with the fields only the photo's owner decides
@@ -3704,9 +3729,11 @@ public final class SyncCoordinator {
     /// version who moved it (``staysWhereItIsHere(_:server:sent:)``).
     /// `lastSeen`: the version seen here before, when the words are merged
     /// without it: it still says who moved the record.
+    /// `isFirstCopy`: this zone never showed the record here before
+    /// (``keepSources(of:against:in:)``).
     private func merged(
         base: SyncRecord?, local mine: SyncRecord, server: SyncRecord, sent: SyncPendingQueue.FirstWrite? = nil,
-        lastSeen: SyncRecord? = nil
+        lastSeen: SyncRecord? = nil, isFirstCopy: Bool = false
     ) -> SyncMergeResult {
         var result = SyncMerger.merge(base: base, local: mine, server: server)
         let restored = base == nil && state.isCatchingUpAfterRestore
@@ -3726,6 +3753,7 @@ public final class SyncCoordinator {
         } else if keepsPrivatePlace(mine, against: server) {
             Self.keepPlace(of: mine, in: &kept)
         }
+        if isFirstCopy { keepSources(of: mine, against: server, in: &kept) }
         // On the owner's own photo, existing immutable provenance wins over any
         // conflicting server value (a partner may never overwrite it).
         if mine.type == .mediaItem,
@@ -4121,6 +4149,20 @@ public final class SyncCoordinator {
            settledPlace(mine, server: server, base: nil) != nil, ref(was, "tripID") != ref(mine, "tripID") {
             localEdit = mine
         }
+        // The own zone had more names for its source than this copy: the device
+        // that sent it had not read them, so it is no edit of those words.
+        // Both texts are kept, and the names stay (``merged``).
+        if space == .shared, base == nil, let known = versionInOwnZone(key), SourceNotes.names(known, missingIn: server),
+           let mine = local.record(for: key), accounts.canEdit(mine) {
+            mergeBase = nil
+            if pending.pending(key) == nil { localEdit = mine }
+        }
+        // Named here since the shared zone had it: an edit the own zone lacks.
+        if space == .own, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil, let was = sharedZoneVersion?(key),
+           let mine = local.record(for: key), accounts.canEdit(mine),
+           SourceNotes.names(mine, missingIn: server), SourceNotes.names(mine, missingIn: was) {
+            localEdit = mine
+        }
         if ownFirstSave || movedHere || editedInOwnZone, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if staysSetAside(server) { return nil }
@@ -4131,7 +4173,7 @@ public final class SyncCoordinator {
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
         if let localEdit, pushOnly?(localEdit) ?? true { enqueuePendingSave(key) }
         if let mine = localEdit ?? (pending.hasPendingSave(key) ? local.record(for: key) : nil) {
-            let result = merged(base: mergeBase, local: mine, server: server, sent: sent, lastSeen: base)
+            let result = merged(base: mergeBase, local: mine, server: server, sent: sent, lastSeen: base, isFirstCopy: base == nil)
             local.apply(result.merged)
             if pending.hasPendingSave(key) {
                 keep(result.keptRevisions)
