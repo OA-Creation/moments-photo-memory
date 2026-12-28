@@ -604,12 +604,30 @@ public final class SyncCoordinator {
     }
 
     /// Whether the photo behind a text's source still waits for the own zone,
-    /// which may know that it is private: the text waits with it.
+    /// which may know that it is private: the text waits with it. So does one
+    /// whose sources the own zone does not have as they are here.
     private func sourceWaitsForOwnZone(_ key: SyncRecordKey) -> Bool {
         guard space == .shared, ownZone != nil, Self.mayHaveASource(key), let record = liveRow(key) else { return false }
+        let texts = key.type == .memoryRevision ? record.anchorKeys().compactMap(liveRow) : [record]
+        if texts.contains(where: namesWaitForOwnZone) { return true }
         return SharingScopeResolver.waitsForItsSource(record, unsourcedWaits: false, find: { liveRow($0) ?? state.base(for: $0) }, photoIsShared: {
             !waitsForOwnZone($0, deleting: false)
         }, tripIsShared: { _ in true })
+    }
+
+    /// The sources of a text about a day or a place go into the own zone before
+    /// the shared one, and are read there once more. So whatever names the
+    /// shared zone shows, the own zone had them first: it alone can tell a
+    /// chapter that was taken away from one its reader does not know yet
+    /// (``keepSources(of:against:in:)``). Any other text may have no copy there.
+    private func namesWaitForOwnZone(_ text: SyncRecord) -> Bool {
+        guard let ownZone, !ownZone.isMissing(), accounts.canEdit(text),
+              text.type == .placeNote || (text.type == .collectionMemory && text.string("scopeRaw") == "day") else { return false }
+        let names = Set(SourceNotes.ids(text.string("sourceNoteID")))
+        guard !names.isEmpty else { return false }
+        if ownZoneUnreadInPass?() == true || ownZone.completedReads() == 0 { return true }
+        if let reads = queuedAtRead[text.key], ownZone.completedReads() <= reads { return true }
+        return ownZone.version(text.key).map { Set(SourceNotes.ids($0.string("sourceNoteID"))) } != names
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
@@ -3704,19 +3722,23 @@ public final class SyncCoordinator {
     /// first time. No common version says whether a source that only one side
     /// names was added or taken away, so the person's other zone does.
     ///
-    /// In the shared zone the source here stays: a copy may come from a device
-    /// that had not read a chapter named since, and the own zone brings every
-    /// real change. In the own zone the shared zone's version is the common
-    /// one, unless the own zone's copy is older: then all names stay until
-    /// the device that sent the later words sends them here too.
+    /// The own zone has every name before the shared zone
+    /// (``namesWaitForOwnZone(_:)``). In the shared zone the source here
+    /// therefore stays until the own zone was read again. In the own zone the
+    /// shared zone's version is the common one; without it both sides' names
+    /// stay: words may wait too long then, but never go out too soon.
     private func keepSources(of mine: SyncRecord, against server: SyncRecord, in merged: inout SyncRecord) {
-        guard let here = mine.string("sourceNoteID"), let there = server.string("sourceNoteID") else { return }
-        if space == .shared, versionInOwnZone(mine.key) != nil, SourceNotes.names(mine, missingIn: server) {
+        guard let here = mine.string("sourceNoteID"), let there = server.string("sourceNoteID"),
+              Set(SourceNotes.ids(here)) != Set(SourceNotes.ids(there)) else { return }
+        if space == .own {
+            let was = sharedZoneVersion?(mine.key)?.string("sourceNoteID")
+            merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: was))
+        } else if space == .shared, SourceNotes.names(mine, missingIn: server),
+                  // The backup's names are no newer than the own zone's.
+                  versionInOwnZone(mine.key) != nil || (ownZone != nil && !state.isCatchingUpAfterRestore) {
             merged.fields["sourceNoteID"] = nil
             merged = SourceNotes.keeping(mine, in: merged)
-        } else if space == .own, let was = sharedZoneVersion?(mine.key), Set(SourceNotes.ids(here)) != Set(SourceNotes.ids(there)) {
-            let base = Self.changedLater(was, than: server) ? nil : was.string("sourceNoteID")
-            merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: base))
+            if let ownZone { queuedAtRead[mine.key] = ownZone.completedReads() }
         }
     }
 
@@ -4149,19 +4171,26 @@ public final class SyncCoordinator {
            settledPlace(mine, server: server, base: nil) != nil, ref(was, "tripID") != ref(mine, "tripID") {
             localEdit = mine
         }
-        // The own zone had more names for its source than this copy: the device
-        // that sent it had not read them, so it is no edit of those words.
-        // Both texts are kept, and the names stay (``merged``).
-        if space == .shared, base == nil, let known = versionInOwnZone(key), SourceNotes.names(known, missingIn: server),
-           let mine = local.record(for: key), accounts.canEdit(mine) {
-            mergeBase = nil
-            if pending.pending(key) == nil { localEdit = mine }
-        }
-        // Named here since the shared zone had it: an edit the own zone lacks.
-        if space == .own, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil, let was = sharedZoneVersion?(key),
-           let mine = local.record(for: key), accounts.canEdit(mine),
-           SourceNotes.names(mine, missingIn: server), SourceNotes.names(mine, missingIn: was) {
-            localEdit = mine
+        // A text's first copy in one zone, judged by what the other zone had:
+        // changed here since, though no pass has queued it, it is an edit, and
+        // so are words neither zone is known to have. Both texts are kept.
+        if base == nil, !catchingUp, Self.mayHaveASource(key), let mine = local.record(for: key), accounts.canEdit(mine),
+           Self.comparable(mine).digest != Self.comparable(server).digest {
+            let isEdit: Bool
+            if space == .shared, ownZone != nil || ownZoneVersion != nil {
+                // The own zone had names this copy lacks: the device that sent
+                // it had not read them, or took them away since. The names
+                // stay until the own zone says (``keepSources``).
+                let isNoCommonVersion = versionInOwnZone(key).map { SourceNotes.names($0, missingIn: server) } ?? true
+                if isNoCommonVersion { mergeBase = nil }
+                isEdit = isNoCommonVersion || Self.changedLater(mine, than: server)
+            } else if space == .own, let sharedZoneVersion {
+                isEdit = Self.changedLater(mine, than: server)
+                    || sharedZoneVersion(key).map { Self.comparable($0).digest != Self.comparable(mine).digest } ?? true
+            } else {
+                isEdit = false
+            }
+            if isEdit, localEdit == nil, pending.pending(key) == nil { localEdit = mine }
         }
         if ownFirstSave || movedHere || editedInOwnZone, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
