@@ -204,7 +204,6 @@ struct InvitationCardChoice: View {
                 }
             }
             .contentShape(Rectangle())
-            .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(style.name)
