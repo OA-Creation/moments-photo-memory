@@ -89,6 +89,8 @@ final class ModelDevice {
     private var ownWriter: PhoneSyncWriter?
     /// On the owner's Mac: the trips he shares.
     var sharedTrips: Set<String> = []
+    /// While catching up after a restore: the zones read to their end since.
+    private var readSinceRestore = Set<Bool>()
 
     init(
         kind: Kind,
@@ -159,6 +161,7 @@ final class ModelDevice {
     /// back from that zone (``ZoneSharedLocalStore``).
     func fetch(_ link: ZoneLink) {
         link.driver.fetch()
+        if link.coordinator.state.isCatchingUpAfterRestore { readSinceRestore.insert(link.isOwnZone) }
         let isMac: Bool = kind == .mac
         link.coordinator.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
         link.library.settleDropped { [unowned link] (record: SyncRecord) -> Bool in
@@ -178,9 +181,17 @@ final class ModelDevice {
         for step in ownFirst ? steps.reversed() : steps { step() }
     }
 
+    /// The first pass after the whole zone was read ends the catch-up.
+    private func finishCatchingUp(_ link: ZoneLink, keys: Set<SyncRecordKey>) {
+        guard readSinceRestore.remove(link.isOwnZone) != nil else { return }
+        link.coordinator.zoneIsComplete = true
+        _ = try? link.coordinator.finishCatchingUpAfterRestore(localRecords: Array(local.records.values), sharedKeys: keys)
+    }
+
     /// The shared zone's part of ``macSync()``, without fetching.
     func syncSharedZone(sending: Bool = true) {
         precondition(kind == .mac)
+        finishCatchingUp(shared, keys: sharedScope())
         let keys: Set<SyncRecordKey> = sharedScope()
         shared.library.release(outside: keys)
         // A scope update uploads what enters the scope without asking the
@@ -198,6 +209,7 @@ final class ModelDevice {
     /// ``FourDeviceSyncModelTests/testTheOwnZoneMustReconcileOnlyItsOwnView()``).
     func syncOwnZone() {
         precondition(kind == .mac)
+        finishCatchingUp(own, keys: ownZoneScope().includedKeys(records: Array(local.records.values)))
         let scope: Set<SyncRecordKey> = ownZoneScope().includedKeys(records: Array(local.records.values))
         own.library.release(outside: scope)
         let keys: Set<SyncRecordKey> = scope.subtracting(own.library.heldKeys)

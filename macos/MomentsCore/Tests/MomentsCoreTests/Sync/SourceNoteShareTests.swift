@@ -16,7 +16,8 @@ final class SourceNoteShareTests: XCTestCase {
     /// owner of the share or the invited person.
     private final class World: CustomStringConvertible {
         let zone = InMemorySyncServer(), ownZone = InMemorySyncServer()
-        let mac: ModelDevice, phone: ModelDevice, partner: ModelDevice, invited: Bool
+        private(set) var mac: ModelDevice
+        let phone: ModelDevice, partner: ModelDevice, invited: Bool
         /// Every text that was in the shared zone at some time.
         private(set) var seen = Set<String>()
 
@@ -36,6 +37,17 @@ final class SourceNoteShareTests: XCTestCase {
             sync()
             mac.macEdit(photo("shared", "t1"))
             sync()
+        }
+
+        /// The Mac's library comes back from `backup`, and what only the lost
+        /// one knew of the zones is gone.
+        func restoreMac(_ backup: [SyncRecord], at seconds: Double) throws {
+            let trips = mac.sharedTrips
+            mac = try ModelDevice(
+                kind: .mac, isOwner: !invited, sharedZone: zone, ownZone: ownZone, records: backup, restoredAt: SyncFixtures.at(seconds)
+            )
+            Self.join(mac)
+            mac.sharedTrips = trips
         }
 
         /// A device's two zones know each other, as in the app.
@@ -344,8 +356,8 @@ final class SourceNoteShareTests: XCTestCase {
             world.write(line, "open", on: world.phone, at: 10)
             world.sync()
             let backup = Array(world.mac.local.records.values)
-            let mac = try ModelDevice(kind: .mac, isOwner: !invited, sharedZone: world.zone, ownZone: world.ownZone, records: backup, restoredAt: F.at(1_000))
-            World.join(mac)
+            try world.restoreMac(backup, at: 1_000)
+            let mac = world.mac
             XCTAssertTrue(mac.links.allSatisfy { $0.coordinator.state.isCatchingUpAfterRestore })
             var edited = line
             edited["sourceNoteID"] = .reference(SourceNotes.chapters(["t1", "t2"]))
@@ -358,6 +370,79 @@ final class SourceNoteShareTests: XCTestCase {
             let texts = mac.local.records.values.filter { $0.id.hasPrefix("line") }.compactMap { $0.string("text") }
             XCTAssertTrue(Set(texts).isSuperset(of: ["open, more", "open, secret"]), name)
         } } }
+    }
+
+    /// A chapter named since the backup was shared then and is private now: the
+    /// shared zone's older copy names it too, but the restored Mac's words do
+    /// not come from that copy. `page`: the shared chapter they are typed in.
+    func testWordsAfterARestoreKeepAChapterThatWentPrivate() throws {
+        for ownFirst in [false, true] { for page in ["t1", "t2"] {
+            let world = try World(invited: false), name = "own zone first: \(ownFirst), typed in \(page)"
+            for row in [F.trip("t3"), F.media("third", trip: "t3", place: "spot", day: Self.day)] { world.mac.macEdit(row) }
+            world.mac.sharedTrips = ["t1", "t2", "t3"]
+            var line = R.dayNote("line", day: Self.day, trip: "t1")
+            world.write(line, "open", on: world.mac, at: 10)
+            world.sync()
+            let backup = Array(world.mac.local.records.values)
+            var both = line
+            both["sourceNoteID"] = .reference(SourceNotes.chapters(["t1", "t3"]))
+            world.write(both, "open, three", on: world.phone, at: 20)
+            world.sync()
+            world.mac.sharedTrips = ["t1", "t2"]
+            world.sync()
+            world.write(both, "open, secret", on: world.phone, at: 2_000)
+            world.sync([world.phone])
+
+            try world.restoreMac(backup, at: 1_000)
+            line["sourceNoteID"] = SourceNotes.rewritten(line.string("sourceNoteID"), inChapter: page).map { .reference($0) }
+            world.write(line, "open, more", on: world.mac, at: 2_100)
+            for link in ownFirst ? world.mac.links.reversed() : world.mac.links { world.mac.fetch(link) }
+            world.sync()
+            XCTAssertEqual(world.seen.filter { $0.contains("secret") }, [], name)
+            XCTAssertEqual(world.partner.local.record(for: line.key)?.string("text"), "open, three", "\(name): the partner keeps what they had")
+            for own in [world.mac, world.phone] {
+                let texts = own.local.records.values.filter { $0.id.hasPrefix("line") }.compactMap { $0.string("text") }
+                XCTAssertTrue(Set(texts).isSuperset(of: ["open, more", "open, secret"]), "\(name), \(own.kind)")
+            }
+            world.mac.sharedTrips = ["t1", "t2", "t3"]
+            world.sync()
+            XCTAssertEqual(world.partner.local.record(for: line.key)?.string("text"), "open, more", "\(name): goes once all are shared")
+        } }
+    }
+
+    /// The same without a restore: the iPhone never heard that its line reached
+    /// the own zone, changes it, and reads the shared zone's newer copy first.
+    func testWordsWithoutAnAnswerKeepAChapterThatWentPrivate() throws {
+        let world = try World(invited: false)
+        for row in [F.trip("t3"), F.media("third", trip: "t3", place: "spot", day: Self.day)] { world.mac.macEdit(row) }
+        world.mac.sharedTrips = ["t1", "t2", "t3"]
+        world.sync()
+        let line = R.dayNote("line", day: Self.day, trip: "t1")
+        func named(_ trips: [String]) -> SyncRecord {
+            var row = line
+            row["sourceNoteID"] = .reference(SourceNotes.chapters(trips))
+            return row
+        }
+        world.write(line, "open", on: world.phone, at: 10)
+        world.loseAnswers(world.phone)
+        world.mac.fetch(world.mac.own)
+        world.write(named(["t1", "t3"]), "open, three", on: world.mac, at: 20)
+        world.sync([world.mac])
+        XCTAssertTrue(world.shown.contains("open, three"))
+        world.mac.sharedTrips = ["t1", "t2"]
+        world.sync([world.mac])
+        world.write(named(["t1", "t3"]), "open, secret", on: world.mac, at: 30)
+        world.sync([world.mac])
+        world.write(named(["t1", "t2"]), "open, more", on: world.phone, at: 40)
+        for link in world.phone.links { world.phone.fetch(link) }
+        world.sync()
+        XCTAssertEqual(world.seen.filter { $0.contains("secret") }, [])
+        XCTAssertEqual(world.partner.local.record(for: line.key)?.string("text"), "open, three")
+        for own in [world.mac, world.phone] {
+            XCTAssertEqual(own.local.record(for: line.key)?.string("sourceNoteID"), SourceNotes.chapters(["t1", "t2", "t3"]), "\(own.kind)")
+            let texts = own.local.records.values.filter { $0.id.hasPrefix("line") }.compactMap { $0.string("text") }
+            XCTAssertTrue(Set(texts).isSuperset(of: ["open, more", "open, secret"]), "\(own.kind)")
+        }
     }
 
     /// The iPhone's newer words and the Mac's later move of their chapter.
@@ -625,10 +710,18 @@ final class SourceNoteShareTests: XCTestCase {
     /// whose answer is lost, and each zone read and sent on its own, in any
     /// order: no private word is ever shown, and the devices agree.
     /// For more days: MOMENTS_LINE_DAYS and MOMENTS_LINE_FIRST.
-    func testRandomPagesAndZones() throws {
+    func testRandomPagesAndZones() throws { try randomDays(restoring: false) }
+
+    /// The same, and the Mac goes back to an older backup, writes at once on
+    /// some days, and reads the shared or its own zone first.
+    func testRandomPagesAndZonesWithARestore() throws { try randomDays(restoring: true) }
+
+    private func randomDays(restoring: Bool) throws {
         let setting = ProcessInfo.processInfo.environment
         let days = setting["MOMENTS_LINE_DAYS"].flatMap(Int.init) ?? 150, first = setting["MOMENTS_LINE_FIRST"].flatMap(Int.init) ?? 0
+        var staleDays = 0, leftDays = 0
         for seed in first..<(first + days) {
+            var stale = 0, left = 0
             var random = OwnZoneRandom(seed: UInt64(seed))
             let world = try World(invited: seed % 2 == 1)
             var words: [String] = [], thirdIsShared = !world.invited
@@ -640,8 +733,69 @@ final class SourceNoteShareTests: XCTestCase {
             func trip(of page: String, on device: ModelDevice) -> String {
                 device.local.record(for: SyncRecordKey(.mediaItem, page == "open" ? "shared" : "private"))!.string("tripID")!
             }
+            var backup: [SyncRecord] = [], backupTrips = Set<String>(), partnerHad: [String: [String]] = [:], partnerNames: [String: [String]] = [:], mergedAway = Set<String>()
+            let backupStep = restoring ? random.pick(Array(0..<12)) : -1, restoreStep = restoring ? backupStep + random.pick(Array(1..<13)) : -1
+            func writeOnThirdPage(_ device: ModelDevice, _ id: String, _ step: Int, at now: Double) {
+                guard var row = device.local.record(for: SyncRecordKey(.collectionMemory, id)) else { return }
+                let word = "\(thirdIsShared ? "open" : "secret")\(step)."
+                row["sourceNoteID"] = SourceNotes.rewritten(row.string("sourceNoteID"), inChapter: "t3").map { .reference($0) }
+                world.write(row, row.string("text")! + word, on: device, at: now)
+                words.append(word)
+            }
+            /// A line the partner has stays while a chapter it names there is
+            /// shared and has photos, and never goes back to words it had before.
+            func notePartnersLines(_ step: Int) {
+                let lines = Dictionary(uniqueKeysWithValues: world.zone.records(of: .collectionMemory).map { ($0.id, $0) })
+                for (id, line) in lines {
+                    let text = line.string("text")!
+                    if partnerHad[id]?.last != text {
+                        XCTAssertFalse(partnerHad[id]?.contains(text) == true, "seed \(seed), \(world), step \(step): BACK \(id) \(text) after \(partnerHad[id]!)")
+                        partnerHad[id, default: []].append(text)
+                    }
+                    partnerNames[id] = SourceNotes.trips(line.string("sourceNoteID"))
+                }
+                let withPhotos = Set(world.mac.local.records.values.filter { $0.type == .mediaItem }.compactMap { $0.string("tripID") })
+                let shared = (world.invited ? world.partner : world.mac).sharedTrips.intersection(withPhotos)
+                for id in partnerHad.keys where lines[id] == nil {
+                    XCTAssertTrue(shared.isDisjoint(with: partnerNames[id]!), "seed \(seed), \(world), step \(step): AWAY \(id) \(partnerHad[id]!) \(partnerNames[id]!)")
+                    partnerHad[id] = nil
+                    left += 1
+                }
+            }
             for step in 0..<25 {
-                let device = random.chance(0.5) ? world.mac : world.phone, now = Double(100 + step)
+                let now = Double(100 + step)
+                if step == backupStep { backup = Array(world.mac.local.records.values); backupTrips = world.mac.sharedTrips }
+                if step == backupStep, thirdIsShared, random.chance(0.4) {
+                    // Since the backup, the iPhone names a chapter in a line of
+                    // both zones, and then that chapter stops being shared.
+                    if let line = backup.filter({ $0.type == .collectionMemory }).min(by: { $0.id < $1.id }) {
+                        world.sync()
+                        writeOnThirdPage(world.phone, line.id, step, at: now)
+                        world.sync()
+                    }
+                    thirdIsShared = false
+                    world.mac.sharedTrips.remove("t3")
+                    world.sync()
+                }
+                if step == restoreStep {
+                    // What was only on the lost Mac went with it.
+                    let left: String = (backup + world.phone.local.records.values + [world.zone, world.ownZone].flatMap { $0.records(of: .collectionMemory) + $0.records(of: .memoryRevision) })
+                        .compactMap { $0.string("text") }.joined()
+                    words.removeAll { !left.contains($0) }
+                    try world.restoreMac(backup, at: now - 0.5)
+                    // The backup may still have a chapter from before a merge.
+                    world.mac.sharedTrips.formUnion(thirdIsShared ? backupTrips : backupTrips.subtracting(["t3"]))
+                    let lines = backup.filter { $0.type == .collectionMemory }.sorted { $0.id < $1.id }
+                    if !lines.isEmpty, random.chance(0.7) {
+                        var row = random.pick(lines)
+                        row["sourceNoteID"] = SourceNotes.rewritten(row.string("sourceNoteID"), inChapter: trip(of: "open", on: world.mac)).map { .reference($0) }
+                        world.write(row, row.string("text")! + "openR.", on: world.mac, at: now)
+                        words.append("openR.")
+                    }
+                    for link in seed / 2 % 2 == 0 ? world.mac.links : world.mac.links.reversed() where random.chance(0.8) { world.mac.fetch(link) }
+                    world.look()
+                }
+                let device = random.chance(0.5) ? world.mac : world.phone
                 switch random.pick(Array(0..<12)) {
                 case 0, 1, 2:
                     let page = random.pick(["open", "open", "secret"]), word = "\(page)\(step)."
@@ -663,6 +817,7 @@ final class SourceNoteShareTests: XCTestCase {
                     world.mac.macEdit(F.trip(new))
                     // Or only a part of it leaves, and both are shared.
                     let split = page == "open" && random.chance(0.5)
+                    if !split, page == "open" { mergedAway.insert(old) }
                     if page == "open" { world.mac.sharedTrips.insert(new) }
                     if page == "open", !split { world.mac.sharedTrips.remove(old) }
                     for photo in page == "open" ? (split ? ["shared"] : ["shared", "beside"]) : ["private", "moving"] { world.move(photo, to: new, at: now) }
@@ -675,12 +830,14 @@ final class SourceNoteShareTests: XCTestCase {
                 case 4 where !world.invited && random.chance(0.2):
                     thirdIsShared = false
                     world.mac.sharedTrips.remove("t3")
+                    // An iPhone that has not heard of it yet still sends words
+                    // from that chapter: another matter, left to the days
+                    // without a restore.
+                    if restoring { world.sync() }
                 case 4 where !world.invited && random.chance(0.5):
-                    guard var row = world.mac.local.records.values.filter({ $0.type == .collectionMemory }).min(by: { $0.id < $1.id }) else { continue }
-                    let word = "\(thirdIsShared ? "open" : "secret")\(step)."
-                    row["sourceNoteID"] = SourceNotes.rewritten(row.string("sourceNoteID"), inChapter: "t3").map { .reference($0) }
-                    world.write(row, row.string("text")! + word, on: world.mac, at: now)
-                    words.append(word)
+                    let writer = restoring ? device : world.mac
+                    guard let line = writer.local.records.values.filter({ $0.type == .collectionMemory }).min(by: { $0.id < $1.id }) else { continue }
+                    writeOnThirdPage(writer, line.id, step, at: now)
                 case 9: world.loseAnswers(device)
                 case 10: device.fetch(device.own)
                 case 5: device.fetch(device.shared)
@@ -689,9 +846,9 @@ final class SourceNoteShareTests: XCTestCase {
                 default: world.sync([random.pick([world.mac, world.phone, world.partner])], times: 1)
                 }
                 world.look()
+                notePartnersLines(step)
             }
-            world.sync()
-            world.sync()
+            for _ in 0..<2 { world.sync(); notePartnersLines(25) }
             let name = "seed \(seed), \(world)"
             XCTAssertEqual(world.seen.filter { $0.contains("secret") }, [], name)
             let kept = [world.mac, world.phone].flatMap { $0.local.records.values.compactMap { $0.string("text") } }.joined()
@@ -700,6 +857,18 @@ final class SourceNoteShareTests: XCTestCase {
                 device.local.records.values.filter { $0.type == .collectionMemory }.map { "\($0.id) \($0.string("text")!) \($0.string("sourceNoteID") ?? "-")" }.sorted()
             }
             XCTAssertEqual(rows[0], rows[1], name)
+            // Held only while one of its chapters is not shared, or went with
+            // the lost Mac before any zone had it.
+            let shared = (world.invited ? world.partner : world.mac).sharedTrips
+            for row in world.mac.local.records.values where row.type == .collectionMemory {
+                let trips = SourceNotes.trips(row.string("sourceNoteID"))
+                if !mergedAway.isDisjoint(with: trips), mergedAway.union(shared).isSuperset(of: trips) { stale += 1 }
+                guard Set(trips).isSubset(of: shared), trips.allSatisfy({ world.mac.has(.trip, $0) }) else { continue }
+                XCTAssertEqual(partnerHad[row.id]?.last, row.string("text"), "\(name): HELD \(row.id) \(trips)")
+            }
+            if stale > 0 { staleDays += 1 }
+            if left > 0 { leftDays += 1 }
         }
+        if setting["MOMENTS_LINE_DAYS"] != nil { print("RESULT days \(days), with a line that waits for good for a chapter merged away: \(staleDays), whose partner's copy left with its last chapter: \(leftDays)") }
     }
 }

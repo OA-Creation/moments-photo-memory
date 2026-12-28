@@ -3720,19 +3720,19 @@ public final class SyncCoordinator {
 
     /// The source of a text (``SourceNotes``) that this zone shows here for the
     /// first time. No common version says whether a source that only one side
-    /// names was added or taken away, so the person's other zone does.
+    /// names was added or taken away.
     ///
     /// The own zone has every name before the shared zone
     /// (``namesWaitForOwnZone(_:)``). In the shared zone the source here
-    /// therefore stays until the own zone was read again. In the own zone the
-    /// shared zone's version is the common one; without it both sides' names
-    /// stay: words may wait too long then, but never go out too soon.
+    /// therefore stays until the own zone was read again. In the own zone both
+    /// sides' names stay: words may wait too long then, but never go out too
+    /// soon. The shared zone's version is no common one: words written after a
+    /// restore, or whose first save got no answer, do not come from it.
     private func keepSources(of mine: SyncRecord, against server: SyncRecord, in merged: inout SyncRecord) {
         guard let here = mine.string("sourceNoteID"), let there = server.string("sourceNoteID"),
               Set(SourceNotes.ids(here)) != Set(SourceNotes.ids(there)) else { return }
         if space == .own {
-            let was = sharedZoneVersion?(mine.key)?.string("sourceNoteID")
-            merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: was))
+            merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: nil))
         } else if space == .shared, SourceNotes.names(mine, missingIn: server),
                   // What a backup alone brought is no newer than the own zone's.
                   versionInOwnZone(mine.key) != nil
