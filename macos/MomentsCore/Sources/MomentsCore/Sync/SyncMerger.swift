@@ -173,6 +173,12 @@ public enum SyncMerger {
                     value = serverValue
                 } else if base != nil && serverValue == baseValue {
                     value = localValue
+                } else if name == "sourceNoteID", base != nil || local.stamp == server.stamp,
+                          let mine = localValue?.stringValue, let theirs = serverValue?.stringValue {
+                    // Whichever text wins, it waits for every chapter it was
+                    // written in. A chapter one side took away (merged, split
+                    // or deleted) stays away.
+                    value = SourceNotes.merged(mine, theirs, base: baseValue?.stringValue).map { .reference($0) }
                 } else {
                     conflicts.append(name)
                     value = localWins ? localValue : serverValue

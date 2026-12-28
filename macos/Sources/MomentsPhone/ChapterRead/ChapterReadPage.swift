@@ -576,7 +576,9 @@ struct ChapterReadPage: View {
                     locale: locale,
                     onWriteDay: { (day: TimelineDay) in
                         if let dayKey = day.memoryKey {
-                            let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)
+                            let existing = dayMemoriesByKey[dayKey]?.first { (memory: ChapterReadCollectionMemory) -> Bool in
+                                memory.isOwn && CollectionMemory.isTyped(memory.sourceNoteID, inChapter: chapter.id)
+                            }
                             editingCollectionMemory = ChapterCollectionMemoryTarget(
                                 scope: .day,
                                 scopeKey: dayKey,
@@ -657,7 +659,7 @@ struct ChapterReadPage: View {
                 title: target.title,
                 initialText: target.initialText
             ) { (text: String) in
-                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text, edited: target.edited)
+                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text, edited: target.edited, chapterID: chapter.id)
             }
             .presentationDetents([.medium, .large])
         }

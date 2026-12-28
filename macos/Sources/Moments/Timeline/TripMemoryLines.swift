@@ -19,6 +19,9 @@ struct TripMemoryLines: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let scope: NoteMemoryScope
     let key: String
+    /// The chapter whose page this is. Words about a day are for whoever may
+    /// see the chapter they were typed in.
+    let chapterID: String?
     let memories: [CollectionMemory]
     let prompt: String
     let identifier: String
@@ -187,7 +190,8 @@ struct TripMemoryLines: View {
     private func saveNew() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        modelContext.insert(CollectionMemory(scope: scope, scopeKey: key, text: text))
+        let source: String? = scope == .day ? CollectionMemory.typedSource(inChapter: chapterID) : nil
+        modelContext.insert(CollectionMemory(scope: scope, scopeKey: key, text: text, sourceNoteID: source))
         modelContext.saveOrReport()
         draft = ""
         if focus == .new { focus = nil }
@@ -206,7 +210,7 @@ struct TripMemoryLines: View {
             return
         }
         guard text != memory.text else { return }
-        memory.rewrite(text)
+        memory.rewrite(text, inChapter: chapterID)
         modelContext.saveOrReport()
         savedCount += 1
     }

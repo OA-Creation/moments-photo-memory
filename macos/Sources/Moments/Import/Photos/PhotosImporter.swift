@@ -1014,10 +1014,7 @@ public struct PhotosImporter {
                 let locked = TripAssignmentLocks.lockedIDs(defaults: setting.decisions)
                 let covered = Set(TripCoverChoice.decode(setting.decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
                 let byHand = SameTripImport.datesByHand(defaults: setting.decisions)
-                let tripScope = NoteMemoryScope.trip.rawValue
-                let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
-                    predicate: #Predicate { $0.scopeRaw == tripScope }
-                )).map(\.scopeKey))
+                let remembered: Set<String> = try TripRegrouping.remembered(context: context)
                 return { existing in
                     if case .inSession(let sessionIDs) = tripReusePolicy, !sessionIDs.contains(existing.id) { return false }
                     return existing.isSuggestion

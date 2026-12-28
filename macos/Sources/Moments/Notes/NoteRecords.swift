@@ -116,11 +116,28 @@ public final class CollectionMemory {
     /// The note whose Undo takes this text back, for its AI mark.
     var aiNoteID: String? { SourceNotes.undoable(sourceNoteID) }
 
-    /// The person changed the words: theirs now, so no Undo takes them back.
-    func rewrite(_ text: String, now: Date = .now) {
+    /// The source of words typed about a day: the chapter they were typed in,
+    /// or none that is known, which keeps them with the writer.
+    static func typedSource(inChapter chapterID: String?) -> String {
+        chapterID.map { SourceNotes.chapters([$0]) } ?? SourceNotes.unknown
+    }
+
+    /// Whether these are the words a "write about this day" of a chapter's page
+    /// goes on with: only its own, so words typed here never join a text that
+    /// other people may see, or that they may not. Without a chapter (the
+    /// iPhone's Recent page), words of no chapter that is known.
+    static func isTyped(_ source: String?, inChapter chapterID: String?) -> Bool {
+        source == typedSource(inChapter: chapterID) || (chapterID == nil && source == nil)
+    }
+
+    /// The person changed the words, on the page of the chapter `chapterID`
+    /// if any: theirs now, so no Undo takes them back.
+    func rewrite(_ text: String, inChapter chapterID: String?, now: Date = .now) {
         self.text = text
         updatedAt = now
-        sourceNoteID = SourceNotes.kept(SourceNotes.ids(sourceNoteID))
+        sourceNoteID = scope == .day
+            ? SourceNotes.rewritten(sourceNoteID, inChapter: chapterID)
+            : SourceNotes.kept(SourceNotes.ids(sourceNoteID))
     }
 
     public init(
@@ -160,5 +177,13 @@ struct EditedCollectionMemory: Equatable {
     @MainActor
     func find(in own: [CollectionMemory]) -> CollectionMemory? {
         own.first { $0.id == id } ?? own.first { $0.id == newID }
+    }
+
+    /// Who may read a new text about a day saved from this editor on the page
+    /// of `chapterID`. One that goes on with a text which named no source may
+    /// hold words of any chapter.
+    func source(inChapter chapterID: String?) -> String {
+        if let source = SourceNotes.rewritten(sourceNoteID, inChapter: chapterID) { return source }
+        return id == nil ? CollectionMemory.typedSource(inChapter: chapterID) : SourceNotes.unknown
     }
 }

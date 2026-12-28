@@ -646,6 +646,16 @@ final class SharingController {
         return sharing
     }
 
+    #if os(macOS)
+    /// See `NoteApplier.nameChapters`; called when this person's own zone was
+    /// read to the end for the first time since launch.
+    func nameChaptersOfOldWords() {
+        guard let context = modelContainer?.mainContext else { return }
+        try? NoteApplier.nameChapters(context: context)
+        if context.hasChanges { context.saveOrReport() }
+    }
+    #endif
+
     func configure(container: ModelContainer, expectedAccountMark: String? = nil) {
         if let expectedAccountMark, self.expectedAccountMark == nil {
             self.expectedAccountMark = expectedAccountMark

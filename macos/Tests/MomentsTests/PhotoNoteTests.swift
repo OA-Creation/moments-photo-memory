@@ -494,12 +494,12 @@ final class PhotoNoteTests: XCTestCase {
         // Merging chapters changes the time, not the words.
         line.updatedAt = line.createdAt.addingTimeInterval(30)
         XCTAssertEqual(line.aiNoteID, note.id)
-        line.rewrite("The best day of all")
+        line.rewrite("The best day of all", inChapter: "trip")
         XCTAssertNil(line.aiNoteID, "Theirs now: no AI mark")
         service.undo(noteID: note.id, context: context)
         let left: [CollectionMemory] = try context.fetch(FetchDescriptor<CollectionMemory>())
         XCTAssertEqual(left.map(\.text), ["The best day of all"], "Undo leaves what the person rewrote")
-        XCTAssertEqual(left.flatMap { SourceNotes.ids($0.sourceNoteID) }, [note.id])
+        XCTAssertEqual(left.map { Set(SourceNotes.ids($0.sourceNoteID)) }, [[note.id, "trip:trip"]])
     }
 
     func testTwoNotesNeverShareOnePlaceDescription() throws {
@@ -556,7 +556,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
         XCTAssertNil(edited.aiNoteID)
         XCTAssertEqual(edited.updatedAt, base.addingTimeInterval(60), "Naming the source is not an edit")
-        XCTAssertNil(typed.sourceNoteID, "Typed words have no source")
+        XCTAssertNil(typed.sourceNoteID, "Typed words come from no note")
         XCTAssertEqual(one.sourceNoteID, "n1")
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertNil(mixed.aiNoteID)
@@ -573,6 +573,58 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(mixed.sourceNoteID, "kept:n1,n2")
         XCTAssertEqual(edited.text, "Rewritten")
         XCTAssertEqual(edited.sourceNoteID, "kept:n1")
+    }
+
+    /// A chapter's page shows every own line of the day; a change made there
+    /// may be about that chapter, whoever saw the line until now.
+    func testWordsChangedOnAnotherChaptersPageNameBoth() {
+        let line = CollectionMemory(scope: .day, scopeKey: "2026-01-01", text: "Open", sourceNoteID: SourceNotes.chapters(["shared"]))
+        line.rewrite("Open, edited", inChapter: "shared")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:shared")
+        line.rewrite("Open, secret", inChapter: "private")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared")
+        line.rewrite("Open, secret, more", inChapter: "shared")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared")
+        let chapter = CollectionMemory(scope: .trip, scopeKey: "shared", text: "Typed")
+        chapter.rewrite("Edited", inChapter: "shared")
+        XCTAssertNil(chapter.sourceNoteID, "Words about a chapter follow it")
+        let old = CollectionMemory(scope: .day, scopeKey: "2026-01-01", text: "Old")
+        old.rewrite("Old, edited", inChapter: "shared")
+        XCTAssertNil(old.sourceNoteID, "Named for all chapters of the day, not for this one alone")
+    }
+
+    /// Up to 1.2.2 words typed about a day did not say in which chapter.
+    func testOldWordsAboutADayGetTheirChaptersNamed() throws {
+        let context = try makeContext()
+        for (id, day, trip) in [("a", "2026-01-01", "t1"), ("b", "2026-01-02", "t1"), ("c", "2026-01-02", "t2"), ("d", "2026-01-03", "t1"), ("e", "2026-01-03", nil)] as [(String, String, String?)] {
+            let item = insertItem(id, in: context)
+            item.localDayKey = day
+            item.tripID = trip
+        }
+        var lines: [String: CollectionMemory] = [:]
+        for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"] {
+            let line = CollectionMemory(id: day, scope: .day, scopeKey: day, text: "Typed", createdAt: base)
+            context.insert(line)
+            lines[day] = line
+        }
+        let theirs = CollectionMemory(id: "theirs", scope: .day, scopeKey: "2026-01-01", text: "Theirs", authorAccountID: "someone-else", createdAt: base)
+        let chapter = CollectionMemory(id: "chapter", scope: .trip, scopeKey: "t1", text: "Typed", createdAt: base)
+        let place = PlaceNote(id: "place", placeName: "Harbor", text: "By hand.", updatedAt: base)
+        context.insert(theirs)
+        context.insert(chapter)
+        context.insert(place)
+        try context.save()
+
+        try NoteApplier.nameChapters(context: context)
+        XCTAssertEqual(lines["2026-01-01"]?.sourceNoteID, "kept:trip:t1")
+        XCTAssertEqual(lines["2026-01-02"]?.sourceNoteID, "kept:trip:t1,trip:t2")
+        XCTAssertEqual(lines["2026-01-03"]?.sourceNoteID, "kept:unknown", "One photo of the day is in no chapter")
+        XCTAssertNil(lines["2026-01-04"]?.sourceNoteID, "No photo yet: asked again at the next launch")
+        XCTAssertEqual(lines["2026-01-01"]?.updatedAt, base, "Naming the chapter is not an edit")
+        XCTAssertNil(theirs.sourceNoteID)
+        XCTAssertNil(chapter.sourceNoteID)
+        XCTAssertEqual(place.sourceNoteID, "kept:unknown")
+        XCTAssertNil(lines["2026-01-01"]?.aiNoteID)
     }
 
     func testAnOldAnthropicKeyMovesToTheCustomModelOnlyWhenTheKeychainAnswers() throws {

@@ -244,16 +244,17 @@ final class PhoneChaptersEvolutionP8Tests: XCTestCase {
         let dayKey = "2026-08-14"
 
         // Create day-level CollectionMemory
-        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier at dusk."))
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier at dusk.", chapterID: chapterID))
         let createdDay = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
             .filter { $0.scope == .day && $0.scopeKey == dayKey }
         XCTAssertEqual(createdDay.map(\.text), ["Walked along the pier at dusk."])
 
         // Update existing day-level CollectionMemory in place (no duplicates)
-        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier under lanterns."))
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Walked along the pier under lanterns.", chapterID: chapterID))
         let updatedDay = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
             .filter { $0.scope == .day && $0.scopeKey == dayKey }
         XCTAssertEqual(updatedDay.map(\.text), ["Walked along the pier under lanterns."])
+        XCTAssertEqual(updatedDay.map(\.sourceNoteID), [SourceNotes.chapters([chapterID])], "It still names the chapter it was typed in")
 
         // Create whole-chapter CollectionMemory
         XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .trip, scopeKey: chapterID, text: "Our favorite autumn getaway."))
