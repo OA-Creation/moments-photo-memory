@@ -183,7 +183,9 @@ final class ModelDevice {
         var row = local.record(for: Self.sharingListKey) ?? SyncRecord(type: .peopleGroup, id: Self.sharingListKey.id, fields: ["name": .string("list")])
         row["memberPersonIDs"] = SyncMerger.encodeOwnerSharingScope(list).map { .string($0) }
         row["updatedAt"] = .date(now)
-        if kind == .mac { macEdit(row) } else { phoneWrite(row); actOnSharingList() }
+        if kind == .mac { macEdit(row) } else { phoneWrite(row) }
+        OwnerSharingScopeLedger.noteWrite()
+        if kind == .phone { actOnSharingList() }
     }
 
     private var endedTrips: PhoneSyncWriter.RemovalScope {

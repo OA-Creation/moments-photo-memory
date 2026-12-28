@@ -183,6 +183,86 @@ final class SharingEndedTests: XCTestCase {
         XCTAssertEqual(home.mac.sharedTrips, ["t1"])
     }
 
+    /// What the coordinator remembers of the list never hides a new one: words
+    /// already waiting are changed again right after the trip ended, and a send
+    /// starts before the list itself is queued. Also after a restart.
+    func testARememberedListNeverHidesANewOne() throws {
+        for restarts in [false, true] {
+            let local = CountingStore([F.trip("t3"), F.media("third", trip: "t3"), F.memory("mine", media: "third", text: "open")])
+            var list = OwnerSharingScopeLedger(shareEpoch: 1)
+            list.record(tripID: "t3", shared: true, at: F.at(1))
+            func row() -> SyncRecord {
+                SyncRecord(type: .peopleGroup, id: SyncCoordinator.sharingListKey.id, fields: [
+                    "name": .string("list"), "updatedAt": .date(F.at(1)), "memberPersonIDs": .string(SyncMerger.encodeOwnerSharingScope(list)!)
+                ])
+            }
+            local.apply(row())
+            let folder = F.temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            func start() throws -> SyncCoordinator {
+                try SyncCoordinator(
+                    accounts: SyncAccountMap(currentAccountID: "_owner", partnerAccountID: "_partner"),
+                    state: SyncStateStore(folder: folder), database: .privateDatabase, space: .own, local: local
+                )
+            }
+            var own = try start()
+            own.state.setBase(row(), recordName: "list", systemFields: nil)
+            own.localRecordChanged(SyncRecordKey(.memory, "mine"))
+            XCTAssertEqual(own.outgoingBatch(markInFlight: false).map(\.change.key.id), ["mine"])
+
+            // Without a change nothing is read again.
+            local.listReads = 0
+            for _ in 0..<5 { _ = own.outgoingBatch(markInFlight: false) }
+            XCTAssertEqual(local.listReads, 0)
+
+            list.record(tripID: "t3", shared: false, at: F.at(2))
+            local.apply(row())
+            OwnerSharingScopeLedger.noteWrite()
+            local.apply(F.memory("mine", media: "third", text: "secret", at: 3))
+            if restarts {
+                try own.flush(force: true)
+                try own.state.flushBases()
+                own = try start()
+            }
+            XCTAssertTrue(own.pending.hasPendingSave(SyncRecordKey(.memory, "mine")))
+            XCTAssertEqual(own.outgoingBatch(markInFlight: false).map(\.change.key.id), [], "restarts: \(restarts)")
+
+            own.localRecordChanged(SyncCoordinator.sharingListKey)
+            XCTAssertEqual(own.outgoingBatch(markInFlight: false).map(\.change.key), [SyncCoordinator.sharingListKey])
+        }
+    }
+
+    /// The same when the first list of all comes from another device, and is
+    /// ahead of the own zone's after the two were merged.
+    func testAFirstListFromTheOwnZoneIsNoticed() throws {
+        let home = try Home()
+        let fresh = try ModelDevice(kind: .phone, isOwner: true, sharedZone: home.zone, ownZone: home.ownZone, hasSharingList: true)
+        SyncCoordinator.join(shared: fresh.shared.coordinator, own: fresh.own.coordinator)
+        XCTAssertNil(fresh.sharingList)
+        XCTAssertFalse(fresh.own.coordinator.owesTheSharingList)
+        fresh.fetch(fresh.own)
+        XCTAssertEqual(fresh.sharingList?.sharedTripIDs, ["t1", "t3"])
+        // Its own choice does not land, and iCloud refuses it for good.
+        fresh.sharedTrips = ["t1"]
+        let list = try XCTUnwrap(fresh.own.coordinator.outgoingBatch().first { $0.change.key == SyncCoordinator.sharingListKey })
+        fresh.own.coordinator.sendRefused(list.change)
+        fresh.phoneWrite(F.memory("mine", media: "third", text: "secret", at: 50))
+        XCTAssertFalse(fresh.own.coordinator.outgoingBatch().contains { $0.change.key.id == "mine" })
+        XCTAssertTrue(fresh.own.coordinator.owesTheSharingList)
+    }
+
+    private final class CountingStore: SyncLocalStore {
+        private let records: InMemorySyncLocalStore
+        var listReads = 0
+        init(_ records: [SyncRecord]) { self.records = InMemorySyncLocalStore(records) }
+        func record(for key: SyncRecordKey) -> SyncRecord? {
+            if key == SyncCoordinator.sharingListKey { listReads += 1 }
+            return records.record(for: key)
+        }
+        func apply(_ record: SyncRecord) { records.apply(record) }
+        func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { records.applyDeletion(key) }
+    }
+
     /// When another device's list is behind: a trip it does not name may
     /// still be shared for it, and a trip newly shared harms nobody.
     func testWhichListsAreBehind() {

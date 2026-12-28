@@ -562,6 +562,7 @@ public final class SyncCoordinator {
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
         self.hasDroppedTrips = droppedKeys.contains { $0.type == .trip }
         self.droppedTripSinceScope = hasDroppedTrips
+        _ = otherDevicesStillShare
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
@@ -3259,10 +3260,29 @@ public final class SyncCoordinator {
     /// The owner stopped sharing a trip, and this person's other devices may
     /// not know: this device's list of shared trips is not in the own zone
     /// yet. What could go into the shared zone waits, as they would pass it on.
+    ///
+    /// Asked for every batch, so the answer is kept while nothing it rests on
+    /// changed: the app's writes of the list (``OwnerSharingScopeLedger/noteWrite()``),
+    /// this coordinator's own (``store(_:)``) and the own zone's version. While
+    /// the list waits to be sent, and after a start, the library is read.
     private var otherDevicesStillShare: Bool {
-        guard space == .own, let list = SyncMerger.decodeOwnerSharingScope(liveRow(Self.sharingListKey)?.string("memberPersonIDs")) else { return false }
-        return list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(state.base(for: Self.sharingListKey)?.string("memberPersonIDs")))
+        guard space == .own else { return false }
+        // Before the library: a write in between is then seen the next time.
+        let writes = OwnerSharingScopeLedger.writes
+        let waits = pending.pending(Self.sharingListKey) != nil
+        func sent() -> String? { state.base(for: Self.sharingListKey)?.string("memberPersonIDs") }
+        if !waits, let known = knownSharingList, known.writes == writes, !known.exists || known.sent == sent() { return known.isAhead }
+        guard let list = SyncMerger.decodeOwnerSharingScope(liveRow(Self.sharingListKey)?.string("memberPersonIDs")) else {
+            // Without a list the own zone's version does not matter, and
+            // asking for it would load it from the disk at every start.
+            knownSharingList = waits ? nil : (writes, false, nil, false)
+            return false
+        }
+        let there = sent(), isAhead = list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(there))
+        knownSharingList = waits ? nil : (writes, true, there, isAhead)
+        return isAhead
     }
+    private var knownSharingList: (writes: Int, exists: Bool, sent: String?, isAhead: Bool)?
 
     /// The owner's iPhone may not know that a trip is no longer shared: it
     /// has a new list it does not follow yet, or has not read the own zone to
@@ -4473,6 +4493,7 @@ public final class SyncCoordinator {
     private func storeIfPossible(_ record: SyncRecord) -> Bool { local.applyCheckingPresence(namingAll(record)) }
 
     private func namingAll(_ record: SyncRecord) -> SyncRecord {
+        if record.key == Self.sharingListKey { knownSharingList = nil }
         guard SourceNotes.isText(record.type), let mine = local.record(for: record.key), accounts.canEdit(mine) else { return record }
         return SourceNotes.keeping(mine, in: record)
     }

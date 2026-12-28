@@ -121,6 +121,19 @@ final class SharingEndedEngineTests: XCTestCase {
         XCTAssertTrue(second.isSuperset(of: ["t1", "t3", "m1"]))
     }
 
+    /// Changes were waiting already: the choice holds them back from the
+    /// moment it is saved, before a pass has queued the list.
+    func testAChoiceHoldsWhatWasWaitingAtOnce() async throws {
+        let mac = try await device("mac-waiting", isPhone: false)
+        await mac.engine.reconcile(sharingScope: mac.controller.testSettingsSnapshot.scope)
+        let before = ids(await mac.engine.testBuildOutgoingRecords(for: .own).saves)
+        XCTAssertTrue(before.isSuperset(of: ["t1", "t3", "m1"]))
+
+        XCTAssertTrue(mac.controller.recordOwnerSharingScope(tripIDs: ["t1"], shared: false))
+        let after = ids(await mac.engine.testBuildOutgoingRecords(for: .own).saves)
+        XCTAssertTrue(after.isDisjoint(with: ["t1", "t3", "m1"]))
+    }
+
     func testTheIPhoneSendsNothingBeforeItFollowsTheList() async throws {
         let phone = try await device("phone", isPhone: true)
         let isCurrent = OSAllocatedUnfairLock(initialState: true)

@@ -1868,6 +1868,7 @@ final class SharingController {
             noteFailure(error)
             return false
         }
+        OwnerSharingScopeLedger.noteWrite()
         if phonePushOnly {
             publishPhoneRemovals(ledger)
             let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
@@ -1909,6 +1910,7 @@ final class SharingController {
                 ledger = OwnerSharingScopeLedger.merge(missingSeed, ledger)
                 if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: .now)) == true {
                     _ = ctx.saveOrReport()
+                    OwnerSharingScopeLedger.noteWrite()
                     if phonePushOnly {
                         let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
                         pendingPhoneDeleted.remove(key); pendingPhoneSaved.insert(key)
@@ -1951,7 +1953,7 @@ final class SharingController {
             if latestStamp < trip.updatedAt { latestStamp = trip.updatedAt }
         }
         guard adoptedAny else { return false }
-        if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: latestStamp)) == true { _ = ctx.saveOrReport() }
+        if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: latestStamp)) == true { _ = ctx.saveOrReport(); OwnerSharingScopeLedger.noteWrite() }
         let updatedScope = ledger.applied(to: settings.scope)
         if updatedScope != settings.scope {
             settings.scope = updatedScope
@@ -2284,6 +2286,7 @@ final class SharingController {
             let ctx = ModelContext(container)
             if (try? CrossDeviceSyncKeys.clearOwnerSharingScope(in: ctx)) == true {
                 _ = ctx.saveOrReport()
+                OwnerSharingScopeLedger.noteWrite()
                 if phonePushOnly, !removingReceived {
                     let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
                     pendingPhoneSaved.remove(key); pendingPhoneDeleted.insert(key)

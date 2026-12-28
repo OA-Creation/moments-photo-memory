@@ -445,6 +445,7 @@ Change one only with the owner's answer.
   So a line can wait for good for a chapter that is gone, never go out too early; its writer always has it.
   **The person's devices hear of an ended share first:** the list of shared chapters (`OwnerSharingScopeLedger`) travels through the own zone, and a device that has not read it would pass on what it reads there.
   While the own zone does not have this device's list with an ended chapter, no save of a type that may go into the shared zone leaves for the own zone; while the iPhone has a new list and does not follow it yet (`PhoneSyncWriter.removalsAreCurrent`), or has not read the own zone to its end in this pass, it saves nothing into the shared zone. Deletions and the person's own-zone-only records go on.
+  The coordinator remembers whether its list is ahead of the own zone; whoever writes the list into the library calls `OwnerSharingScopeLedger.noteWrite()` right after the save, or a send may miss it.
   Words typed on an iPhone before the list can have reached it still count as shared.
   "Write about this day" goes on only with words typed in the same place (`CollectionMemory.isTyped`), else it starts a new text.
   A page shows every own text of the day; changed on another chapter's page, a text names that chapter too and later words wait for both (`SourceNotes.rewritten`).
