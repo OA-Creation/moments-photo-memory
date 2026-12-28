@@ -682,8 +682,9 @@ public final class PhoneSyncWriter {
         }
     }
     public var ownerRemovalScope: (() -> RemovalScope)?
-    /// False while a list of shared trips from another device is stored here
-    /// and ``ownerRemovalScope`` does not follow it yet: no save goes out.
+    /// Set on the owner's iPhone. False while a list of shared trips from
+    /// another device is stored here and ``ownerRemovalScope`` does not follow
+    /// it yet: no save goes out.
     public var removalsAreCurrent: (() -> Bool)?
     private var removedTrips = Set<String>()
     private var removalEpoch: Int64 = 0

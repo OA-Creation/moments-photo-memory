@@ -138,6 +138,51 @@ final class SharingEndedTests: XCTestCase {
         XCTAssertEqual(try leaks(listLands: true, actsAtOnce: false), [])
     }
 
+    /// The list was written again after the changes, and the iPhone's read of
+    /// the own zone stops between them: it has the changes, not the list.
+    func testNothingGoesOutAfterHalfARead() throws {
+        for change in Self.changes {
+            let home = try Home()
+            home.mac.sharedTrips = ["t1"]
+            home.mac.syncOwnZone()
+            for row in change.rows { home.mac.macEdit(row) }
+            home.mac.syncOwnZone()
+            home.mac.sharedTrips = []
+            home.mac.syncOwnZone()
+            home.phone.own.driver.fetch(limit: change.rows.count)
+            XCTAssertTrue(home.phone.has(change.rows[0].type, change.rows[0].id), change.name)
+            XCTAssertTrue(home.phone.sharingList?.sharedTripIDs.contains("t3") == true, change.name)
+            // As the app says it until a pass has read the zone to its end.
+            home.phone.shared.coordinator.ownZoneUnreadInPass = { true }
+            home.phone.phoneCatchUp()
+            for link in home.phone.links { link.driver.send() }
+            XCTAssertFalse(home.shown.contains("secret"), change.name)
+            home.phone.shared.coordinator.ownZoneUnreadInPass = nil
+            for _ in 0..<3 { home.sync() }
+            XCTAssertFalse(home.shown.contains("secret"), "\(change.name), later")
+        }
+    }
+
+    /// iCloud refused the iPhone's list for good: a pass queues it again, and
+    /// the words behind it go.
+    func testAListRefusedForGoodIsSentAgain() throws {
+        let home = try Home()
+        home.phone.sharedTrips = ["t1"]
+        home.phone.phoneWrite(F.memory("new", media: "one", text: "new", at: 50))
+        let own = home.phone.own.coordinator
+        XCTAssertFalse(own.owesTheSharingList)
+        let refused = try XCTUnwrap(own.outgoingBatch().first { $0.change.key == SyncCoordinator.sharingListKey })
+        own.sendRefused(refused.change)
+        XCTAssertTrue(own.owesTheSharingList)
+        XCTAssertFalse(own.outgoingBatch().contains { $0.change.key.id == "new" })
+        home.phone.phoneWrite(try XCTUnwrap(home.phone.local.record(for: SyncCoordinator.sharingListKey)))
+        XCTAssertFalse(own.owesTheSharingList)
+        for _ in 0..<3 { home.sync() }
+        XCTAssertFalse(own.owesTheSharingList)
+        XCTAssertEqual(home.partner.text(of: "new"), "new")
+        XCTAssertEqual(home.mac.sharedTrips, ["t1"])
+    }
+
     /// When another device's list is behind: a trip it does not name may
     /// still be shared for it, and a trip newly shared harms nobody.
     func testWhichListsAreBehind() {

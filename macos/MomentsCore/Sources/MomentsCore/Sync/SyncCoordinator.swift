@@ -3258,14 +3258,27 @@ public final class SyncCoordinator {
 
     /// The owner stopped sharing a trip, and this person's other devices may
     /// not know: this device's list of shared trips is not in the own zone
-    /// yet, or on the iPhone a new list is stored but not acted on. What could
-    /// go into the shared zone waits, as they would pass it on.
+    /// yet. What could go into the shared zone waits, as they would pass it on.
     private var otherDevicesStillShare: Bool {
-        if space == .shared { return removalWriter?.removalsAreCurrent?() == false }
-        let key = SyncRecordKey(.peopleGroup, SyncMerger.ownerSharingScopeRecordID)
-        guard space == .own, let list = SyncMerger.decodeOwnerSharingScope(liveRow(key)?.string("memberPersonIDs")) else { return false }
-        return list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(state.base(for: key)?.string("memberPersonIDs")))
+        guard space == .own, let list = SyncMerger.decodeOwnerSharingScope(liveRow(Self.sharingListKey)?.string("memberPersonIDs")) else { return false }
+        return list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(state.base(for: Self.sharingListKey)?.string("memberPersonIDs")))
     }
+
+    /// The owner's iPhone may not know that a trip is no longer shared: it
+    /// has a new list it does not follow yet, or has not read the own zone to
+    /// its end in this pass, and what it did read may be newer than its list.
+    private var mayMissAnEndedTrip: Bool {
+        guard space == .shared, let isCurrent = removalWriter?.removalsAreCurrent else { return false }
+        return !isCurrent() || (ownZoneUnreadInPass?() == true && ownZone?.isMissing() == false)
+    }
+
+    /// The other devices wait for a list that is not on its way: iCloud
+    /// refused it for good. Each pass queues it again.
+    public var owesTheSharingList: Bool {
+        otherDevicesStillShare && !pending.hasPendingSave(Self.sharingListKey)
+    }
+
+    public static let sharingListKey = SyncRecordKey(.peopleGroup, SyncMerger.ownerSharingScopeRecordID)
 
     private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
@@ -3273,12 +3286,12 @@ public final class SyncCoordinator {
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
         let unsaved = unsavedExitMerges
-        let otherDevicesStillShare = otherDevicesStillShare
+        let sharedWaits = otherDevicesStillShare || mayMissAnEndedTrip
         // What waits for the own zone is left out by the callers, one by one
         // until their batch is full: telling reads the library.
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !isHeld($0))
-                || (otherDevicesStillShare && $0.type.spaces.contains(.shared))
+                || (sharedWaits && $0.type.spaces.contains(.shared))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
                 || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }

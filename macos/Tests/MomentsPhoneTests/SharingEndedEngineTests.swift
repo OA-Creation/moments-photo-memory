@@ -134,7 +134,13 @@ final class SharingEndedEngineTests: XCTestCase {
         let early = await phone.engine.testBuildOutgoingRecords(for: .shared)
         XCTAssertTrue(early.saves.isEmpty)
 
+        // Nor before a pass has read the own zone to its end.
         isCurrent.withLock { $0 = true }
+        await phone.engine.endOwnZonePass()
+        let unread = await phone.engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(unread.saves.isEmpty)
+
+        await phone.engine.testPassOverOwnZone()
         let later = await phone.engine.testBuildOutgoingRecords(for: .shared)
         XCTAssertTrue(ids(later.saves).contains("m2"))
     }
