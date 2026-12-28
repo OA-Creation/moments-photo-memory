@@ -334,25 +334,30 @@ final class SourceNoteShareTests: XCTestCase {
     }
 
     /// Words written on a Mac restored from a backup, before it has read the
-    /// zones again: the private chapter that the own zone names stays.
+    /// zones again: the private chapter that the iPhone (`onMac` false) or
+    /// that Mac itself named meanwhile stays, whichever zone comes first.
     func testWordsAfterARestoreKeepAPrivateChapter() throws {
-        for invited in [false, true] { for ownFirst in [false, true] {
+        for invited in [false, true] { for ownFirst in [false, true] { for onMac in [false, true] {
             let world = try World(invited: invited)
+            let name = "\(world), own zone first: \(ownFirst), private words on the \(onMac ? "Mac" : "iPhone")"
             let line = R.dayNote("line", day: Self.day, trip: "t1")
             world.write(line, "open", on: world.phone, at: 10)
             world.sync()
             let backup = Array(world.mac.local.records.values)
-            var edited = line
-            edited["sourceNoteID"] = .reference(SourceNotes.chapters(["t1", "t2"]))
-            world.write(edited, "open, secret", on: world.phone, at: 20)
-            world.sync()
-            let mac = try ModelDevice(kind: .mac, isOwner: !invited, sharedZone: world.zone, ownZone: world.ownZone, records: backup, restored: true)
+            let mac = try ModelDevice(kind: .mac, isOwner: !invited, sharedZone: world.zone, ownZone: world.ownZone, records: backup, restoredAt: F.at(1_000))
             World.join(mac)
             XCTAssertTrue(mac.links.allSatisfy { $0.coordinator.state.isCatchingUpAfterRestore })
-            world.write(line, "open, more", on: mac, at: 40)
+            var edited = line
+            edited["sourceNoteID"] = .reference(SourceNotes.chapters(["t1", "t2"]))
+            world.write(edited, "open, secret", on: onMac ? mac : world.phone, at: 2_000)
+            if !onMac { world.sync([world.phone]) }
+            world.write(line, "open, more", on: onMac ? world.phone : mac, at: 2_100)
+            if onMac { world.sync([world.phone]) }
             for link in ownFirst ? mac.links.reversed() : mac.links { mac.fetch(link) }
-            XCTAssertEqual(mac.local.record(for: line.key)?.string("sourceNoteID"), "kept:trip:t1,trip:t2", "\(world), own zone first: \(ownFirst)")
-        } }
+            XCTAssertEqual(mac.local.record(for: line.key)?.string("sourceNoteID"), "kept:trip:t1,trip:t2", name)
+            let texts = mac.local.records.values.filter { $0.id.hasPrefix("line") }.compactMap { $0.string("text") }
+            XCTAssertTrue(Set(texts).isSuperset(of: ["open, more", "open, secret"]), name)
+        } } }
     }
 
     /// The iPhone's newer words and the Mac's later move of their chapter.

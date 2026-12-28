@@ -3734,8 +3734,9 @@ public final class SyncCoordinator {
             let was = sharedZoneVersion?(mine.key)?.string("sourceNoteID")
             merged.setReference("sourceNoteID", SourceNotes.merged(here, there, base: was))
         } else if space == .shared, SourceNotes.names(mine, missingIn: server),
-                  // The backup's names are no newer than the own zone's.
-                  versionInOwnZone(mine.key) != nil || (ownZone != nil && !state.isCatchingUpAfterRestore) {
+                  // What a backup alone brought is no newer than the own zone's.
+                  versionInOwnZone(mine.key) != nil
+                      || (ownZone != nil && (!state.isCatchingUpAfterRestore || hasWordsWrittenSinceRestore(mine))) {
             merged.fields["sourceNoteID"] = nil
             merged = SourceNotes.keeping(mine, in: merged)
             if let ownZone { queuedAtRead[mine.key] = ownZone.completedReads() }

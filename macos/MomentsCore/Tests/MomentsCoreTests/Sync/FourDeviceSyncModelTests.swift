@@ -43,15 +43,15 @@ final class ZoneLink {
         server: InMemorySyncServer,
         database: SyncDatabaseScope,
         isOwnZone: Bool,
-        restored: Bool = false,
+        restoredAt: Date? = nil,
         transport: ((SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
         let folder: URL = SyncFixtures.temporaryFolder()
-        if restored {
-            // A mark that cannot be read counts as catching up.
+        if let restoredAt {
+            let mark = "{\"restoredAt\":\(restoredAt.timeIntervalSince1970),\"forgotten\":true}"
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data().write(to: folder.appendingPathComponent("restored-from-backup.json"))
+            try Data(mark.utf8).write(to: folder.appendingPathComponent("restored-from-backup.json"))
         }
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
@@ -96,7 +96,7 @@ final class ModelDevice {
         sharedZone: InMemorySyncServer,
         ownZone: InMemorySyncServer,
         records: [SyncRecord] = [],
-        restored: Bool = false,
+        restoredAt: Date? = nil,
         transport: ((InMemorySyncServer) -> (SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
@@ -109,12 +109,12 @@ final class ModelDevice {
         // The shared zone is in his private database and her shared one.
         self.shared = try ZoneLink(
             local: local, account: account, partner: partner, server: sharedZone,
-            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, restored: restored, transport: transport?(sharedZone), receive: receive
+            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, restoredAt: restoredAt, transport: transport?(sharedZone), receive: receive
         )
         // Each person's own zone is in their own private database.
         self.own = try ZoneLink(
             local: local, account: account, partner: partner, server: ownZone,
-            database: .privateDatabase, isOwnZone: true, restored: restored, transport: transport?(ownZone), receive: receive
+            database: .privateDatabase, isOwnZone: true, restoredAt: restoredAt, transport: transport?(ownZone), receive: receive
         )
         let shared: ZoneLink = self.shared
         let own: ZoneLink = self.own
