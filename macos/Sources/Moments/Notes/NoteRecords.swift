@@ -127,7 +127,7 @@ public final class CollectionMemory {
     /// other people may see, or that they may not. Without a chapter (the
     /// iPhone's Recent page), words of no chapter that is known.
     static func isTyped(_ source: String?, inChapter chapterID: String?) -> Bool {
-        source == typedSource(inChapter: chapterID) || (chapterID == nil && source == nil)
+        SourceNotes.nameTheSame(source, typedSource(inChapter: chapterID)) || (chapterID == nil && source == nil)
     }
 
     /// The person changed the words, on the page of the chapter `chapterID`
@@ -137,7 +137,7 @@ public final class CollectionMemory {
         updatedAt = now
         sourceNoteID = scope == .day
             ? SourceNotes.rewritten(sourceNoteID, inChapter: chapterID)
-            : SourceNotes.kept(SourceNotes.ids(sourceNoteID))
+            : SourceNotes.withoutMark(sourceNoteID)
     }
 
     public init(

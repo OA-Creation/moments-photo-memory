@@ -151,6 +151,35 @@ final class OwnerExitMergeTests: XCTestCase {
         }
     }
 
+    /// Nor does the version changed elsewhere take a chapter off a line that
+    /// names it here: the words here came from there.
+    func testALineKeepsTheChaptersNamedHereWhenItLeaves() throws {
+        let next = F.trip("next")
+        var line = PhoneRuleFixtures.dayNote("line", day: "2023-11-14", trip: trip.id)
+        line.setReference("sourceNoteID", SourceNotes.chapters([trip.id, next.id]))
+        line["text"] = .string("first")
+        for (theirs, editedHere) in [(100.0, false), (100, true), (300, true)] {
+            try eachMode { snapshot in
+                let rows = [trip, next, photo, F.media("other", trip: next.id), line]
+                let device = try reopenAfterLostUpload(rows, trips: [trip.id, next.id], snapshot: snapshot)
+                try changeElsewhere(line.key) {
+                    self.setText("other Mac", at: theirs)(&$0)
+                    $0.setReference("sourceNoteID", SourceNotes.chapters([self.trip.id]))
+                }
+                if editedHere {
+                    var mine = line
+                    setText("mine", at: 200)(&mine)
+                    device.edit(mine)
+                }
+                resolve(device, trips: [], snapshot: snapshot)
+                settle(device, snapshot: snapshot)
+                XCTAssertFalse(inZone(line.key))
+                let here = device.local.record(for: line.key)?.string("sourceNoteID")
+                XCTAssertEqual(SourceNotes.trips(here), [trip.id, next.id], "changed there at \(theirs), here: \(editedHere), snapshot \(snapshot)")
+            }
+        }
+    }
+
     /// The zone refused the first save, because his iPhone's words were there
     /// first. The words here were sent but never stored: they are not lost,
     /// whether the answer comes after the trip left or never.

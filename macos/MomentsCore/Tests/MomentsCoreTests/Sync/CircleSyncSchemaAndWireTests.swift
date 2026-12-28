@@ -5,7 +5,6 @@ import XCTest
 /// Pins the S1 step-2 security and compatibility invariants:
 /// - `SyncSpace.circle` allowlist / blocklist (library & face types never enter `.circle`),
 /// - `SyncWireNames.encryptedFields` gate (`.own` / `.ownPreviews` encrypt, `.shared` / `.circle` never encrypt),
-/// - `SyncFormat.current` remains `1` (purely additive schema),
 /// - `PhoneWriteRule.Zone.circle` and `isPhoneDailyWrite` allowlist while keeping the `reconcile` ban intact.
 final class CircleSyncSchemaAndWireTests: XCTestCase {
     private let accounts = SyncAccountMap(
@@ -15,10 +14,6 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
     private let me = SyncAccountMap.localAlias
 
     // MARK: - Format compatibility & field privacy
-
-    func testSyncFormatRemainsVersionOne() {
-        XCTAssertEqual(SyncFormat.current, 1)
-    }
 
     func testDailyMomentSchemaExcludesCoordinatesEXIFAndPeopleFields() {
         let fields = SyncRecordType.dailyMoment.spec.fieldNames

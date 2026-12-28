@@ -5323,7 +5323,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return true
     }
 
-    func labPretendNewerFormat(format: Int = 2) -> Bool {
+    func labPretendNewerFormat(format: Int = SyncFormat.current + 1) -> Bool {
         guard let slot = primarySlot, let current = slot.formats else { return false }
         try? current.flush()
         let replacement = SyncDeviceRegistry(

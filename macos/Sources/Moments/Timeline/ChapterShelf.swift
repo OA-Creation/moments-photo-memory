@@ -1049,7 +1049,7 @@ final class ChapterShelf {
                 createdAt: now,
                 sourceNoteID: scope == .day
                     ? (edited ?? EditedCollectionMemory()).source(inChapter: chapterID)
-                    : SourceNotes.kept(SourceNotes.ids(edited?.sourceNoteID))
+                    : SourceNotes.withoutMark(edited?.sourceNoteID)
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

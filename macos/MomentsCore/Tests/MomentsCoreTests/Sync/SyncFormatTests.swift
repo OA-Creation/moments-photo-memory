@@ -30,9 +30,10 @@ final class SyncFormatGateTests: XCTestCase {
         XCTAssertFalse(decision.needsUpdate)
     }
 
-    func testThisBuildIsTheFirstFormat() {
-        XCTAssertEqual(SyncFormat.current, 1)
-        XCTAssertEqual(SyncFormat.oldestWritable, 1)
+    /// Format 2: what ``SourceNotes`` writes. Nothing here writes format 1.
+    func testThisBuildIsTheSecondFormat() {
+        XCTAssertEqual(SyncFormat.current, 2)
+        XCTAssertEqual(SyncFormat.oldestWritable, 2)
     }
 
     func testANewerBuildKeepsWritingTheOldFormatWhileAnOlderDeviceIsInUse() {

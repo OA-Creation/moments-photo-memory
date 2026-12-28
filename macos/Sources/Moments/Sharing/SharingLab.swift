@@ -389,7 +389,7 @@ final class SharingLabRemote {
             return status()
         case "pretendNewerFormat":
             try requireDevelopment()
-            let formatText = (try? command.argument("format")) ?? "2"
+            let formatText = (try? command.argument("format")) ?? "\(SyncFormat.current + 1)"
             guard let format = Int(formatText), format >= SyncFormat.current else {
                 throw SharingLabError.refused("format must be an integer >= \(SyncFormat.current), not \(formatText)")
             }

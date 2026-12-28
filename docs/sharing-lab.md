@@ -53,7 +53,7 @@ The app's lab commands:
   `real` ends the switch and runs a full account check as on `CKAccountChanged`.
 - `resetLocalShareSettings`: optional `removeReceived` (`true` or `false`, default `false`).
   Stops and forgets local sync state and sharing settings without touching iCloud, removes previously received shared records when `removeReceived` is `true`, and runs a fresh account check so the app infers its sharing role from iCloud as a second device would.
-- `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
+- `pretendNewerFormat`: `format` (default one above the current format, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
   It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
   Debug builds only; starting the app again ends it.
 - `stampUnknownField`: writes a string field outside `SyncSchema` (`field`, default `labUnknownField`, and `value`) straight onto a synced trip's CloudKit record (`trip`) in the development environment, and answers its new server `changeTag`.
