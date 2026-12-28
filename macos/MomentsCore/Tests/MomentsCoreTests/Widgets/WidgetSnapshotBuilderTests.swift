@@ -489,10 +489,10 @@ final class WidgetSnapshotBuilderTests: XCTestCase {
     }
 
     func testWidgetDeepLinkParsingCoversValidSlashIDsCaseInsensitivityAndInvalidURLs() throws {
-        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/photo/p-123"))), .photo("p-123"))
-        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/memory/m-456"))), .memory("m-456"))
-        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/chapter/c-789"))), .chapter("c-789"))
-        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "MOMENTS://OPEN/photo/ABC/L0/001"))), .photo("ABC/L0/001"))
+        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/photo/p-123"))), .photo("p-123"))
+        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/memory/m-456"))), .memory("m-456"))
+        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/chapter/c-789"))), .chapter("c-789"))
+        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "COM.MOMENTSPHOTOMEMORY.MOMENTS://OPEN/photo/ABC/L0/001"))), .photo("ABC/L0/001"))
 
         // Legitimate ID formats used across Moments (UUIDs, colon-scoped IDs, custom chapterPageIDs, Photos local identifiers).
         let legitimateLinks: [PageLink] = [
@@ -511,34 +511,37 @@ final class WidgetSnapshotBuilderTests: XCTestCase {
         }
 
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "https://open/photo/p-1"))))
-        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://other/photo/p-1"))))
-        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/"))))
-        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/photo/"))))
-        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/unknown/1"))))
+        // Built with Moments' own name; Apple's Journal answers to the old one too.
+        XCTAssertEqual(WidgetDeepLink.url(for: .photo("p-1"))?.absoluteString, "com.momentsphotomemory.moments://open/photo/p-1")
+        XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/photo/p-1"))), .photo("p-1"))
+        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://other/photo/p-1"))))
+        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/"))))
+        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/photo/"))))
+        XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/unknown/1"))))
 
         // Reject whitespace, control characters, dot-traversal, empty segments, query, fragment, userinfo, and port.
         let malformedURLs = [
-            "moments://open/photo/%20%20",
-            "moments://open/chapter/%20",
-            "moments://open/photo/p%201",
-            "moments://open/memory/m%091",
-            "moments://open/photo/p%0A1",
-            "moments://open/memory/m%001",
-            "moments://open/chapter/c%1F1",
-            "moments://open/photo/%2e%2e",
-            "moments://open/photo/a/../b",
-            "moments://open/photo/.",
-            "moments://open/photo/p-1/",
-            "moments://open/photo//p-1",
-            "moments://open/photo/p-1?foo=bar",
-            "moments://open/photo/p-1?",
-            "moments://open/photo/p-1#frag",
-            "moments://open/photo/p-1#",
-            "moments://user@open/photo/p-1",
-            "moments://user:pass@open/photo/p-1",
-            "moments://@open/photo/p-1",
-            "moments://open:8080/photo/p-1",
-            "moments://open/photo/" + String(repeating: "a", count: 257),
+            "com.momentsphotomemory.moments://open/photo/%20%20",
+            "com.momentsphotomemory.moments://open/chapter/%20",
+            "com.momentsphotomemory.moments://open/photo/p%201",
+            "com.momentsphotomemory.moments://open/memory/m%091",
+            "com.momentsphotomemory.moments://open/photo/p%0A1",
+            "com.momentsphotomemory.moments://open/memory/m%001",
+            "com.momentsphotomemory.moments://open/chapter/c%1F1",
+            "com.momentsphotomemory.moments://open/photo/%2e%2e",
+            "com.momentsphotomemory.moments://open/photo/a/../b",
+            "com.momentsphotomemory.moments://open/photo/.",
+            "com.momentsphotomemory.moments://open/photo/p-1/",
+            "com.momentsphotomemory.moments://open/photo//p-1",
+            "com.momentsphotomemory.moments://open/photo/p-1?foo=bar",
+            "com.momentsphotomemory.moments://open/photo/p-1?",
+            "com.momentsphotomemory.moments://open/photo/p-1#frag",
+            "com.momentsphotomemory.moments://open/photo/p-1#",
+            "com.momentsphotomemory.moments://user@open/photo/p-1",
+            "com.momentsphotomemory.moments://user:pass@open/photo/p-1",
+            "com.momentsphotomemory.moments://@open/photo/p-1",
+            "com.momentsphotomemory.moments://open:8080/photo/p-1",
+            "com.momentsphotomemory.moments://open/photo/" + String(repeating: "a", count: 257),
         ]
         for raw in malformedURLs {
             let url = try XCTUnwrap(URL(string: raw), "Fixture must parse as URL: \(raw)")

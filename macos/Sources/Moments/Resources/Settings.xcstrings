@@ -2511,6 +2511,50 @@
         }
       }
     },
+    "Touch and hold\nthe code to look." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Code gedrückt\nhalten und\nFotos ansehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch and hold\nthe code to look."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住二维码，\n就能看照片。"
+          }
+        }
+      }
+    },
+    "Touch and hold the code to look." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Code gedrückt halten und Fotos ansehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch and hold the code to look."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住二维码，就能看照片。"
+          }
+        }
+      }
+    },
     "Unbind" : {
       "localizations" : {
         "de" : {

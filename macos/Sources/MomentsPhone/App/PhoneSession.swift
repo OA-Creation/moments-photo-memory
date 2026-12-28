@@ -1987,7 +1987,7 @@ final class PhoneApp {
         router.open(link, in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
     }
 
-    /// Parses a `moments://open/<PageLink path>` widget deep link and routes it.
+    /// Parses a `com.momentsphotomemory.moments://open/<PageLink path>` widget deep link and routes it.
     @discardableResult
     func handleDeepLinkURL(_ url: URL) -> Bool {
         guard let link = WidgetDeepLink.pageLink(from: url) else { return false }

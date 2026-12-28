@@ -1,4 +1,5 @@
 // high-risk: sharing: what is drawn around the one-time invitation link
+import MomentsCore
 import SwiftUI
 
 /// The cards a person can choose from (maple 2026-12-28). The first is chosen
@@ -52,6 +53,9 @@ enum InvitationCardStyle: String, CaseIterable, Identifiable {
 struct InvitationCardView: View {
     let code: CGImage
     let style: InvitationCardStyle
+    /// The code opens the page, which says the rest; else the card must say
+    /// how to open the iCloud link.
+    let opensPage: Bool
 
     /// The approved drawing's own tones, the same day and night.
     private enum Tone: UInt32 {
@@ -94,7 +98,7 @@ struct InvitationCardView: View {
         case .cat:
             line(Text("Drop by anytime", tableName: "Settings"), 40, .black, x: 24, y: 47, width: 312, .center)
             line(Text("The photos are in here. Just look.", tableName: "Settings"), 15, x: 24, y: 89, width: 312, .center)
-            steps(wide: true, x: 24, y: 424, width: 312, .center)
+            steps(wide: true, x: 24, y: opensPage ? 434 : 424, width: 312, .center)
         case .receipt:
             line(Text("Just browsing", tableName: "Settings"), 30, .black, x: 68, y: 61, width: 224, .center)
             line(Text("MOMENTS PHOTO SHOP", tableName: "Settings"), 13, x: 68, y: 91, width: 224, .center, .faint)
@@ -102,7 +106,7 @@ struct InvitationCardView: View {
             entry(Text("Same dinner, again", tableName: "Settings"), Text(verbatim: "× 6"), y: 166)
             entry(Text("Clouds", tableName: "Settings"), Text(verbatim: "× 3"), y: 194)
             entry(Text("Total", tableName: "Settings"), Text("Free", tableName: "Settings"), 18, .black, y: 240)
-            steps(wide: true, x: 60, y: 388, width: 240, .center, .soft)
+            steps(wide: true, x: 56, y: opensPage ? 396 : 388, width: 248, .center, .soft)
         case .photos:
             line(Text("Lately,\nin photos", tableName: "Settings"), 30, .black, x: 24, y: 338, width: 190, lines: 2)
             steps(x: 24, y: 386, width: 184)
@@ -115,7 +119,7 @@ struct InvitationCardView: View {
             }
             .frame(width: 140, alignment: .leading)
             .offset(x: 24, y: 58)
-            steps(x: 24, y: 394, width: 116, .leading, .dusk)
+            steps(x: 24, y: 394, width: 128, .leading, .dusk)
         case .hey:
             line(Text("Hey", tableName: "Settings"), 210, .black, x: 20, y: 134, width: 306, .leading, .cream)
             line(Text("Photos are in here.", tableName: "Settings"), 22, .bold, x: 28, y: 277, width: 300, .leading, .cream)
@@ -161,10 +165,16 @@ struct InvitationCardView: View {
     /// How to open it, from `y` down.
     private func steps(wide: Bool = false, x: CGFloat, y: CGFloat, width: CGFloat, _ alignment: TextAlignment = .leading,
                        _ tone: Tone = .ink) -> some View {
-        let words: Text = wide
-            ? Text("Save to Photos, then hold the code.\nYou’ll need Moments first.", tableName: "Settings")
-            : Text("Save to Photos,\nthen hold the code.\nYou’ll need Moments first.", tableName: "Settings")
-        return text(words, 12, .regular, tone)
+        let words: Text = if opensPage {
+            wide
+                ? Text("Touch and hold the code to look.", tableName: "Settings")
+                : Text("Touch and hold\nthe code to look.", tableName: "Settings")
+        } else {
+            wide
+                ? Text("Save to Photos, then hold the code.\nYou’ll need Moments first.", tableName: "Settings")
+                : Text("Save to Photos,\nthen hold the code.\nYou’ll need Moments first.", tableName: "Settings")
+        }
+        return text(words, opensPage ? 15 : 12, .regular, tone)
             .multilineTextAlignment(alignment)
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: width, alignment: alignment == .center ? .center : .leading)
@@ -184,14 +194,14 @@ struct InvitationCardChoice: View {
     /// need not be in it.
     private static let sampleCode: CGImage? = {
         guard let link = URL(string: "https://example.invalid/share") else { return nil }
-        return InvitationCard.code(for: link)
+        return InvitationCard.code(for: link, brown: InvitationPage.address != nil)
     }()
 
     var body: some View {
         Button(action: choose) {
             ZStack {
                 if let code = Self.sampleCode {
-                    InvitationCardView(code: code, style: style)
+                    InvitationCardView(code: code, style: style, opensPage: InvitationPage.address != nil)
                         .scaleEffect(width / InvitationCard.size.width, anchor: .topLeading)
                 }
             }
