@@ -14,6 +14,12 @@ Each source track is verified as Creative Commons CC0 1.0 Universal (Public Doma
 | Acoustic Guitar (`acousticGuitar`) | Folk Guitar Music Track by Dvideoguy | https://freesound.org/people/Dvideoguy/sounds/246315/ | CC0 1.0 Universal | 400,076 bytes (converted from Freesound HQ preview MP3 to 96 kbps AAC) | `slideshow-acoustic-guitar.m4a` (`e8002496503c5caaa3577f12da439c81d3fb0468548fd541980d0e654b875f13`) |
 | Gentle Rain (`gentleRain`) | RAIN on glass window.wav by nicoproson | https://freesound.org/people/nicoproson/sounds/648529/ | CC0 1.0 Universal | 2,168,187 bytes (converted from Freesound HQ preview MP3 to 96 kbps AAC) | `slideshow-gentle-rain.m4a` (`e630e47f7bf1d653c8f6b98ed1a278e10f188e5e955b937c0fd2d092e558b1a1`) |
 
+## Handwriting on the Fridge Invitation Card
+
+The outlines of three short lines are drawn into `InvitationFridgeWords-{zh,en,de}.svg`; no font file is committed or bundled.
+The Chinese line uses Long Cang (Copyright 2018 The Long Cang Project Authors, https://github.com/googlefonts/longcang), the English and German lines use Caveat (Copyright 2014 The Caveat Project Authors, https://github.com/googlefonts/caveat).
+Both fonts are licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
 ---
 
 ## Creative Commons CC0 1.0 Universal License Text

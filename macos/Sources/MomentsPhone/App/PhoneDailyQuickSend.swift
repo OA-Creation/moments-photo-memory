@@ -289,7 +289,7 @@ final class PhoneDailyQuickSend {
             else { try await sharing.leaveCircle(circleID: circleID, dailyCirclesEnabled: true) }
         } else {
             #if DEBUG
-            try CircleSharingManager.purgeLocalCircleData(circleID: circleID, in: container)
+            try CircleSharingManager.purgeLocalCircleData(circleID: circleID, in: container, previews: previews)
             #else
             throw CircleSharingError.notReady
             #endif

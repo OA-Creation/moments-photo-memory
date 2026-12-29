@@ -32,11 +32,15 @@ struct InvitationToSend: Identifiable {
     }
 }
 
-/// Shows the card before it goes out. It stays open after sending, so the
-/// plain link can follow in an app that took only the picture.
+/// Shows the card before it goes out, and the others to choose from. It stays
+/// open after sending, so the plain link can follow in an app that took only
+/// the picture.
 struct InvitationCardSheet: View {
     let invitation: InvitationToSend
     @Environment(\.dismiss) private var dismiss
+    @State private var style: InvitationCardStyle = .first
+    /// Drawn when another card than the first is chosen.
+    @State private var chosenCard: CGImage?
     @State private var linkAnchor = SharingPickerAnchor.Holder()
     @State private var cardAnchor = SharingPickerAnchor.Holder()
     /// The picker holds its delegate weakly.
@@ -44,13 +48,20 @@ struct InvitationCardSheet: View {
 
     var body: some View {
         PaperSheet(String(localized: "Invite your partner", table: "Settings")) {
-            HStack(spacing: 24) {
-                Image(decorative: invitation.card, scale: InvitationCard.scale)
+            HStack(alignment: .top, spacing: 24) {
+                Image(decorative: card, scale: InvitationCard.scale)
                     .resizable()
-                    .frame(width: 210, height: 280)
+                    .frame(width: 246, height: 328)
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("The card shows no photo, no chapter name and not your name. Send it to your partner only: the first person to open it joins.", tableName: "Settings")
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(80), spacing: 6), count: 3), spacing: 6) {
+                        ForEach(InvitationCardStyle.allCases) { (other: InvitationCardStyle) in
+                            InvitationCardChoice(style: other, isChosen: other == style, width: 68) { choose(other) }
+                        }
+                    }
+                    .padding(-6)
+                    .padding(.bottom, 6)
+                    Text("The card shows none of your photos, no chapter name and not your name. Send it to your partner only: the first person to open it joins.", tableName: "Settings")
                         .accessibilityIdentifier("sharing.card")
                     Text("If your partner opens it on a Mac, send the link as well.", tableName: "Settings")
                 }
@@ -65,13 +76,22 @@ struct InvitationCardSheet: View {
                 .background(SharingPickerAnchor(holder: linkAnchor))
                 .accessibilityIdentifier("sharing.card.link")
             Button(String(localized: "Send card…", table: "Settings")) {
-                send(NSImage(cgImage: invitation.card, size: InvitationCard.size), from: cardAnchor)
+                send(NSImage(cgImage: card, size: InvitationCard.size), from: cardAnchor)
             }
             .buttonStyle(.borderedProminent)
             .background(SharingPickerAnchor(holder: cardAnchor))
             .accessibilityIdentifier("sharing.card.send")
         }
-        .frame(width: 520, height: 440)
+        .frame(width: 580, height: 500)
+    }
+
+    private var card: CGImage { chosenCard ?? invitation.card }
+
+    /// The link stays the same. A card that cannot be drawn is not chosen.
+    private func choose(_ other: InvitationCardStyle) {
+        guard other != style, let made = InvitationCard.picture(for: invitation.link, style: other) else { return }
+        chosenCard = made
+        style = other
     }
 
     private func send(_ item: Any, from anchor: SharingPickerAnchor.Holder) {

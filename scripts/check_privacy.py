@@ -57,6 +57,10 @@ EXACT={'.gitignore','README.md','AGENTS.md','CLAUDE.md','.github/dependabot.yml'
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-water.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/Contents.json'}
+# The invitation cards' drawings and the fridge's handwriting (vector, drawn by hand).
+EXACT|={f'macos/Sources/Moments/Assets.xcassets/Invitation{name}.imageset/{file}'
+        for name in ('Cat','Receipt','Photos','Door','Hey','Fridge','FridgeWords-zh','FridgeWords-en','FridgeWords-de')
+        for file in ('Contents.json',f'Invitation{name}.svg')}
 # Third-party binaries allowed only byte for byte. Regenerate SFace with
 # scripts/convert_sface_coreml.py and update these hashes in the same commit.
 PINNED={

@@ -4638,6 +4638,10 @@ extension CloudSyncEngine {
 /// steps a person takes through the system sharing panel and an invitation
 /// link, done in code, so a script can run them on two test accounts.
 extension SharingController {
+    /// The zones of chapters shared with friends. Here, not in the lab's own
+    /// files, because the iPhone app builds this file without those.
+    nonisolated static let labChapterZonePrefix = "moments-chapter-"
+    var labCloud: CKContainer? { cloud }
     var labDailyCirclesEnabled: Bool { effectiveDailyCirclesEnabled }
     var labVoiceMemoriesEnabled: Bool { effectiveVoiceMemoriesEnabled }
 
@@ -4971,7 +4975,8 @@ extension SharingController {
             }
         }
         for zone in try await cloud.privateCloudDatabase.allRecordZones()
-            where SyncWireNames.isCircleZoneName(zone.zoneID.zoneName) {
+            where SyncWireNames.isCircleZoneName(zone.zoneID.zoneName)
+                || zone.zoneID.zoneName.hasPrefix(Self.labChapterZonePrefix) {
             do {
                 _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: zone.zoneID)
             } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
@@ -4979,7 +4984,8 @@ extension SharingController {
             }
         }
         for zone in try await cloud.sharedCloudDatabase.allRecordZones()
-            where zone.zoneID.zoneName == Self.zoneName || SyncWireNames.isCircleZoneName(zone.zoneID.zoneName) {
+            where zone.zoneID.zoneName == Self.zoneName || SyncWireNames.isCircleZoneName(zone.zoneID.zoneName)
+                || zone.zoneID.zoneName.hasPrefix(Self.labChapterZonePrefix) {
             let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.zoneID)
             do {
                 _ = try await cloud.sharedCloudDatabase.deleteRecord(withID: shareID)

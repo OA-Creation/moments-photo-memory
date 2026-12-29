@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -13,22 +14,41 @@ final class InvitationCardTests: XCTestCase {
     private var longLink: String { "https://www.example.com/share/" + String(repeating: "aB3-_xY9", count: 16) + "#%E6%88%91%E4%BB%AC" }
 
     func testTheCodeInTheFinishedPictureIsExactlyTheLink() throws {
-        for text in [shortLink, longLink] {
-            let link: URL = try XCTUnwrap(URL(string: text))
-            let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link))
-            XCTAssertEqual(picture.width, 1080)
-            XCTAssertEqual(picture.height, 1440)
-            XCTAssertEqual(InvitationCard.read(picture), text)
+        for style in InvitationCardStyle.allCases {
+            for text in [shortLink, longLink] {
+                let link: URL = try XCTUnwrap(URL(string: text))
+                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style), style.rawValue)
+                XCTAssertEqual(picture.width, 1080)
+                XCTAssertEqual(picture.height, 1440)
+                XCTAssertEqual(InvitationCard.read(picture), text, style.rawValue)
+            }
         }
     }
 
     func testTheCodeSurvivesAChatAppsSmallerPicture() throws {
-        for text in [shortLink, longLink] {
-            let link: URL = try XCTUnwrap(URL(string: text))
-            let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link))
-            let repacked: CGImage = try smallerJPEG(picture, width: 720, quality: 0.5)
-            XCTAssertEqual(InvitationCard.read(repacked), text)
+        for style in InvitationCardStyle.allCases {
+            for text in [shortLink, longLink] {
+                let link: URL = try XCTUnwrap(URL(string: text))
+                let picture: CGImage = try XCTUnwrap(InvitationCard.picture(for: link, style: style), style.rawValue)
+                let repacked: CGImage = try smallerJPEG(picture, width: 720, quality: 0.5)
+                XCTAssertEqual(InvitationCard.read(repacked), text, style.rawValue)
+            }
         }
+    }
+
+    /// A missing drawing would leave an empty card without any error.
+    func testEveryCardHasItsDrawing() {
+        XCTAssertEqual(InvitationCardStyle.allCases.first, .first, "the first card in the row is the one chosen for you")
+        for style in InvitationCardStyle.allCases {
+            XCTAssertNotNil(NSImage(named: style.artwork), style.artwork)
+        }
+        var handwriting: Set<String> = []
+        for language in ["zh-Hans", "en", "de", nil] {
+            let name: String = InvitationCardStyle.fridgeWords(language: language)
+            XCTAssertNotNil(NSImage(named: name), name)
+            handwriting.insert(name)
+        }
+        XCTAssertEqual(handwriting.count, 3)
     }
 
     func testTheMacOffersTheCardOnlyWhileTheInvitationWaits() {

@@ -185,6 +185,7 @@ Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
 Sharing/InvitationCard.swift
+Sharing/InvitationCardView.swift
 Sharing/NotificationCategories.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
