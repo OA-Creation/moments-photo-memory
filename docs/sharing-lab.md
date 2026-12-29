@@ -233,7 +233,9 @@ Is a save with an old tag refused, also for the gate record alone; can a request
 The first note of its summary says which facts hold; `rounds.json` holds iCloud's answers round by round, with what counted of each read.
 `run --scenario friend-delete` asks, with the same commands, whether anything sent with an old tag brings a deleted word or gate back: an edit, alone or beside a current gate, an edit at the same moment as the deletion, and a creation sent twice.
 `run --scenario friend-link` (macOS 26) asks what a link does for somebody nobody invited when the share lets people ask to join (`SharingLabRequestProbe`: `askChapter`, `askOpen`, `askAccess`, `askRequest`, `askList`, `askAnswer`, `askStop`): what is told and can be read before the owner answers, after a no, after a yes and after the end.
-It opens the link in code; what a tap in a chat app does, only a person can show.
+It opens the link in code; `run --scenario friend-tap` hands it to macOS in the partner's session instead (the helper's `openlink`, `open <link>`) and says whether Moments gets it, for somebody invited and for somebody who may only ask, and which programs show a new window.
+Before that the helper takes other copies of Moments off that test user's own list of apps and puts them back afterwards; if macOS would still choose another copy it opens nothing.
+What a tap inside a chat app or on an iPhone does, only a person can show.
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 

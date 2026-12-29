@@ -2716,6 +2716,84 @@ class FriendLinkScenario(FriendGateScenario):
         return f"{told}; asking says {answer.get('whole')}/{answer.get('share')}"
 
 
+class FriendTapScenario(FriendLinkScenario):
+    """What macOS does with a share link opened in the friend's session
+    (`friend-tap`), as a click on it would: does Moments get it, for somebody
+    invited and for somebody who may only ask. No chat app is in it."""
+
+    name = "friend-tap"
+    core = ("invited", "asking")
+    beside = ("closed",)
+    needed = {"ready", "clean", "invited"}
+    tap_wait = 60.0
+
+    def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
+        return [
+            ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+            ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+            ("invited", "Somebody invited opens the link: macOS hands it to Moments / 被邀请的人点链接，系统交给 Moments", self.step_invited),
+            ("asking", "Somebody not invited, who may ask to join: Moments gets it too / 没被邀请、可申请的人点链接，也交给 Moments",
+             self.step_asking),
+            ("closed", "The same with a link that takes no requests / 不允许申请的链接", self.step_tap_closed),
+        ]
+
+    # Set by run_scenario: gives a link to macOS in that role's session.
+    open_link: Callable[[str, str], str] | None = None
+
+    def tap(self, what: str) -> tuple[bool, str]:
+        """Whether Moments was handed the link, and what showed up. Moments
+        refuses the probe's chapters, which its status then says; it starts
+        again before, so that an earlier refusal is not taken for this one."""
+        if self.open_link is None or self.reopen is None:
+            raise LabError("UNCLEAR: this run cannot open links (use `run`)")
+        self.reopen(self.partner)
+        self.wait_phase(self.partner, {"notShared"}, timeout=120)
+        if self.partner.send("ping").get("joining") is not None:
+            raise LabError("UNCLEAR: Moments was already joining something")
+        said = [line for line in self.open_link("partner", self.url).splitlines() if line != "ok"]
+        if "open: 0" not in said:
+            raise LabError(f"UNCLEAR: macOS did not take the link: {'; '.join(said)}")
+        deadline = self.clock() + self.tap_wait
+        while (got := self.partner.send("ping").get("joining") is not None) is False and self.clock() < deadline:
+            self.sleep(self.poll)
+        self.report.rounds.append({"case": what, "handedToMoments": got, "said": said})
+        shown = ", ".join(line.removeprefix("new window: ") for line in said if line.startswith("new window: "))
+        return got, f"{what}: Moments got it: {got}, new windows of: {shown or 'nobody'}"
+
+    def step_invited(self) -> str:
+        self.invitation = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
+        return self.control()
+
+    def control(self) -> str:
+        """Without it, a link that does not arrive says nothing."""
+        self.chapter, self.url = self.invitation["chapter"], self.invitation["url"]
+        for attempt in range(3):  # A new invitation may need a moment (33).
+            got, text = self.tap("invited")
+            if got:
+                return text
+            self.sleep(self.retry_floor)
+        raise LabError(f"UNCLEAR: even the link of somebody invited does not reach Moments this way; {text}")
+
+    def step_asking(self) -> str:
+        self.make(requests=True)
+        asking = (self.chapter, self.url, self.word)
+        texts = []
+        for attempt in range(2):
+            got, text = self.tap("may ask")
+            texts.append(text)
+            if got:
+                break
+        else:
+            texts.append(self.control())
+            self.chapter, self.url, self.word = asking
+            self.faults.append("macOS does not hand the link to Moments when nobody invited this person, twice")
+        return f"{'; '.join(texts)}; {self.outside('after the click')}"
+
+    def step_tap_closed(self) -> str:
+        self.make(requests=False)
+        return self.tap("no requests")[1]
+
+
 class OwnZoneMacIPhoneScenario:
     """Same-account Mac + iPhone own-zone scenario (`own-zone-mac-iphone`):
     verifies encrypted `moments-own` + on-demand `moments-own-previews`,
@@ -4201,6 +4279,10 @@ class Lab:
         library and sync state as they are."""
         self.ask(role, "reopen", timeout=180)
 
+    def open_link(self, role: str, url: str) -> str:
+        """Hands a share link to macOS in that test user, as a click does."""
+        return self.ask(role, "openlink", url, timeout=150)
+
     def switch_profile(self, role: str, profile: str) -> None:
         """Switches a test user between saved 'phone' (-MomentsPhonePushOnly)
         and 'mac' lab profiles on the same Apple Account."""
@@ -4741,11 +4823,13 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       wait_timeout=args.wait, poll=step_poll)
     else:
         kind = {one.name: one for one in (InviteLinkScenario, FriendGateScenario, FriendDeleteScenario,
-                                          FriendLinkScenario)}.get(selected_scenario, Scenario)
+                                          FriendLinkScenario, FriendTapScenario)}.get(selected_scenario, Scenario)
         scenario = kind(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                         push_wait=args.push_wait, reopen=reopen,
                         # `scenario` runs against the apps already listening.
                         start_empty=start_empty if launch else None)
+        if isinstance(scenario, FriendTapScenario) and launch:
+            scenario.open_link = lab.open_link
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -4807,7 +4891,7 @@ def main(argv: list[str] | None = None) -> int:
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
                                 DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name,
                                 InviteLinkScenario.name, FriendGateScenario.name, FriendDeleteScenario.name,
-                                FriendLinkScenario.name),
+                                FriendLinkScenario.name, FriendTapScenario.name),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,

@@ -711,5 +711,66 @@ class FriendLinkTests(unittest.TestCase):
             self.assertEqual(steps[step].status, 'failed', fault)
 
 
+class TapApp(LinkApp):
+    """Its Moments learns of a link only from the macOS below."""
+    joining = None
+
+    def send(self, op, **args):
+        if op == 'ping':
+            return super().send(op) | {'joining': self.joining}
+        if op == 'gateChapter':
+            return {'chapter': f'{CHAPTER}-0', 'url': 'https://example.invalid/invited'}
+        return super().send(op, **args)
+
+
+class FriendTapTests(unittest.TestCase):
+    def run_with(self, *faults, connected=True):
+        cloud = LinkCloud(faults)
+
+        def sleep(seconds):
+            cloud.now += seconds
+        owner, partner = TapApp('owner', cloud), TapApp('partner', cloud)
+
+        def reopen(device):
+            if 'stale-status' not in faults:
+                device.joining = None
+        scenario = lab.FriendTapScenario(owner, partner, 'partner@example.invalid', run_id='test', reopen=reopen,
+                                         clock=lambda: cloud.now, sleep=sleep)
+        taps = []
+
+        def open_link(role, url):
+            self.assertEqual(role, 'partner')
+            taps.append(url)
+            if 'other-copy' in faults:
+                raise lab.LabError('partner helper, openlink: error: macOS would open another copy of Moments')
+            if 'open-fails' in faults:
+                return 'open: 1\nok'
+            invited = url.endswith('invited')
+            works = 'nothing-opens' not in faults and not ('breaks-later' in faults and len(taps) > 1)
+            if works and (invited or 'invited-only' not in faults):
+                partner.joining = 'failed'
+                return 'open: 0\nok'
+            return 'open: 0\nnew window: CloudSharingUI\nok'
+        if connected:
+            scenario.open_link = open_link
+        report = scenario.run()
+        return {s.name: s for s in report.steps}, report.notes[0]
+
+    def test_a_link_that_reaches_moments(self):
+        steps, verdict = self.run_with()
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
+
+    def test_a_system_message_instead_is_told(self):
+        steps, verdict = self.run_with('invited-only')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('CloudSharingUI', steps['asking'].detail)
+
+    def test_what_proves_nothing_is_unclear(self):
+        for fault in ('nothing-opens', 'breaks-later', 'other-copy', 'open-fails', 'stale-status'):
+            _, verdict = self.run_with(fault)
+            self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), f'{fault}: {verdict}')
+        self.assertTrue(self.run_with(connected=False)[1].startswith('FACTS NOT ALL CLEAR'))
+
+
 if __name__ == '__main__':
     unittest.main()

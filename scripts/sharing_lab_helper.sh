@@ -5,7 +5,7 @@
 # Account that plays one side (owner or partner). The lab script, running in
 # the Mac owner's own user, asks it through files in the lab's shared folder
 # to start Moments from a fresh library, to start it again with its
-# library as it is, to quit it, or to save its log.
+# library as it is, to quit it, to save its log, or to open a share link.
 #
 #   bash /Users/Shared/MomentsLab/helper.sh install owner|partner
 #       (once, in the test user: installs a login agent that runs `serve`)
@@ -28,6 +28,7 @@ BUNDLE_ID="com.momentsphotomemory.Moments"
 LABEL="com.momentsphotomemory.sharing-lab-helper"
 LAB_HOME="$HOME/Library/Application Support/Moments Sharing Lab"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LSREGISTER="${MOMENTS_LAB_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 usage() {
   echo "usage: helper.sh install owner|partner | uninstall | serve owner|partner" >&2
@@ -300,6 +301,82 @@ save_crashes() {
   echo "ok"
 }
 
+# The Moments that macOS would open for a share link in this user.
+chosen_app() {
+  osascript -l JavaScript -e "ObjC.import('AppKit'); const u = \$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$BUNDLE_ID'); u.isNil() ? '' : ObjC.unwrap(u.path)" 2>/dev/null
+}
+
+# Which programs show a window in this session: names of programs only.
+window_owners() {
+  osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const all = ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(1, 0))); [...new Set(all.map(w => w.kCGWindowOwnerName))].sort().join('\\n')" 2>/dev/null \
+    || echo "(windows unknown)"
+}
+
+# Every Moments of this user that is not the lab's copy.
+other_copies() {
+  ps -axww -o pid=,uid=,comm= | while read -r pid uid path; do
+    [ "$uid" = "$(id -u)" ] || continue
+    case "$path" in
+      "$HOME/MomentsLab.noindex/Moments.app/"*) ;;
+      */Moments.app/Contents/MacOS/Moments) echo "$pid" ;;
+    esac
+  done
+}
+
+# Hands a share link to macOS in this user, as a click on it does, and says
+# what showed up. macOS picks the app by its identifier, so it could start
+# the released Moments in /Applications: this user's own list of apps first
+# forgets every other copy (the files stay, and the list gets them back),
+# and nothing is opened while macOS would still choose another one.
+open_link() {
+  local url="$1" ours="$HOME/MomentsLab.noindex/Moments.app" seconds="${MOMENTS_LAB_LINK_WAIT:-40}"
+  local chosen forgotten="" before after code strays path had_safari i=0
+  local shape='^https://(www\.)?icloud\.com(\.cn)?/share/[A-Za-z0-9_#%.~-]+$'
+  if ! [[ "$url" =~ $shape ]]; then
+    echo "error: not a share link"
+    return
+  fi
+  [ -n "$(app_pid)" ] || { echo "error: Moments is not running in this user"; return; }
+  chosen="$(chosen_app)"
+  while [ -n "$chosen" ] && [ "$chosen" != "$ours" ] && [ "$i" -lt 5 ]; do
+    "$LSREGISTER" -u "$chosen" >/dev/null 2>&1 || true
+    forgotten="$forgotten$chosen
+"
+    i=$((i + 1))
+    chosen="$(chosen_app)"
+  done
+  if [ "$chosen" = "$ours" ] && [ -z "$(other_copies)" ]; then
+    before="$(window_owners)"
+    had_safari="$(pgrep -U "$(id -u)" -x Safari | head -n 1)"
+    open "$url" >/dev/null 2>&1
+    code=$?
+    i=0
+    while [ "$i" -lt "$seconds" ]; do
+      sleep 1
+      i=$((i + 1))
+      strays="$(other_copies)"
+      # shellcheck disable=SC2086
+      [ -n "$strays" ] && { kill -KILL $strays; break; }
+    done
+    after="$(window_owners)"
+    [ -z "$had_safari" ] && pkill -TERM -U "$(id -u)" -x Safari >/dev/null 2>&1
+  fi
+  printf '%s' "$forgotten" | while IFS= read -r path; do
+    if [ -n "$path" ]; then "$LSREGISTER" -f "$path" >/dev/null 2>&1 || true; fi
+  done
+  if [ -z "${code:-}" ]; then
+    echo "error: macOS would open another copy of Moments (${chosen:-none found}); nothing was opened"
+    return
+  fi
+  if [ -n "$strays" ]; then
+    echo "error: macOS started another copy of Moments, which was stopped at once"
+    return
+  fi
+  echo "open: $code"
+  comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) | sed 's/^/new window: /'
+  echo "ok"
+}
+
 beat() {
   local role="$1" problem="$2"
   printf '{"user": "%s", "role": "%s", "time": %s, "pid": "%s", "problem": "%s"}\n' \
@@ -336,6 +413,7 @@ serve() {
           switch) result="$(switch_app "$role" "$argument" 2>&1)" ;;
           quit) result="$(quit_app 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
+          openlink) result="$(open_link "$argument" 2>&1)" ;;
           crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;
           *) result="error: unknown request $name" ;;
         esac

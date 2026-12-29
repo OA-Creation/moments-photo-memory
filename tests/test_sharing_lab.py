@@ -2842,6 +2842,42 @@ class HelperScriptTests(unittest.TestCase):
         self.assertIn('pkill -TERM', (self.stub / 'calls').read_text())
         self.assertTrue(self.ask('fly').startswith('error: unknown request'))
 
+    def test_a_link_never_opens_another_copy_of_moments(self):
+        """`openlink`: other copies leave this user's list of apps and come
+        back; while macOS would still choose one, nothing is opened."""
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('partner\n')
+        ours = f'{self.home}/MomentsLab.noindex/Moments.app'
+        released = '/Applications/Moments.app'
+        for name, body in {
+            'osascript': 'case "$*" in *CGWindow*) echo Finder; [ -f "$STUB/opened" ] && echo SharingUI; true ;;'
+                         ' *) cat "$STUB/chosen" ;; esac',
+            'open': 'echo "open $*" >> "$STUB/calls"; echo 4242 > "$STUB/running"; case "$1" in https*) touch "$STUB/opened"; esac',
+            'lsregister': f'echo "lsregister $*" >> "$STUB/calls"; [ "$1" = -u ] && [ ! -f "$STUB/stuck" ] && echo "{ours}" > "$STUB/chosen"; true',
+            'ps': 'true',
+            'pgrep': 'case "$*" in *Safari*) ;; *) [ -f "$STUB/running" ] && cat "$STUB/running" ;; esac; true',
+        }.items():
+            path = self.stub / 'bin' / name
+            path.write_text('#!/bin/bash\n' + body + '\n')
+            path.chmod(0o755)
+        (self.stub / 'chosen').write_text(released + '\n')
+        self.serve(MOMENTS_LAB_LSREGISTER=str(self.stub / 'bin/lsregister'), MOMENTS_LAB_LINK_WAIT='1')
+        self.beat()
+        link = 'https://www.icloud.com/share/0abcDEF_-1#Synthetic_chapter'
+        self.assertEqual(self.ask('openlink', link), 'error: Moments is not running in this user')
+        self.assertEqual(self.ask('launch'), 'ok')
+        for bad in ('', 'https://example.invalid/share/0a', 'file:///etc/hosts', link + ' -a Mail', '-a', link + '\n-a'):
+            self.assertEqual(self.ask('openlink', bad), 'error: not a share link', bad)
+        self.assertEqual(self.ask('openlink', link), 'open: 0\nnew window: SharingUI\nok')
+        calls = (self.stub / 'calls').read_text().splitlines()
+        self.assertEqual([c for c in calls if 'lsregister' in c or 'https' in c],
+                         [f'lsregister -u {released}', f'open {link}', f'lsregister -f {released}'])
+        # macOS keeps choosing the released app: nothing is opened.
+        (self.stub / 'chosen').write_text(released + '\n')
+        (self.stub / 'stuck').touch()
+        self.assertIn('nothing was opened', self.ask('openlink', link))
+        self.assertEqual(sum('https' in c for c in (self.stub / 'calls').read_text().splitlines()), 1)
+
     def test_serve_reopens_moments_with_its_library_as_it_is(self):
         self.mark.parent.mkdir(parents=True)
         self.mark.write_text('owner\n')
