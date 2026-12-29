@@ -1,4 +1,3 @@
-// high-risk: sharing: friend chapter identity, discovery and lab wipe isolation
 import Foundation
 import XCTest
 @testable import MomentsCore
