@@ -2733,10 +2733,15 @@ final class SharingController {
             return .routedToCircleHook(circleID: circleID, zoneName: zoneName)
 
         case .friendChapter(let zoneName), .unsupportedFriendChapter(let zoneName), .unknown(let zoneName):
+            // Another link may be joining right now: it goes on, and says itself how it ends.
+            let isJoining = joining == .inProgress
+            // Try Again must not open an earlier link instead of this one.
+            if !isJoining { lastInvitation = nil }
             refuseInvitation(
                 message: String(localized: "This invitation link can't be opened by Moments."),
                 logEvent: "accept-unknown-zone-refused",
-                diagnosticCode: "Sharing/unknownInvitationZone"
+                diagnosticCode: "Sharing/unknownInvitationZone",
+                endsJoining: !isJoining
             )
             return .refusedUnknownZone(zoneName: zoneName)
         }
@@ -3218,7 +3223,8 @@ final class SharingController {
     private func refuseInvitation(
         message: String,
         logEvent: StaticString,
-        diagnosticCode: String
+        diagnosticCode: String,
+        endsJoining: Bool = true
     ) {
         if exitProblem == nil {
             lastError = message
@@ -3228,7 +3234,7 @@ final class SharingController {
             labLastFailure = nil
             #endif
         }
-        joining = .failed(message)
+        if endsJoining { joining = .failed(message) }
         MomentsLog.notice(.sharing, logEvent)
     }
 

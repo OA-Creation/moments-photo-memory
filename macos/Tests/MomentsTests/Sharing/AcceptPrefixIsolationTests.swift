@@ -821,6 +821,27 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(store.loadSettings().role, .owner)
     }
 
+    func testFriendLinkDuringJoiningLeavesThatJoinRunning() async throws {
+        let (controller, store) = try inviting(role: nil, name: UUID().uuidString)
+        let outcome = await controller.routeAndAccept(
+            partnerInvitation,
+            acceptCloudShare: {
+                XCTAssertEqual(controller.joining, .inProgress)
+                let refused = await controller.routeAndAccept(
+                    .init(zoneName: self.friendZone, zoneOwnerName: "02"),
+                    acceptCloudShare: { XCTFail() }, refreshAccountAfterAccept: { XCTFail() }, rebuildAndSync: { _ in XCTFail() }
+                )
+                XCTAssertEqual(refused, .refusedUnknownZone(zoneName: self.friendZone))
+                XCTAssertEqual(controller.joining, .inProgress)
+            },
+            refreshAccountAfterAccept: {},
+            rebuildAndSync: { _ in }
+        )
+        XCTAssertEqual(outcome, .acceptedPartnerShare)
+        XCTAssertNil(controller.joining)
+        XCTAssertEqual(store.loadSettings().role, .participant)
+    }
+
     func testCancelledFriendInvitationPreservesOfflineExitProblem() async throws {
         let (controller, store) = try inviting(role: .owner, name: UUID().uuidString)
         let settings = controller.testSettingsSnapshot

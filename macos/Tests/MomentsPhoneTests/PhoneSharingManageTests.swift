@@ -496,6 +496,7 @@ final class PhoneSharingManageTests: XCTestCase {
             let container = try MomentsPersistence.makeContainer(inMemory: true)
             let store = try SyncStateStore(folder: makeTempDir("friend-link"))
             let settings = SyncStateStore.Settings(role: role, zoneOwnerName: role == nil ? nil : "zone-partner")
+            try store.saveSettings(settings)
             let sharing = SharingController(phonePushOnly: true)
             sharing.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
             let route = await sharing.routeAndAccept(
@@ -508,7 +509,7 @@ final class PhoneSharingManageTests: XCTestCase {
                 return XCTFail("a refused friend link was reported as accepted")
             }
             XCTAssertEqual(reason, "This invitation link can't be opened by Moments.")
-            XCTAssertEqual(store.loadSettings().role, role)
+            XCTAssertEqual(store.loadSettings(), settings)
         }
     }
 
