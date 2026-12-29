@@ -1,4 +1,3 @@
-// high-risk: synthetic checks for disclosure of existing chapter writing
 import Foundation
 import XCTest
 import MomentsCore
