@@ -2472,7 +2472,8 @@ class FriendLinkScenario(FriendGateScenario):
         super().__init__(*args, **kwargs)
         self.url = self.word = self.person = ""
         self.waiting: dict | None = None  # the request the owner sees
-        self.arrival = self.longest = 0.0
+        self.arrival = 0.0
+        self.longest: float | None = None  # None: no request ever arrived
 
     def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
         return [
@@ -2588,7 +2589,7 @@ class FriendLinkScenario(FriendGateScenario):
             share = self.ask(self.owner, "askList")
             if share["requesters"]:
                 self.arrival = self.clock() - started
-                self.longest = max(self.longest, self.arrival)
+                self.longest = max(self.longest or 0.0, self.arrival)
                 self.report.rounds.append({"case": "requesters", "seconds": self.arrival, "share": share})
                 return share
             if self.clock() - started >= limit:
@@ -2696,7 +2697,7 @@ class FriendLinkScenario(FriendGateScenario):
             self.sleep(5)
 
     def step_closed(self) -> str:
-        if not self.longest:
+        if self.longest is None:
             raise LabError("UNCLEAR: no request ever arrived, so none missing here means nothing")
         self.make(requests=False)
         told, taken = self.outside("a link without requests"), self.taken()
