@@ -2,8 +2,10 @@
 ones that break one rule each: the run may only be green for the first."""
 import importlib.util
 import sys
+import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location('sharing_lab_gate_under_test',
@@ -909,7 +911,7 @@ class CaseApp(FakeApp):
 
 
 class FriendCasesTests(unittest.TestCase):
-    leave, approve, caption = lab.FRIEND_CASES
+    leave, approve, caption, settings = lab.FRIEND_CASES
 
     def run_with(self, kind, *faults, broken=None, app=CaseApp):
         cloud = FakeICloud(faults)
@@ -996,6 +998,61 @@ class FriendCasesTests(unittest.TestCase):
             look = scenario.look
             scenario.look = lambda: look() | {'list': 2}
         self.expect(self.leave, (), 'NOT ALL CLEAR', 'leave', "still say 'in'", broken=broken)
+
+    def person(self, does):
+        """`does` runs at the third look, as a person who takes their time would."""
+        def broken(scenario):
+            looks = [0]
+
+            def seen():
+                looks[0] += 1
+                return does(scenario) if looks[0] == 3 else None
+            scenario.seen = seen
+        return broken
+
+    def test_leaving_in_system_settings(self):
+        leaves = self.person(lambda scenario: scenario.partner.leave())
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(self.settings, 'seen_file', Path(folder) / 'seen'):
+            steps = self.green(self.settings, broken=leaves)
+            self.assertIn('left there', steps['settings'].detail)
+            self.assertIn("the link says 1 and the starter's list 1", steps['after'].detail)
+            steps = self.green(self.settings, broken=self.person(lambda _: 'no such entry'))
+            self.assertIn('the person saw: no such entry', steps['settings'].detail)
+            self.expect(self.settings, (), 'NOT ALL CLEAR', 'settings', 'nobody left')
+            self.expect(self.settings, 'uploads-from-outside', 'NOT ALL HOLD', 'after', 'accepted after its sender had left', broken=leaves)
+
+    def test_a_moment_offline_does_not_end_the_wait(self):
+        def broken(scenario):
+            self.person(lambda _: 'no such entry')(scenario)
+            send, asked = scenario.partner.send, [0]
+
+            def failing(op, **args):
+                if op == 'askAccess' and 'settings' in [s.name for s in scenario.report.steps]:
+                    asked[0] += 1
+                    if asked[0] == 2:
+                        raise lab.LabError('partner askAccess: offline')
+                return send(op, **args)
+            scenario.partner.send = failing
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(self.settings, 'seen_file', Path(folder) / 'seen'):
+            self.green(self.settings, broken=broken)
+
+            def no_trace(scenario):
+                self.person(lambda scenario: scenario.partner.leave())(scenario)
+                look = scenario.look
+                scenario.look = lambda: look() | ({'list': 2} if scenario.left else {})
+            self.expect(self.settings, (), 'NOT ALL CLEAR', 'after', "still say 'in'", broken=no_trace)
+
+            def offline_once(scenario):
+                self.person(lambda scenario: scenario.partner.leave())(scenario)
+                look, failed = scenario.look, []
+
+                def failing():
+                    if scenario.left and not failed:
+                        failed.append(1)
+                        raise lab.LabError('owner askList: offline')
+                    return look()
+                scenario.look = failing
+            self.assertIn("the starter's list 1", self.green(self.settings, broken=offline_once)['after'].detail)
 
     def test_one_step(self):
         self.expect(self.approve, 'halves-apart', 'NOT ALL HOLD', 'approve-old', 'at least in part')

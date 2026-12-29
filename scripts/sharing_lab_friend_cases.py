@@ -1,7 +1,8 @@
 """More questions to iCloud for chapters with friends (docs/sharing-lab.md):
 leaving and returning (`friend-leave`), approving and removing together with
 the person's record (`friend-approve`), and writing under a photo that is
-being taken out (`friend-caption`). In a file of its own because of its
+being taken out (`friend-caption`), and leaving in System Settings
+(`friend-settings`, a person does that). In a file of its own because of its
 size; `sharing_lab.py` calls `friend_cases` with itself.
 """
 from __future__ import annotations
@@ -213,13 +214,24 @@ def friend_cases(lab) -> tuple[type, ...]:
 
         def step_leave(self) -> str:
             self.leave()
+            return self.told_after_leaving("left")
+
+        def told_after_leaving(self, case: str) -> str:
             deadline = self.clock() + self.access_wait
             while True:
-                seen = self.look()
+                try:
+                    seen = self.look()
+                except (LabError, OSError):
+                    # A moment offline: there is time left, and a person's leaving is not repeated.
+                    if self.clock() >= deadline:
+                        raise
+                    seen = {"link": IN, "list": IN}
                 if IN not in (seen["link"], seen["list"]) or self.clock() >= deadline:
                     break
                 self.sleep(5)
-            self.report.rounds.append({"case": "left", **seen})
+            if "told" not in seen:
+                raise LabError("UNCLEAR: no look at link and list after leaving went through")
+            self.report.rounds.append({"case": case, **seen})
             text = (f"after leaving the link says {seen['link']} and the starter's list {seen['list']} (its ID told: {seen['told']}); "
                     f"the link says the same to somebody approved who never accepted: {seen['link'] == self.first_status}")
             still = [name for name in ("link", "list") if seen[name] == IN]
@@ -295,6 +307,77 @@ def friend_cases(lab) -> tuple[type, ...]:
             line = line.replace("act first", "landed").replace("gate first", "did not")
             return self.finish([line, f"landed with an answer later than the one to leaving: {self.after_leaving}"],
                                [short] if short else [])
+
+    class FriendSettingsScenario(FriendLeaveScenario):
+        """Somebody who is in stays in while a person looks for the share in
+        the friend's System Settings and, if they can, leaves there. No script
+        touches System Settings. Then what the starter sees."""
+
+        name = "friend-settings"
+        core = ("settings", "after")
+        needed = {"ready", "clean", "in", "settings"}
+        person_wait = 5400.0
+
+        def steps(self):
+            return [step for step in super().steps() if step[0] in ("ready", "clean", "in")] + [
+                ("settings", "A person looks in System Settings and leaves there if possible / 有人在系统设置里找，能退出就在那里退出",
+                 self.step_settings),
+                ("after", "What the starter sees, and an upload held since before / 之后篇章主人看到什么，之前留下的上传", self.step_after),
+            ]
+
+        seen_file = lab.DEFAULT_ROOT / "settings-seen.txt"
+
+        def seen(self) -> str | None:
+            """What the person says they saw, written down by whoever runs this; ends the wait."""
+            try:
+                return self.seen_file.read_text().strip() or None
+            except OSError:
+                return None
+
+        def step_settings(self) -> str:
+            self.seen_file.unlink(missing_ok=True)
+            self.hold(self.partner, self.person)
+            self.before = self.known[self.person]
+            print(f"The person can look now. When they are done without leaving: write what they saw into {self.seen_file}", flush=True)
+            deadline = self.clock() + self.person_wait
+            failed = 0
+            while self.clock() < deadline:
+                try:
+                    access, failed = self.ask(self.partner, "askAccess"), 0
+                except (LabError, OSError):
+                    # Offline for a moment must not end the wait while somebody still looks.
+                    access, failed = {"listed": True}, failed + 1
+                    if failed >= 10:
+                        raise
+                if not access.get("listed") and access.get("readCode", 26) in lab.ASK_REFUSED:
+                    self.left = True
+                    return "left there: the friend's account no longer reads the chapter"
+                words = self.seen()
+                if words is not None:
+                    self.report.rounds.append({"case": "settings", "seen": words})
+                    return f"not left; the person saw: {words}"
+                self.sleep(10)
+            raise LabError(f"UNCLEAR: nobody left and nothing was written down within {self.person_wait / 60:.0f} min")
+
+        def step_after(self) -> str:
+            if not self.left:
+                return "nobody left, nothing to look at"
+            photo, unclear = self.fresh_name("photo"), []
+            try:
+                told = self.told_after_leaving("left in System Settings")
+            except LabError as error:
+                told, unclear = "", [str(error)]
+            self.ledger[photo] = False
+            request = self.ask(self.partner, "gateSave", gate=self.person, tag="old", value=uuid.uuid4().hex, photo=photo)["request"]
+            out = judge_out(request, self.owner_read(), gate=self.person, content=photo, before=self.before)
+            self.note("upload after leaving in System Settings", 1, out, self.person, photo, request=request)
+            self.faults += out.faults
+            unclear += [out.unclear] if out.unclear else []
+            try:
+                told = f"{told}; later: {self.step_late()}"
+            except LabError as error:
+                unclear.append(str(error))
+            return self.finish([told], unclear)
 
     class FriendApproveScenario(Cases):
         """The share and the person's record changed in one step: approving
@@ -532,4 +615,4 @@ def friend_cases(lab) -> tuple[type, ...]:
                 unclear += [short] if short else []
             return self.finish(lines, unclear)
 
-    return FriendLeaveScenario, FriendApproveScenario, FriendCaptionScenario
+    return FriendLeaveScenario, FriendApproveScenario, FriendCaptionScenario, FriendSettingsScenario

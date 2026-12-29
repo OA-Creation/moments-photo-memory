@@ -239,7 +239,11 @@ What a tap inside a chat app or on an iPhone does, only a person can show.
 Three more (`scripts/sharing_lab_friend_cases.py`), with the same probes:
 `friend-leave`: after an approved requester leaves in the app, what the link says before it is accepted again and what stands in the starter's list, the return, and uploads held across it (`gateLeaveWhile`);
 `friend-approve`: approving and removing together with a change of the person's record in one request, with either half old and with both current (`askHold`, `askTouch`, `askMixed`), and a removed person with the old link;
-`friend-caption`: a word posted under a photo while the photo is deleted.
+`friend-caption`: a word posted under a photo while the photo is deleted;
+`friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there.
+
+`scripts/photos_probe.py` asks another question, without Moments or its iCloud container: does a picture saved to Apple Photos keep its file name, a mark inside the file and its cloud ID on a second device, before and after an edit in Photos.
+Its program (`scripts/photos_probe.swift`) runs in two test users that share one test account with iCloud Photos on, never the lab's owner side, and stops at the first picture it did not make.
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 
