@@ -1505,24 +1505,24 @@
         }
       }
     },
-    "On the Mac you can connect a relay for chapter films. For a film, the relay and its AI receive the chapter’s photos in smaller copies, some of them large, its words, its dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings." : {
+    "On the Mac you can connect a relay for chapter films. If the person who shares with you has one, your Mac connects to it by itself. For a film or its characters, the relay and its AI receive photos in smaller copies, some of them large, the chapter’s words, dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auf dem Mac kannst du ein Relais für Kapitelfilme verbinden. Für einen Film erhalten das Relais und seine KI die Fotos des Kapitels verkleinert, einige davon recht groß, dazu die Worte, Daten und Orte, die ungefähre Route und wer auf den Fotos ist. Das Relais gehört der Person, die es eingerichtet hat. Der KI-Schalter schaltet es nicht aus; trenne es in den Einstellungen."
+            "value" : "Auf dem Mac kannst du ein Relais für Kapitelfilme verbinden. Hat die Person, die mit dir teilt, eines, verbindet sich dein Mac von selbst damit. Für einen Film oder seine Figuren erhalten das Relais und seine KI Fotos verkleinert, einige davon recht groß, dazu die Worte des Kapitels, Daten und Orte, die ungefähre Route und wer auf den Fotos ist. Das Relais gehört der Person, die es eingerichtet hat. Der KI-Schalter schaltet es nicht aus; trenne es in den Einstellungen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On the Mac you can connect a relay for chapter films. For a film, the relay and its AI receive the chapter’s photos in smaller copies, some of them large, its words, its dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings."
+            "value" : "On the Mac you can connect a relay for chapter films. If the person who shares with you has one, your Mac connects to it by itself. For a film or its characters, the relay and its AI receive photos in smaller copies, some of them large, the chapter’s words, dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上可以连接做篇章动画的中转站。做动画时，中转站和它用的 AI 会收到这个篇章缩小的照片（有些仍然比较大）、文字、日期和地点、大概的路线，以及照片里有谁。中转站由设好它的人管理。关掉 AI 不会断开它，要在设置里断开。"
+            "value" : "在 Mac 上可以连接做篇章动画的中转站。和你共享的人如果有中转站，你的 Mac 会自动连上。做动画或画人物形象时，中转站和它用的 AI 会收到缩小的照片（有些仍然比较大）、篇章的文字、日期和地点、大概的路线，以及照片里有谁。中转站由设好它的人管理。关掉 AI 不会断开它，要在设置里断开。"
           }
         }
       }
@@ -3012,7 +3012,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你共享一个篇章，对方就能看到里面的照片、文字和拍摄地点。发到日常的照片会带上你在 Moments 里的名字和地名，不带准确的位置。和谁共享，由你决定。"
+            "value" : "你共享一个篇章，对方就能看到里面的照片、文字和拍摄地点。发到日常的内容会带上你在 Moments 里的名字和地名，不带准确的位置。和谁共享，由你决定。"
           }
         }
       }
@@ -3127,24 +3127,24 @@
         }
       }
     },
-    "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and its library folder on the Mac, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us." : {
+    "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fotos und Worte kannst du in Moments löschen. Um alles zu entfernen, lösche Moments von allen Geräten und den Mediathek-Ordner auf dem Mac, danach in den iCloud-Einstellungen, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns."
+            "value" : "Fotos und Worte kannst du in Moments löschen. Um alles zu entfernen, lösche Moments von allen Geräten und auf dem Mac die Ordner in Library/Application Support, deren Name mit „Moments“ beginnt, danach in den iCloud-Einstellungen, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and its library folder on the Mac, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us."
+            "value" : "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你可以在 Moments 里删除照片和文字。想全部删掉，先从所有设备上删除 Moments，也删掉 Mac 上的资料库文件夹，再到 iCloud 设置里删除 Moments 存的内容。想删掉发给我们的诊断信息，就写信给我们。"
+            "value" : "你可以在 Moments 里删除照片和文字。想全部删掉，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。想删掉发给我们的诊断信息，就写信给我们。"
           }
         }
       }

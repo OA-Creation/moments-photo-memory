@@ -36,7 +36,7 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Film relay", table: "Settings"),
-                text: String(localized: "On the Mac you can connect a relay for chapter films. For a film, the relay and its AI receive the chapter’s photos in smaller copies, some of them large, its words, its dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings.", table: "Settings")
+                text: String(localized: "On the Mac you can connect a relay for chapter films. If the person who shares with you has one, your Mac connects to it by itself. For a film or its characters, the relay and its AI receive photos in smaller copies, some of them large, the chapter’s words, dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings.", table: "Settings")
             ),
             Part(
                 title: String(localized: "Diagnostics"),
@@ -52,7 +52,7 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Deleting your data", table: "Settings"),
-                text: String(localized: "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and its library folder on the Mac, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.", table: "Settings")
+                text: String(localized: "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.", table: "Settings")
             ),
             Part(title: String(localized: "Contact", table: "Settings"), text: contact),
         ]
