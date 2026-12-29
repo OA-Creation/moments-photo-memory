@@ -11,19 +11,23 @@ Moments has no ads and does not track you. Your photos, words and people stay on
 
 ### Sharing
 
-When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries no exact place. You decide who you share with.
+When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries your name in Moments and the name of the place, but no exact location. You decide who you share with.
 
 ### Place names and weather
 
-To find a place name, Moments sends the photo’s location to Apple. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings.
+To find a place name, Moments sends the photo’s location to Apple. If you search for a place, Apple receives the words you type. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings.
 
 ### AI
 
-If you connect an AI service, it receives the words you two wrote, chapter names, dates and place names. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings.
+If you connect an AI service, it receives the words you two wrote, chapter names, dates, place names and facts about a chapter, such as how far it was from home and what its photos show. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings.
+
+### Film relay
+
+On the Mac you can connect a relay for chapter films. For a film, the relay and its AI receive the chapter’s photos in smaller copies, some of them large, its words, its dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings.
 
 ### Diagnostics
 
-“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. We keep it in a private place on GitHub.
+“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. It reaches us through our own server, which sees your IP address, and we keep it in a private place on GitHub.
 
 ### TestFlight
 
@@ -35,7 +39,7 @@ Mac updates and slideshow music come from GitHub. GitHub sees your IP address, b
 
 ### Deleting your data
 
-Delete photos and words in Moments, or delete everything Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.
+You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and its library folder on the Mac, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.
 
 ### Contact
 
@@ -47,19 +51,23 @@ Moments zeigt keine Werbung und verfolgt dich nicht. Deine Fotos, Worte und Pers
 
 ### Teilen
 
-Teilst du ein Kapitel, sieht die andere Person die Fotos, die Worte und die Aufnahmeorte darin. Was du in „Alltag“ sendest, enthält keinen genauen Ort. Mit wem du teilst, entscheidest du.
+Teilst du ein Kapitel, sieht die andere Person die Fotos, die Worte und die Aufnahmeorte darin. Was du in „Alltag“ sendest, enthält deinen Namen in Moments und den Ortsnamen, aber keinen genauen Standort. Mit wem du teilst, entscheidest du.
 
 ### Ortsnamen und Wetter
 
-Für einen Ortsnamen sendet Moments den Aufnahmeort an Apple. Für das Wetter des Tages sendet es nur den ungefähren Ort (etwa 10 km) und das Datum. Das Wetter kannst du in den Einstellungen ausschalten.
+Für einen Ortsnamen sendet Moments den Aufnahmeort an Apple. Suchst du einen Ort, erhält Apple deine Eingabe. Für das Wetter des Tages sendet es nur den ungefähren Ort (etwa 10 km) und das Datum. Das Wetter kannst du in den Einstellungen ausschalten.
 
 ### KI
 
-Verbindest du einen KI-Dienst, erhält er eure Worte, Kapitelnamen, Daten und Ortsnamen. Um ein Titelbild auszuwählen oder einen Film zu zeichnen, erhält er auch verkleinerte Fotos, für einen Film auch, wer darauf ist. KI kannst du in den Einstellungen ausschalten.
+Verbindest du einen KI-Dienst, erhält er eure Worte, Kapitelnamen, Daten, Ortsnamen und Angaben zu einem Kapitel, etwa wie weit es von zu Hause weg war und was die Fotos zeigen. Um ein Titelbild auszuwählen oder einen Film zu zeichnen, erhält er auch verkleinerte Fotos, für einen Film auch, wer darauf ist. KI kannst du in den Einstellungen ausschalten.
+
+### Film-Relais
+
+Auf dem Mac kannst du ein Relais für Kapitelfilme verbinden. Für einen Film erhalten das Relais und seine KI die Fotos des Kapitels verkleinert, einige davon recht groß, dazu die Worte, Daten und Orte, die ungefähre Route und wer auf den Fotos ist. Das Relais gehört der Person, die es eingerichtet hat. Der KI-Schalter schaltet es nicht aus; trenne es in den Einstellungen.
 
 ### Diagnose
 
-„Diagnose senden“ zeigt dir alles, bevor du es an uns sendest. Es enthält keine Fotos und keine deiner Erinnerungen. Wir bewahren es an einem nicht öffentlichen Ort bei GitHub auf.
+„Diagnose senden“ zeigt dir alles, bevor du es an uns sendest. Es enthält keine Fotos und keine deiner Erinnerungen. Es kommt über unseren eigenen Server, der deine IP-Adresse sieht, und wir bewahren es an einem nicht öffentlichen Ort bei GitHub auf.
 
 ### TestFlight
 
@@ -71,7 +79,7 @@ Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht
 
 ### Daten löschen
 
-Lösche Fotos und Worte in Moments oder lösche in den iCloud-Einstellungen alles, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns.
+Fotos und Worte kannst du in Moments löschen. Um alles zu entfernen, lösche Moments von allen Geräten und den Mediathek-Ordner auf dem Mac, danach in den iCloud-Einstellungen, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns.
 
 ### Kontakt
 
@@ -83,19 +91,23 @@ Moments 没有广告，也不跟踪你。照片、文字和人物信息放在你
 
 ### 共享
 
-你共享一个篇章，对方就能看到里面的照片、文字和拍摄地点。发到日常的内容不带准确的位置。和谁共享，由你决定。
+你共享一个篇章，对方就能看到里面的照片、文字和拍摄地点。发到日常的照片会带上你在 Moments 里的名字和地名，不带准确的位置。和谁共享，由你决定。
 
 ### 地名和天气
 
-查地名时，Moments 会把照片的位置发给苹果。查当天天气时，只发大概位置（约 10 公里）和日期。天气可以在设置里关掉。
+查地名时，Moments 会把照片的位置发给苹果。你搜索地点时，苹果会收到你输入的字。查当天天气时，只发大概位置（约 10 公里）和日期。天气可以在设置里关掉。
 
 ### AI
 
-你接上 AI 服务以后，它会收到你们写的文字、篇章名、日期和地名。挑封面或画动画时，还会收到缩小的照片；画动画时，也会收到照片里有谁。AI 可以在设置里关掉。
+你接上 AI 服务以后，它会收到你们写的文字、篇章名、日期、地名，还有篇章的一些情况，比如离家多远、照片大概拍了什么。挑封面或画动画时，还会收到缩小的照片；画动画时，也会收到照片里有谁。AI 可以在设置里关掉。
+
+### 动画中转站
+
+在 Mac 上可以连接做篇章动画的中转站。做动画时，中转站和它用的 AI 会收到这个篇章缩小的照片（有些仍然比较大）、文字、日期和地点、大概的路线，以及照片里有谁。中转站由设好它的人管理。关掉 AI 不会断开它，要在设置里断开。
 
 ### 诊断信息
 
-点「发送诊断」时，你会先看到全部内容，再决定要不要发给我们。里面没有照片，也没有你写的回忆。我们把它存在 GitHub 上一个不公开的地方。
+点「发送诊断」时，你会先看到全部内容，再决定要不要发给我们。里面没有照片，也没有你写的回忆。它经过我们自己的服务器，服务器会看到你的 IP 地址；我们把它存在 GitHub 上一个不公开的地方。
 
 ### TestFlight
 
@@ -107,6 +119,6 @@ Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 
 
 ### 删除数据
 
-你可以在 Moments 里删除照片和文字，也可以在 iCloud 设置里删除 Moments 存的全部内容。想删掉发给我们的诊断信息，就写信给我们。
+你可以在 Moments 里删除照片和文字。想全部删掉，先从所有设备上删除 Moments，也删掉 Mac 上的资料库文件夹，再到 iCloud 设置里删除 Moments 存的内容。想删掉发给我们的诊断信息，就写信给我们。
 
 ### 联系我们

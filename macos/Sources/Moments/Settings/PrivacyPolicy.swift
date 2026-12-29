@@ -24,19 +24,23 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Sharing"),
-                text: String(localized: "When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries no exact place. You decide who you share with.", table: "Settings")
+                text: String(localized: "When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries your name in Moments and the name of the place, but no exact location. You decide who you share with.", table: "Settings")
             ),
             Part(
                 title: String(localized: "Place names and weather", table: "Settings"),
-                text: String(localized: "To find a place name, Moments sends the photo’s location to Apple. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings.", table: "Settings")
+                text: String(localized: "To find a place name, Moments sends the photo’s location to Apple. If you search for a place, Apple receives the words you type. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings.", table: "Settings")
             ),
             Part(
                 title: String(localized: "AI", table: "Settings"),
-                text: String(localized: "If you connect an AI service, it receives the words you two wrote, chapter names, dates and place names. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings.", table: "Settings")
+                text: String(localized: "If you connect an AI service, it receives the words you two wrote, chapter names, dates, place names and facts about a chapter, such as how far it was from home and what its photos show. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings.", table: "Settings")
+            ),
+            Part(
+                title: String(localized: "Film relay", table: "Settings"),
+                text: String(localized: "On the Mac you can connect a relay for chapter films. For a film, the relay and its AI receive the chapter’s photos in smaller copies, some of them large, its words, its dates and places, a rough route and who is in the photos. The relay belongs to whoever set it up. The AI switch does not turn it off; disconnect it in Settings.", table: "Settings")
             ),
             Part(
                 title: String(localized: "Diagnostics"),
-                text: String(localized: "“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. We keep it in a private place on GitHub.", table: "Settings")
+                text: String(localized: "“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. It reaches us through our own server, which sees your IP address, and we keep it in a private place on GitHub.", table: "Settings")
             ),
             Part(
                 title: String(localized: "TestFlight", table: "Settings"),
@@ -48,7 +52,7 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Deleting your data", table: "Settings"),
-                text: String(localized: "Delete photos and words in Moments, or delete everything Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.", table: "Settings")
+                text: String(localized: "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and its library folder on the Mac, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.", table: "Settings")
             ),
             Part(title: String(localized: "Contact", table: "Settings"), text: contact),
         ]
