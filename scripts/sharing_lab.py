@@ -2725,7 +2725,7 @@ class FriendTapScenario(FriendLinkScenario):
     core = ("invited", "asking")
     beside = ("closed",)
     needed = {"ready", "clean", "invited"}
-    tap_wait = 60.0
+    tap_wait = 100.0
 
     def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
         return [
@@ -2737,28 +2737,38 @@ class FriendTapScenario(FriendLinkScenario):
             ("closed", "The same with a link that takes no requests / 不允许申请的链接", self.step_tap_closed),
         ]
 
-    # Set by run_scenario: gives a link to macOS in that role's session.
-    open_link: Callable[[str, str], str] | None = None
+    # Set by run_scenario: asks a role's helper (`openlink`, `checklink`, `closelinks`).
+    helper: Callable[[str, str, str], str] | None = None
 
     def tap(self, what: str) -> tuple[bool, str]:
         """Whether Moments was handed the link, and what showed up. Moments
         refuses the probe's chapters, which its status then says; it starts
         again before, so that an earlier refusal is not taken for this one."""
-        if self.open_link is None or self.reopen is None:
+        if self.helper is None or self.reopen is None:
             raise LabError("UNCLEAR: this run cannot open links (use `run`)")
         self.reopen(self.partner)
         self.wait_phase(self.partner, {"notShared"}, timeout=120)
         if self.partner.send("ping").get("joining") is not None:
             raise LabError("UNCLEAR: Moments was already joining something")
-        said = [line for line in self.open_link("partner", self.url).splitlines() if line != "ok"]
-        if "open: 0" not in said:
-            raise LabError(f"UNCLEAR: macOS did not take the link: {'; '.join(said)}")
+        said = self.helper("partner", "openlink", self.url)
+        if "open: 0" not in said.splitlines():
+            raise LabError(f"UNCLEAR: macOS did not take the link: {said}")
         deadline = self.clock() + self.tap_wait
         while (got := self.partner.send("ping").get("joining") is not None) is False and self.clock() < deadline:
             self.sleep(self.poll)
+        # Raises when another copy of Moments got it instead.
+        said = self.helper("partner", "checklink", "").splitlines()
         self.report.rounds.append({"case": what, "handedToMoments": got, "said": said})
         shown = ", ".join(line.removeprefix("new window: ") for line in said if line.startswith("new window: "))
         return got, f"{what}: Moments got it: {got}, new windows of: {shown or 'nobody'}"
+
+    def cleanup(self) -> None:
+        super().cleanup()
+        if self.helper is not None:
+            try:
+                self.helper("partner", "closelinks", "")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"the test user's list of apps was not put back: {error}")
 
     def step_invited(self) -> str:
         self.invitation = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
@@ -4279,10 +4289,6 @@ class Lab:
         library and sync state as they are."""
         self.ask(role, "reopen", timeout=180)
 
-    def open_link(self, role: str, url: str) -> str:
-        """Hands a share link to macOS in that test user, as a click does."""
-        return self.ask(role, "openlink", url, timeout=150)
-
     def switch_profile(self, role: str, profile: str) -> None:
         """Switches a test user between saved 'phone' (-MomentsPhonePushOnly)
         and 'mac' lab profiles on the same Apple Account."""
@@ -4829,7 +4835,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                         # `scenario` runs against the apps already listening.
                         start_empty=start_empty if launch else None)
         if isinstance(scenario, FriendTapScenario) and launch:
-            scenario.open_link = lab.open_link
+            scenario.helper = lambda role, request, argument: lab.ask(role, request, argument, timeout=180)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)

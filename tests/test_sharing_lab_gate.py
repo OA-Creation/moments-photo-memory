@@ -738,8 +738,15 @@ class FriendTapTests(unittest.TestCase):
                                          clock=lambda: cloud.now, sleep=sleep)
         taps = []
 
-        def open_link(role, url):
+        self.asked = []
+
+        def helper(role, request, url):
             self.assertEqual(role, 'partner')
+            self.asked.append(request)
+            if request == 'checklink' and 'stray-later' in faults:
+                raise lab.LabError('partner helper, checklink: error: macOS started another copy of Moments')
+            if request != 'openlink':
+                return 'ok' if partner.joining or request == 'closelinks' else 'new window: CloudSharingUI\nok'
             taps.append(url)
             if 'other-copy' in faults:
                 raise lab.LabError('partner helper, openlink: error: macOS would open another copy of Moments')
@@ -750,9 +757,9 @@ class FriendTapTests(unittest.TestCase):
             if works and (invited or 'invited-only' not in faults):
                 partner.joining = 'failed'
                 return 'open: 0\nok'
-            return 'open: 0\nnew window: CloudSharingUI\nok'
+            return 'open: 0\nok'
         if connected:
-            scenario.open_link = open_link
+            scenario.helper = helper
         report = scenario.run()
         return {s.name: s for s in report.steps}, report.notes[0]
 
@@ -766,8 +773,9 @@ class FriendTapTests(unittest.TestCase):
         self.assertIn('CloudSharingUI', steps['asking'].detail)
 
     def test_what_proves_nothing_is_unclear(self):
-        for fault in ('nothing-opens', 'breaks-later', 'other-copy', 'open-fails', 'stale-status'):
+        for fault in ('nothing-opens', 'breaks-later', 'other-copy', 'open-fails', 'stale-status', 'stray-later'):
             _, verdict = self.run_with(fault)
+            self.assertEqual(self.asked[-1], 'closelinks', fault)
             self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), f'{fault}: {verdict}')
         self.assertTrue(self.run_with(connected=False)[1].startswith('FACTS NOT ALL CLEAR'))
 

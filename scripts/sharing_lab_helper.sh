@@ -28,6 +28,7 @@ BUNDLE_ID="com.momentsphotomemory.Moments"
 LABEL="com.momentsphotomemory.sharing-lab-helper"
 LAB_HOME="$HOME/Library/Application Support/Moments Sharing Lab"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LINKS="$LAB_HOME/links"
 LSREGISTER="${MOMENTS_LAB_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 usage() {
@@ -303,12 +304,12 @@ save_crashes() {
 
 # The Moments that macOS would open for a share link in this user.
 chosen_app() {
-  osascript -l JavaScript -e "ObjC.import('AppKit'); const u = \$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$BUNDLE_ID'); u.isNil() ? '' : ObjC.unwrap(u.path)" 2>/dev/null
+  limited osascript -l JavaScript -e "ObjC.import('AppKit'); const u = \$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$BUNDLE_ID'); u.isNil() ? '' : ObjC.unwrap(u.path)" 2>/dev/null
 }
 
 # Which programs show a window in this session: names of programs only.
 window_owners() {
-  osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const all = ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(1, 0))); [...new Set(all.map(w => w.kCGWindowOwnerName))].sort().join('\\n')" 2>/dev/null \
+  limited osascript -l JavaScript -e "ObjC.import('CoreGraphics'); const all = ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(1, 0))); [...new Set(all.map(w => w.kCGWindowOwnerName))].sort().join('\\n')" 2>/dev/null \
     || echo "(windows unknown)"
 }
 
@@ -323,57 +324,94 @@ other_copies() {
   done
 }
 
-# Hands a share link to macOS in this user, as a click on it does, and says
-# what showed up. macOS picks the app by its identifier, so it could start
-# the released Moments in /Applications: this user's own list of apps first
-# forgets every other copy (the files stay, and the list gets them back),
-# and nothing is opened while macOS would still choose another one.
+# Runs a command for at most 20 s: these talk to macOS, and one that never
+# came back would block every later request.
+limited() {
+  local pid watch code
+  "$@" &
+  pid=$!
+  ( i=0; while [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done; kill -KILL "$pid" ) >/dev/null 2>&1 &
+  watch=$!
+  wait "$pid" 2>/dev/null
+  code=$?
+  kill "$watch" >/dev/null 2>&1
+  wait "$watch" 2>/dev/null
+  return "$code"
+}
+
+# Stops any other copy of Moments while links are being tried, and
+# remembers that there was one.
+watch_copies() {
+  local strays
+  [ -f "$LINKS/forgotten" ] || return 0
+  strays="$(other_copies)"
+  [ -n "$strays" ] || return 0
+  touch "$LINKS/stray"
+  # shellcheck disable=SC2086
+  kill -KILL $strays >/dev/null 2>&1
+  return 0
+}
+
+# Hands a share link to macOS in this user, as a click on it does. macOS
+# picks the app by its identifier, so it could start the released Moments in
+# /Applications: this user's own list of apps first forgets every other copy
+# (the files stay), and nothing is opened while macOS would still choose
+# another one. The list gets them back in `close_links`, once no link can
+# still be on its way; until then `serve` watches for another copy.
 open_link() {
-  local url="$1" ours="$HOME/MomentsLab.noindex/Moments.app" seconds="${MOMENTS_LAB_LINK_WAIT:-40}"
-  local chosen forgotten="" before after code strays path had_safari i=0
+  local url="$1" ours="$HOME/MomentsLab.noindex/Moments.app" chosen code i=0
   local shape='^https://(www\.)?icloud\.com(\.cn)?/share/[A-Za-z0-9_#%.~-]+$'
   if ! [[ "$url" =~ $shape ]]; then
     echo "error: not a share link"
     return
   fi
   [ -n "$(app_pid)" ] || { echo "error: Moments is not running in this user"; return; }
+  mkdir -p "$LINKS"
+  touch "$LINKS/forgotten"
   chosen="$(chosen_app)"
   while [ -n "$chosen" ] && [ "$chosen" != "$ours" ] && [ "$i" -lt 5 ]; do
-    "$LSREGISTER" -u "$chosen" >/dev/null 2>&1 || true
-    forgotten="$forgotten$chosen
-"
+    # Written down first, so that it comes back whatever happens next.
+    printf '%s\n' "$chosen" >> "$LINKS/forgotten"
+    limited "$LSREGISTER" -u "$chosen" >/dev/null 2>&1
     i=$((i + 1))
     chosen="$(chosen_app)"
   done
-  if [ "$chosen" = "$ours" ] && [ -z "$(other_copies)" ]; then
-    before="$(window_owners)"
-    had_safari="$(pgrep -U "$(id -u)" -x Safari | head -n 1)"
-    open "$url" >/dev/null 2>&1
-    code=$?
-    i=0
-    while [ "$i" -lt "$seconds" ]; do
-      sleep 1
-      i=$((i + 1))
-      strays="$(other_copies)"
-      # shellcheck disable=SC2086
-      [ -n "$strays" ] && { kill -KILL $strays; break; }
-    done
-    after="$(window_owners)"
-    [ -z "$had_safari" ] && pkill -TERM -U "$(id -u)" -x Safari >/dev/null 2>&1
-  fi
-  printf '%s' "$forgotten" | while IFS= read -r path; do
-    if [ -n "$path" ]; then "$LSREGISTER" -f "$path" >/dev/null 2>&1 || true; fi
-  done
-  if [ -z "${code:-}" ]; then
-    echo "error: macOS would open another copy of Moments (${chosen:-none found}); nothing was opened"
+  watch_copies
+  if [ "$chosen" != "$ours" ] || [ -f "$LINKS/stray" ]; then
+    echo "error: macOS would open another copy of Moments, or one was running; nothing was opened"
     return
   fi
-  if [ -n "$strays" ]; then
+  pgrep -U "$(id -u)" -x Safari >/dev/null 2>&1 || touch "$LINKS/no-safari"
+  window_owners | sort > "$LINKS/windows"
+  limited open "$url" >/dev/null 2>&1
+  code=$?
+  echo "open: $code"
+  echo "ok"
+}
+
+# What showed up since the link was opened, or that another copy started.
+check_link() {
+  watch_copies
+  if [ -f "$LINKS/stray" ]; then
     echo "error: macOS started another copy of Moments, which was stopped at once"
     return
   fi
-  echo "open: $code"
-  comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) | sed 's/^/new window: /'
+  if [ -f "$LINKS/windows" ]; then
+    window_owners | sort | comm -13 "$LINKS/windows" - | sed 's/^/new window: /'
+  fi
+  echo "ok"
+}
+
+# After the last link: the browser it may have opened closes, and this
+# user's list of apps gets the other copies back.
+close_links() {
+  local path
+  [ -f "$LINKS/forgotten" ] || { echo "ok"; return; }
+  [ -f "$LINKS/no-safari" ] && pkill -TERM -U "$(id -u)" -x Safari >/dev/null 2>&1
+  while IFS= read -r path; do
+    if [ -n "$path" ]; then limited "$LSREGISTER" -f "$path" >/dev/null 2>&1; fi
+  done < "$LINKS/forgotten"
+  rm -rf "$LINKS"
   echo "ok"
 }
 
@@ -395,6 +433,7 @@ serve() {
     mkdir -p "$control" 2>/dev/null || true
     problem="$(lab_problem)"
     beat "$role" "$problem"
+    watch_copies
     for request in "$control"/*.request; do
       [ -e "$request" ] || continue
       base="$(basename "$request" .request)"
@@ -411,9 +450,11 @@ serve() {
           launch) result="$(launch_app "$role" "$argument" 2>&1)" ;;
           reopen) result="$(reopen_app "$role" "$argument" 2>&1)" ;;
           switch) result="$(switch_app "$role" "$argument" 2>&1)" ;;
-          quit) result="$(quit_app 2>&1)" ;;
+          quit) result="$(quit_app 2>&1; close_links >/dev/null 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
           openlink) result="$(open_link "$argument" 2>&1)" ;;
+          checklink) result="$(check_link 2>&1)" ;;
+          closelinks) result="$(close_links 2>&1)" ;;
           crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;
           *) result="error: unknown request $name" ;;
         esac

@@ -2854,29 +2854,46 @@ class HelperScriptTests(unittest.TestCase):
                          ' *) cat "$STUB/chosen" ;; esac',
             'open': 'echo "open $*" >> "$STUB/calls"; echo 4242 > "$STUB/running"; case "$1" in https*) touch "$STUB/opened"; esac',
             'lsregister': f'echo "lsregister $*" >> "$STUB/calls"; [ "$1" = -u ] && [ ! -f "$STUB/stuck" ] && echo "{ours}" > "$STUB/chosen"; true',
-            'ps': 'true',
+            'ps': '[ -f "$STUB/stray" ] && echo "99999999 $(id -u) /Applications/Moments.app/Contents/MacOS/Moments"; true',
             'pgrep': 'case "$*" in *Safari*) ;; *) [ -f "$STUB/running" ] && cat "$STUB/running" ;; esac; true',
         }.items():
             path = self.stub / 'bin' / name
             path.write_text('#!/bin/bash\n' + body + '\n')
             path.chmod(0o755)
         (self.stub / 'chosen').write_text(released + '\n')
-        self.serve(MOMENTS_LAB_LSREGISTER=str(self.stub / 'bin/lsregister'), MOMENTS_LAB_LINK_WAIT='1')
+        self.serve(MOMENTS_LAB_LSREGISTER=str(self.stub / 'bin/lsregister'))
         self.beat()
         link = 'https://www.icloud.com/share/0abcDEF_-1#Synthetic_chapter'
         self.assertEqual(self.ask('openlink', link), 'error: Moments is not running in this user')
         self.assertEqual(self.ask('launch'), 'ok')
         for bad in ('', 'https://example.invalid/share/0a', 'file:///etc/hosts', link + ' -a Mail', '-a', link + '\n-a'):
             self.assertEqual(self.ask('openlink', bad), 'error: not a share link', bad)
-        self.assertEqual(self.ask('openlink', link), 'open: 0\nnew window: SharingUI\nok')
-        calls = (self.stub / 'calls').read_text().splitlines()
-        self.assertEqual([c for c in calls if 'lsregister' in c or 'https' in c],
-                         [f'lsregister -u {released}', f'open {link}', f'lsregister -f {released}'])
+        self.assertEqual(self.ask('openlink', link), 'open: 0\nok')
+        self.assertEqual(self.ask('checklink'), 'new window: SharingUI\nok')
+
+        def seen():
+            return [c for c in (self.stub / 'calls').read_text().splitlines() if 'lsregister' in c or 'https' in c]
+        # The other copy stays off the list until the links are over.
+        self.assertEqual(seen(), [f'lsregister -u {released}', f'open {link}'])
+        self.assertEqual(self.ask('closelinks'), 'ok')
+        self.assertEqual(seen()[2:], [f'lsregister -f {released}'])
+        # A copy that starts late is noticed, also between two requests.
+        (self.stub / 'chosen').write_text(released + '\n')
+        self.assertEqual(self.ask('openlink', link), 'open: 0\nok')
+        (self.stub / 'stray').touch()
+        time.sleep(0.6)
+        (self.stub / 'stray').unlink()
+        self.assertIn('started another copy', self.ask('checklink'))
+        self.assertIn('nothing was opened', self.ask('openlink', link))
+        # Quitting puts the list right too, should the script have died.
+        self.assertEqual(self.ask('quit'), 'ok')
+        self.assertEqual(seen()[-1], f'lsregister -f {released}')
+        self.assertEqual(self.ask('launch'), 'ok')
         # macOS keeps choosing the released app: nothing is opened.
         (self.stub / 'chosen').write_text(released + '\n')
         (self.stub / 'stuck').touch()
         self.assertIn('nothing was opened', self.ask('openlink', link))
-        self.assertEqual(sum('https' in c for c in (self.stub / 'calls').read_text().splitlines()), 1)
+        self.assertEqual(sum('https' in c for c in (self.stub / 'calls').read_text().splitlines()), 2)
 
     def test_serve_reopens_moments_with_its_library_as_it_is(self):
         self.mark.parent.mkdir(parents=True)
