@@ -397,6 +397,37 @@ class FriendDeleteTests(unittest.TestCase):
         self.expect('edits-lost', 'NOT ALL CLEAR', 'controls', 'was not saved')
         self.expect('delete-fails', 'NOT ALL CLEAR', 'controls', 'could not delete')
 
+    def test_a_failed_read_or_answer_hides_no_revival(self):
+        def reads_fail(scenario):
+            send = scenario.partner.send
+
+            def failing(op, **args):
+                if op == 'gateRead' and 'hold' not in args and scenario.sent_old:
+                    raise lab.LabError('partner gateRead: no answer within 180 s')
+                return send(op, **args)
+            scenario.partner.send = failing
+            scenario.sent_old, edit = False, scenario.edit
+
+            def noted(device, text, marker):
+                scenario.sent_old = text == 'an old edit'
+                return edit(device, text, marker)
+            scenario.edit = noted
+        _, steps, verdict = self.run_with('revives', broken=reads_fail)
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('accepted', steps['old-edit'].detail)
+
+        def answers_lost(scenario):
+            scenario.stale_limit = 30
+            for device in (scenario.owner, scenario.partner):
+                def losing(op, send=device.send, **args):
+                    answer = send(op, **args)
+                    if args.get('editText') == 'an old edit' and answer['request']['whole'] == 0:
+                        raise lab.LabError('gateSave: no answer within 180 s')
+                    return answer
+                device.send = losing
+        _, steps, verdict = self.run_with('revives', broken=answers_lost)
+        self.assertIn('appeared later', steps['late'].detail)
+
     def test_a_broken_round_leaves_the_gate_usable(self):
         def broken(scenario):
             make, count = scenario.both, [0]
@@ -515,7 +546,7 @@ class LinkApp:
         if self.name == 'owner':
             return not share['ended']
         if share['ended']:
-            return 'reads-after-end' in faults
+            return 'members-read-after-end' in faults and share['was in']
         return (share['member'] == 'in' or 'early' in faults and share['member'] == 'approved'
                 or 'reads-while-waiting' in faults and share['asked'] is not None
                 or 'reads-after-refusal' in faults and share['refused']
@@ -550,11 +581,13 @@ class LinkApp:
         if op == 'askList':
             return self.describe(share)
         if op == 'askStop':
-            share['ended'], share['member'] = True, None
+            share['ended'], share['was in'], share['member'] = True, share['member'] == 'in', None
             return {}
         if op == 'gateRead':
             return {'records': [{'name': n, 'text': 'x'} for n in share['records']]}
         if op == 'askAccess':
+            if 'reads-throw' in faults:
+                raise lab.LabError('partner askAccess: no answer within 180 s')
             if 'offline-reads' in faults:
                 return {'listed': False, 'readCode': 4}
             if self.reads(share):
@@ -569,9 +602,15 @@ class LinkApp:
             return {'lookedAt': 4 if 'offline-links' in faults else 11}
         if op == 'askRequest':
             if 'not-taken' in faults:
+                return {'whole': 2, 'share': 15}
+            if 'account-away' in faults or 'busy-once-closed' in faults and not share['requests']:
+                return {'whole': 36 if 'account-away' in faults else 7, 'share': None}
+            cloud.asks = getattr(cloud, 'asks', 0) + 1
+            if 'refused-once' in faults and cloud.asks == 1:
                 return {'whole': 15, 'share': 15}
             if share['requests'] and not share['ended'] or 'asks-anyway' in faults:
-                share['asked'] = cloud.now + 20
+                # The first takes long: later ones must not shorten the wait.
+                share['asked'] = cloud.now + (20 if share['requests'] and cloud.asks > 1 else 200)
             return {'whole': 0, 'share': 0}
         if op == 'askAnswer':
             assert args['gate'] == ('untold' if 'untold' in faults else 'gate-of-partner')
@@ -599,7 +638,7 @@ class FriendLinkTests(unittest.TestCase):
         return report, {s.name: s for s in report.steps}, report.notes[0]
 
     def test_a_link_that_keeps_strangers_out_passes(self):
-        for faults in ((), ('untold',), ('early',)):
+        for faults in ((), ('untold',), ('early',), ('refused-once',)):
             report, steps, verdict = self.run_with(*faults)
             self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
             self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
@@ -613,17 +652,27 @@ class FriendLinkTests(unittest.TestCase):
                                    ('opens-for-all', 'uninvited', 'let in somebody'),
                                    ('reads-while-waiting', 'ask', 'can be read'),
                                    ('reads-after-refusal', 'refuse', 'can be read'),
-                                   ('not-taken', 'ask', 'was not taken'),
+                                   ('not-taken', 'ask', 'refuses the request'),
                                    ('asks-anyway', 'closed', 'a request arrived'),
-                                   ('approved-stays-out', 'approve', 'cannot read'),
-                                   ('reads-after-end', 'stop', 'can still be read')):
+                                   ('members-read-after-end', 'stop', 'can still be read')):
             _, steps, verdict = self.run_with(fault)
             self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), f'{fault}: {verdict}')
             self.assertEqual(steps[step].status, 'failed', f'{fault}: {steps[step].detail}')
             self.assertIn(words, steps[step].detail, fault)
 
+    def test_a_failed_read_hides_no_open_door(self):
+        _, steps, verdict = self.run_with('opens-for-all', 'reads-throw')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('let in somebody', steps['uninvited'].detail)
+
+    def test_the_wait_without_requests_is_longer_than_the_longest(self):
+        _, steps, _ = self.run_with('asks-anyway')
+        self.assertIn('after 2', steps['ask'].detail)
+        self.assertEqual(steps['closed'].status, 'failed')
+
     def test_what_proves_nothing_is_not_green(self):
-        for fault, step in (('offline-links', 'uninvited'), ('offline-reads', 'uninvited'), ('never-arrives', 'ask'),
+        for fault, step in (('offline-links', 'uninvited'), ('approved-stays-out', 'approve'), ('approved-stays-out', 'stop'),
+                            ('account-away', 'ask'), ('busy-once-closed', 'closed'), ('never-arrives', 'closed'), ('offline-reads', 'uninvited'), ('never-arrives', 'ask'),
                             ('old-macos', 'chapter')):
             _, steps, verdict = self.run_with(fault)
             self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), f'{fault}: {verdict}')

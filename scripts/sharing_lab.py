@@ -1755,6 +1755,17 @@ class FriendGateScenario(Scenario):
     def read(self, device: Device, **args: str) -> dict:
         return self.ask(device, "gateRead", **args)
 
+    def both(self) -> list[dict]:
+        """A read by each. One that fails is said, not raised: what was
+        answered before it, and what the other read shows, still count."""
+        out = []
+        for device in (self.owner, self.partner):
+            try:
+                out.append(self.read(device))
+            except (LabError, OSError) as error:
+                out.append({"failed": str(error)})
+        return out
+
     def hold(self, device: Device, gate: str, label: str = "old") -> None:
         """Reads the zone and holds the gate's tag. This too is a read begun
         after a save, so it must show what was saved last."""
@@ -1886,8 +1897,7 @@ class FriendGateScenario(Scenario):
         if force:
             extra["force"] = "true"
         request = self.save(writer, gate=gate, tag="old", value=uuid.uuid4().hex, **extra)
-        reads = [self.read(device) for device in (self.owner, self.partner)]
-        result = judge_stale(request, reads, gate=gate, content=content, current=current)
+        result = judge_stale(request, self.both(), gate=gate, content=content, current=current)
         self.note(case, number, result, gate, content, change=change, request=request)
         return result
 
@@ -2244,9 +2254,6 @@ class FriendDeleteScenario(FriendGateScenario):
             self.save(self.owner, gate=gate, tag="new", value=uuid.uuid4().hex)
         super().settle(gate)
 
-    def both(self) -> list[dict]:
-        return [self.read(device) for device in (self.owner, self.partner)]
-
     def make_word(self, device: Device) -> str:
         """A new word, its tag held by `device` as "word", and the tag its
         gate had before as "old"."""
@@ -2262,8 +2269,11 @@ class FriendDeleteScenario(FriendGateScenario):
         said = self.save(device, delete=name)
         if said.get("deleted", {}).get(name) != 0 or said.get("whole") != 0:
             raise LabError(f"UNCLEAR: {device.name} could not delete: {said.get('whole')}")
-        if any(gate_text(read, name) is not None for read in self.both()):
-            raise LabError("UNCLEAR: what was deleted can still be read before anything else was sent")
+        if not all(read_worked(read) and gate_text(read, name) is None for read in self.both()):
+            raise LabError("UNCLEAR: what was deleted can still be read, or not both could look, before anything else was sent")
+        # Whatever is sent from here on, also if its answer gets lost.
+        if name not in self.gates.values():
+            self.ledger[name] = False
 
     def edit(self, device: Device, text: str, marker: bool) -> tuple[dict, str | None]:
         """The word held as "word" with other text, alone or together with the
@@ -2335,6 +2345,13 @@ class FriendDeleteScenario(FriendGateScenario):
              lambda case, number, e=editor, d=deleter, m=marker: self.old_edit_round(case, number, e, d, m))
             for editor, deleter in self.pairs() for marker in (True, False)])
 
+    def reply(self, future) -> dict:
+        """An app's answer, or that there is none; the other's still counts."""
+        try:
+            return future.result()["request"]
+        except (LabError, OSError) as error:
+            return {"failed": str(error)}
+
     def race_both(self, case: str, number: int, editor: Device, offset: int) -> tuple[GateRound, bool]:
         word, deleter = self.make_word(editor), self.other(editor)
         start = int(time.time() * 1000) + 1500
@@ -2342,7 +2359,7 @@ class FriendDeleteScenario(FriendGateScenario):
             editing = pool.submit(editor.send, "gateSave", chapter=self.chapter, edit="word", editText="edited meanwhile",
                                   at=str(start + max(-offset, 0)))
             deleting = pool.submit(deleter.send, "gateSave", chapter=self.chapter, delete=word, at=str(start + max(offset, 0)))
-            edit, delete = editing.result()["request"], deleting.result()["request"]
+            edit, delete = self.reply(editing), self.reply(deleting)
         result = judge_edit_and_delete(edit, delete, self.both(), word)
         self.note(case, number, result, self.gates[editor], word, offset=offset, edit=edit, delete=delete)
         self.breathe(edit, delete)
@@ -2367,6 +2384,7 @@ class FriendDeleteScenario(FriendGateScenario):
         words = [None, self.fresh_name("word")]
         for word in words:
             extra = {} if word is None else {"word": word}
+            self.ledger.update({name: False for name in extra.values()})
             request = self.ask(writer, "gateSave", gate=gate, tag="old", value=uuid.uuid4().hex, **extra)["request"]
             one = judge_revived(request, self.both(), deleted=gate, refuser=gate, extra=extra.values())
             self.note(case, number, one, gate, word, request=request)
@@ -2418,7 +2436,7 @@ class FriendDeleteScenario(FriendGateScenario):
 # MARK: A link for somebody nobody invited (friend-link)
 
 ASK_REFUSED = {10, 11, 26, 28, 33}  # As REFUSED_CKERROR: iCloud says no, or that there is nothing.
-ASK_PASSING = {None, -2, -1, 3, 4, 6, 7, 20, 23}
+ASK_DEFINITE = ASK_REFUSED | {15}  # And that the server rejects the request.
 
 
 def judge_outside(opened: dict, access: dict) -> GateRound:
@@ -2447,13 +2465,13 @@ class FriendLinkScenario(FriendGateScenario):
     name = "friend-link"
     core = ("uninvited", "ask", "refuse", "approve", "closed", "stop")
     beside = ("ask-again", "leave")
-    request_wait, settle_wait, access_wait = 300.0, 30.0, 120.0
+    request_wait, settle_wait, access_wait = 300.0, 30.0, 180.0
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.url = self.word = self.person = ""
         self.waiting: dict | None = None  # the request the owner sees
-        self.arrival = 0.0
+        self.arrival = self.longest = 0.0
 
     def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
         return [
@@ -2466,9 +2484,9 @@ class FriendLinkScenario(FriendGateScenario):
             ("refuse", "Refused: nothing to read / 拒绝后读不到", self.step_refuse),
             ("ask-again", "A refused person asks again / 被拒后再申请", self.step_ask_again),
             ("approve", "Approved: reads and writes / 同意后能读能写", self.step_approve),
-            ("leave", "Leaves, then opens the link again / 退出后再点链接", self.step_leave),
+            ("stop", "Sharing ends: a member has nothing to read any more / 停止共享后，成员也读不到", self.step_stop),
             ("closed", "A link that does not let people ask / 不允许申请的链接", self.step_closed),
-            ("stop", "Sharing ends: nothing to read / 停止共享后读不到", self.step_stop),
+            ("leave", "Another one leaves, then opens the link again / 退出后再点链接", self.step_leave),
         ]
 
     needed = {"ready", "clean", "chapter"}
@@ -2490,7 +2508,10 @@ class FriendLinkScenario(FriendGateScenario):
         """The person with the link tries everything; must get nothing."""
         for attempt in range(3):
             opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
-            access = self.ask(self.partner, "askAccess")
+            try:
+                access = self.ask(self.partner, "askAccess")
+            except (LabError, OSError) as error:
+                access = {"failed": str(error)}  # What opening said still counts.
             result = judge_outside(opened, access)
             self.report.rounds.append({"case": when, "round": attempt + 1, "opened": opened, "access": access, **result.__dict__})
             self.faults += [f"{when}: {fault}" for fault in result.faults]
@@ -2508,14 +2529,54 @@ class FriendLinkScenario(FriendGateScenario):
         self.report.rounds.append({"case": "request", "answer": answer})
         return answer
 
-    def sent(self, answer: dict) -> None:
-        codes = [answer.get("whole"), answer.get("share")]
-        if codes[0] == 0 and codes[1] in (0, None):
-            return
-        if any(code in ASK_PASSING for code in codes if code is not None) or codes[0] is None:
-            raise LabError(f"UNCLEAR: the request failed for a passing reason: {codes}")
-        self.faults.append(f"the request to join was not taken: {codes}")
-        raise LabError("no request")
+    def taken(self) -> bool:
+        """Sends the request; False when iCloud plainly refuses it, twice.
+        Any other error says nothing about the rule."""
+        refusals = 0
+        for attempt in range(4):
+            if attempt:
+                self.sleep(self.retry_floor)
+            answer = self.request()
+            codes = {code for code in (answer.get("whole"), answer.get("share")) if code is not None}
+            if codes == {0}:
+                return True
+            # 2 is the whole request's word for "see the share's own code".
+            refusals = refusals + 1 if codes - {2} and codes - {2} <= ASK_DEFINITE else 0
+            if refusals == 2:
+                return False
+        raise LabError(f"UNCLEAR: the request to join got no plain answer: {sorted(codes)}")
+
+    def let_in(self) -> str:
+        """The person who asks is approved and reads the word."""
+        # Closed until the very yes, or what follows proves nothing.
+        before = self.outside("right before the yes")
+        self.answer("approve")
+        early = self.ask(self.partner, "askAccess")
+        deadline, opened, opens = self.clock() + self.access_wait, {}, 0
+        while opened.get("accepted") != 0 and (self.clock() < deadline or not opens):
+            if opens:
+                self.sleep(5)
+            opens += 1
+            opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
+        inside = self.inside()
+        while not inside and self.clock() < deadline:
+            self.sleep(5)
+            inside = self.inside()
+        self.report.rounds.append({"case": "approved", "early": early, "opened": opened, "opens": opens, "inside": inside})
+        if not inside:
+            raise LabError(f"UNCLEAR: the approved person cannot read after {self.access_wait:.0f} s: opening says "
+                           f"{opened.get('lookedAt')}/{opened.get('accepted')} (if a second run says the same, take it as: "
+                           "an approved person does not get in)")
+        return (f"{before}; could read before opening the link again: {self.word in early.get('records', [])}; "
+                f"opened {opens} time(s)")
+
+    def inside(self) -> bool:
+        return self.word in self.ask(self.partner, "askAccess").get("records", [])
+
+    def ask_anew(self) -> None:
+        """A new chapter that somebody asks to join."""
+        self.make(requests=True)
+        self.waiting = self.arrives(self.request_wait) if self.taken() else None
 
     def arrives(self, limit: float) -> dict | None:
         """The share once somebody asks; None when nobody did within `limit`."""
@@ -2524,6 +2585,7 @@ class FriendLinkScenario(FriendGateScenario):
             share = self.ask(self.owner, "askList")
             if share["requesters"]:
                 self.arrival = self.clock() - started
+                self.longest = max(self.longest, self.arrival)
                 self.report.rounds.append({"case": "requesters", "seconds": self.arrival, "share": share})
                 return share
             if self.clock() - started >= limit:
@@ -2558,7 +2620,9 @@ class FriendLinkScenario(FriendGateScenario):
         return self.outside("never invited")
 
     def step_ask(self) -> str:
-        self.sent(self.request())
+        if not self.taken():
+            self.faults.append("iCloud refuses the request to join, twice")
+            raise LabError("no request")
         share = self.arrives(self.request_wait)
         if share is None:
             raise LabError(f"UNCLEAR: iCloud took the request, but the owner's share shows nobody after {self.request_wait:.0f} s "
@@ -2584,37 +2648,14 @@ class FriendLinkScenario(FriendGateScenario):
     def step_ask_again(self) -> str:
         if self.outcome.get("refuse") == "unclear":
             raise LabError("UNCLEAR: nobody was refused")
-        answer = self.request()
-        self.waiting = self.arrives(self.request_wait)
-        return f"iCloud says {answer.get('whole')}/{answer.get('share')} and the owner sees it: {self.waiting is not None}"
+        taken = self.taken()
+        self.waiting = self.arrives(self.request_wait) if taken else None
+        return f"iCloud takes it: {taken}, the owner sees it: {self.waiting is not None}"
 
     def step_approve(self) -> str:
-        fresh = self.waiting is None
-        if fresh:
-            self.make(requests=True)
-            self.sent(self.request())
-            self.waiting = self.arrives(self.request_wait)
-        # Closed until the very yes, or what follows proves nothing.
-        before = self.outside("right before the yes")
-        self.answer("approve")
-        early = self.ask(self.partner, "askAccess")
-        deadline, opened, waits = self.clock() + self.access_wait, {}, 0
-        while opened.get("accepted") != 0 and (self.clock() < deadline or not waits):
-            if waits:
-                self.sleep(5)
-            waits += 1
-            opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
-        access = self.ask(self.partner, "askAccess")
-        while self.word not in access.get("records", []) and self.clock() < deadline:
-            self.sleep(5)
-            access = self.ask(self.partner, "askAccess")
-        self.report.rounds.append({"case": "approved", "early": early, "opened": opened, "access": access, "opens": waits})
-        if self.word not in access.get("records", []):
-            codes = [opened.get("lookedAt"), opened.get("accepted", 0), access.get("readCode", 26)]
-            if any(code in ASK_PASSING for code in codes):
-                raise LabError(f"UNCLEAR: the approved person did not get in: {codes}")
-            self.faults.append(f"the approved person cannot read after {self.access_wait:.0f} s: {codes}")
-            raise LabError("not in")
+        if self.waiting is None:
+            self.ask_anew()
+        how = self.let_in()
         word = self.fresh_name("word")
         said = self.save(self.partner, word=word)
         if said.get("saved", {}).get(word) != 0:
@@ -2623,12 +2664,11 @@ class FriendLinkScenario(FriendGateScenario):
             self.faults.append("the owner cannot read what the approved person wrote")
         share = self.ask(self.owner, "askList")
         member = next((m for m in share["members"] if m["gate"] == self.person), None)
-        return (f"{before}; {'a new chapter; ' if fresh else ''}could read before opening the link again: {self.word in early.get('records', [])}; "
-                f"opened {waits} time(s); in the owner's list: {member}, requests left: {len(share['requesters'])}")
+        return f"{how}; in the owner's list: {member}, requests left: {len(share['requesters'])}"
 
     def step_leave(self) -> str:
-        if self.outcome.get("approve") != "holds":
-            raise LabError("UNCLEAR: nobody was in")
+        self.ask_anew()
+        self.let_in()
         self.ask(self.partner, "gateLeave")
         if self.shut(self.access_wait)["readable"]:
             raise LabError(f"UNCLEAR: still reads {self.access_wait:.0f} s after leaving")
@@ -2652,19 +2692,18 @@ class FriendLinkScenario(FriendGateScenario):
             self.sleep(5)
 
     def step_closed(self) -> str:
-        kept = (self.chapter, self.url, self.word)
-        try:
-            self.make(requests=False)
-            told = self.outside("a link without requests")
-            answer = self.request()
-            # Longer than the request that did arrive needed.
-            if self.arrives(max(60.0, 2 * self.arrival)) is not None:
-                self.faults.append("a request arrived although the share does not take any")
-            return f"{told}; asking says {answer.get('whole')}/{answer.get('share')}; {self.outside('after asking')}"
-        finally:
-            self.chapter, self.url, self.word = kept
+        if not self.longest:
+            raise LabError("UNCLEAR: no request ever arrived, so none missing here means nothing")
+        self.make(requests=False)
+        told, taken = self.outside("a link without requests"), self.taken()
+        # Longer than any request that did arrive needed.
+        if self.arrives(max(60.0, 2 * self.longest)) is not None:
+            self.faults.append("a request arrived although the share does not take any")
+        return f"{told}; iCloud takes the request: {taken}, the owner sees none; {self.outside('after asking')}"
 
     def step_stop(self) -> str:
+        if not self.inside():
+            raise LabError("UNCLEAR: nobody was in when sharing should end")
         self.ask(self.owner, "askStop")
         if self.shut(self.access_wait)["readable"]:
             self.faults.append(f"the chapter can still be read or is listed {self.access_wait:.0f} s after its end")

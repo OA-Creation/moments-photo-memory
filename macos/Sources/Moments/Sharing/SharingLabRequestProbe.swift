@@ -23,6 +23,18 @@ struct SharingLabRequestProbe {
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
         guard let cloud = cloud() else { throw SharingLabError.refused("iCloud is not ready") }
         guard #available(macOS 26.0, *) else { throw SharingLabError.refused("asking for access needs macOS 26") }
+        do {
+            return try await perform(command, with: cloud)
+        } catch let error as CKError {
+            // CloudKit's own words may quote whom it looked up. Only the code
+            // goes out, in the form the script reads.
+            let retry = error.retryAfterSeconds.map { (seconds: Double) -> String in "; Retry after \(seconds) seconds" } ?? ""
+            throw SharingLabError.refused("<CKError code: \"text left out\" (\(error.errorCode)/0)\(retry)>")
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private func perform(_ command: SharingLabCommand, with cloud: CKContainer) async throws -> [String: SharingLabValue] {
         switch command.op {
         case "askChapter": return try await makeChapter(command, in: cloud)
         case "askOpen": return try await open(command, in: cloud)
