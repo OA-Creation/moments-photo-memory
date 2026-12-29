@@ -23,12 +23,32 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         case ending
     }
 
-    /// The person's own words for this, in `MyWriting`.
+    /// The writer's record as it was before. Settling and repeating quote
+    /// this version, never a newer one, and go on from what it said.
+    public struct Writer: Equatable, Sendable, Codable {
+        /// iCloud's part, without the record's contents.
+        public let systemFields: Data
+        private let stored: String
+
+        public init(systemFields: Data, writing: FriendWriting) {
+            self.systemFields = systemFields
+            stored = writing.stored
+        }
+
+        public var writing: FriendWriting? {
+            if case .known(let writing) = FriendWriting.read(stored) { return writing }
+            return nil
+        }
+    }
+
+    /// Where the person's own words for one of the records are in `MyWriting`.
     public struct Words: Equatable, Sendable, Codable {
+        public var record: String
         public var entryID: String
         public var submissionID: String
 
-        public init(entryID: String, submissionID: String) {
+        public init(record: String, entryID: String, submissionID: String) {
+            self.record = record
             self.entryID = entryID
             self.submissionID = submissionID
         }
@@ -44,15 +64,13 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     public let period: String?
     /// The names of the records it adds or changes.
     public let records: [String]
-    /// The writer's record as iCloud's system fields, without its contents.
-    /// Settling quotes this version, never a newer one.
-    public let writerVersion: Data?
-    public let words: Words?
+    public let writer: Writer?
+    public let words: [Words]
     public internal(set) var phase: Phase
 
     public init(
         _ kind: Kind, in zone: FriendChapterZone, person: String, period: String? = nil, records: [String] = [],
-        writerVersion: Data? = nil, words: Words? = nil, clearing: [String]? = nil
+        writer: Writer? = nil, words: [Words] = [], clearing: [String]? = nil
     ) {
         id = FriendRecordName.newRandom()
         self.kind = kind
@@ -62,7 +80,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         self.person = person
         self.period = period
         self.records = records
-        self.writerVersion = writerVersion
+        self.writer = writer
         self.words = words
         phase = clearing.map(Phase.clearing) ?? .unanswered
     }
@@ -81,6 +99,15 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         case (.unanswered, .clearing): kind == .leave || kind == .remove
         case (.clearing(let old), .clearing(let new)): Set(new).isSubset(of: old)
         case (.clearing([]), .ending): kind == .leave || kind == .remove
+        default: false
+        }
+    }
+
+    /// A take-out starts with its targets, everything else with a request.
+    var mayBegin: Bool {
+        switch phase {
+        case .clearing(let targets): kind == .takeOut && !targets.isEmpty
+        case .unanswered: kind != .takeOut
         default: false
         }
     }
@@ -179,9 +206,12 @@ public final class FriendJournal {
 
     /// Writes the action down. Send only after this returned.
     public func begin(_ action: FriendAction) throws {
+        guard action.mayBegin else { throw Trouble.wrongPhase }
         guard !(try contents().actions.contains { $0.blocks(action) }) else { throw Trouble.busy }
         let file = file(action.id)
         try attempt {
+            // Going on with a stored action is `advance`.
+            guard try disk.readIfThere(file) == nil else { throw Trouble.busy }
             try prepare(folder)
             do { try save(action) } catch {
                 // Nothing was sent, so nothing is unfinished.
@@ -206,6 +236,13 @@ public final class FriendJournal {
     public func end(_ action: FriendAction) throws {
         try check(action)
         guard action.mayEnd else { throw Trouble.wrongPhase }
+        try attempt { try disk.remove(file(action.id)) }
+    }
+
+    /// The chapter can't be reached any more, so nobody will find out: say
+    /// exactly that, never that it is done.
+    public func giveUp(_ action: FriendAction) throws {
+        try check(action)
         try attempt { try disk.remove(file(action.id)) }
     }
 
@@ -237,7 +274,8 @@ public final class FriendJournal {
 
     private static func action(_ data: Data, in file: URL) -> FriendAction? {
         guard let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.version == 1,
-              stored.action.id == file.deletingPathExtension().lastPathComponent, stored.action.zone != nil else { return nil }
+              stored.action.id == file.deletingPathExtension().lastPathComponent, stored.action.zone != nil,
+              stored.action.writer.map({ $0.writing != nil }) ?? true else { return nil }
         return stored.action
     }
 

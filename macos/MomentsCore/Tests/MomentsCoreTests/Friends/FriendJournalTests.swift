@@ -23,7 +23,8 @@ final class FriendJournalTests: XCTestCase {
     }
 
     private func action(_ kind: FriendAction.Kind, period: String? = "p", person: String? = nil, clearing: [String]? = nil) -> FriendAction {
-        FriendAction(kind, in: zone, person: person ?? anna, period: period, records: ["r"], writerVersion: Data([1]), clearing: clearing)
+        FriendAction(kind, in: zone, person: person ?? anna, period: period, records: ["r"],
+                     writer: .init(systemFields: Data([1]), writing: .admitted()), clearing: clearing)
     }
 
     private func assert(_ trouble: Trouble, line: UInt = #line, _ work: () throws -> Void) {
@@ -37,15 +38,35 @@ final class FriendJournalTests: XCTestCase {
     // MARK: What is kept
 
     func testAnUnfinishedActionIsThereAfterARestart() async throws {
-        let post = FriendAction(.post, in: zone, person: anna, period: "p", records: ["a", "b"], writerVersion: Data([7]),
-                                words: .init(entryID: "e", submissionID: "s"))
+        let used = try XCTUnwrap(FriendWriting.admitted().after(.post, by: anna, writer: anna, starter: starter))
+        let words = ["a", "b"].map { FriendAction.Words(record: $0, entryID: "e-\($0)", submissionID: "s-\($0)") }
+        let post = FriendAction(.post, in: zone, person: anna, period: used.period, records: ["a", "b", "photo"],
+                                writer: .init(systemFields: Data([7]), writing: used), words: words)
         try journal().begin(post)
         XCTAssertEqual(try journal().contents(), .init(actions: [post], unreadable: 0))
-        XCTAssertEqual(try journal().contents().actions.first?.zone, zone)
+        let found = try XCTUnwrap(journal().contents().actions.first)
+        XCTAssertEqual(found.zone, zone)
+        XCTAssertEqual(found.writer?.writing, used, "Also that this stay was used")
+        XCTAssertEqual(found.words, words)
         let settled = try journal().advance(post, to: .settled)
         XCTAssertEqual(try journal().contents().actions, [settled])
         try journal().end(settled)
         XCTAssertEqual(try journal().contents(), .init(actions: [], unreadable: 0))
+    }
+
+    func testAnActionBeginsOnceAndInItsFirstPhase() async throws {
+        let journal = journal()
+        for wrong in [action(.takeOut), action(.takeOut, clearing: []), action(.post, clearing: ["x"])] {
+            assert(.wrongPhase) { try journal.begin(wrong) }
+        }
+        let takeOut = action(.takeOut, clearing: ["x", "y"])
+        try journal.begin(takeOut)
+        let later = try journal.advance(takeOut, to: .clearing(["y"]))
+        assert(.busy) { try journal.begin(takeOut) }
+        XCTAssertEqual(try journal.contents().actions, [later])
+        assert(.wrongPhase) { try journal.end(later) }
+        try journal.giveUp(later)
+        XCTAssertEqual(try journal.contents().actions, [])
     }
 
     func testOnlyOnePostAtATimeAndNoneWhileLeaving() async throws {
@@ -125,7 +146,7 @@ final class FriendJournalTests: XCTestCase {
         try journal().begin(post)
         disk.read = { _ in throw locked }
         assert(.disk(.locked)) { _ = try journal(disk: disk).contents() }
-        assert(.disk(.locked)) { try journal(disk: disk).begin(action(.takeOut, clearing: [])) }
+        assert(.disk(.locked)) { try journal(disk: disk).begin(action(.takeOut, clearing: ["x"])) }
         XCTAssertEqual(try journal().contents().actions, [post])
     }
 
@@ -148,7 +169,7 @@ final class FriendJournalTests: XCTestCase {
             } catch { XCTAssertEqual(error as? Trouble, .closed) }
             assert(.closed) { _ = try open.advance(post, to: .settled) }
             assert(.closed) { try open.end(post) }
-            assert(.closed) { try open.begin(action(.takeOut, clearing: [])) }
+            assert(.closed) { try open.begin(action(.takeOut, clearing: ["x"])) }
             assert(.closed) { _ = try open.contents() }
         }
         XCTAssertEqual(try journal("_ben").contents().actions, [])
@@ -193,7 +214,7 @@ final class FriendJournalTests: XCTestCase {
                 func post() throws {
                     let photos = FriendPhotoID.newGroup([.taken("20261129T080000"), .taken("20261129T080001")], period: open.period)
                     let action = FriendAction(.post, in: zone, person: anna, period: open.period, records: photos.map(\.name),
-                                              writerVersion: Data(String(tag).utf8))
+                                              writer: .init(systemFields: Data(String(tag).utf8), writing: open))
                     try survive()
                     try journal().begin(action)
                     try survive()
@@ -207,8 +228,10 @@ final class FriendJournalTests: XCTestCase {
                 func recover() throws {
                     for var action in try journal().contents().actions {
                         if action.phase == .unanswered {
-                            let old = Int(String(decoding: try XCTUnwrap(action.writerVersion), as: UTF8.self))
-                            let answer = server.send(writing(open.after(.settle, by: anna, writer: anna, starter: starter)!, old, by: anna)).answer
+                            // Only the journal is left after a kill.
+                            let before = try XCTUnwrap(action.writer), was = try XCTUnwrap(before.writing)
+                            let old = Int(String(decoding: before.systemFields, as: UTF8.self))
+                            let answer = server.send(writing(was.after(.settle, by: anna, writer: anna, starter: starter)!, old, by: anna)).answer
                             XCTAssertNotEqual(answer, .unknown)
                             try survive()
                             action = try journal().advance(action, to: .settled)
