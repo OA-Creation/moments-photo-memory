@@ -68,7 +68,11 @@ struct SharingLabGateProbe {
         if case .failure(let error)? = made.saveResults[zone.zoneID] { throw error }
         let share = CKShare(recordZoneID: zone.zoneID)
         share.publicPermission = .none
-        let url = try await add(account: command.argument("account"), to: share, in: cloud)
+        share[CKShare.SystemFieldKey.title] = "Synthetic chapter" as NSString
+        // As the app does (`savedShare`, `labAddParticipant`): the share is
+        // saved alone first, the person is added in a second save. Added
+        // before the first save, they could not accept: 33 six times (12-29).
+        let url = try await add(account: command.argument("account"), to: saved(share, in: cloud), in: cloud)
         Self.zones[zone.zoneID.zoneName] = zone.zoneID
         return ["chapter": .string(zone.zoneID.zoneName), "url": .string(url.absoluteString)]
     }
