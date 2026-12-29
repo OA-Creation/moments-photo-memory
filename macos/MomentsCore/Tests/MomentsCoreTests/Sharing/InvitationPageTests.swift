@@ -5,12 +5,9 @@ import XCTest
 final class InvitationPageTests: XCTestCase {
     private let page = URL(string: "https://example.invalid/m/")!
 
-    /// Cards already sent hold this address: a change breaks them.
-    func testTheAddressOfSentCardsNeverChanges() throws {
-        XCTAssertEqual(InvitationPage.address?.absoluteString, "https://oa-creation.github.io/moments-photo-memory/")
-        let invitation = try XCTUnwrap(URL(string: "https://www.icloud.com/share/0a1B-2c3_D4#Our_memories"))
-        let link = InvitationPage.link(for: invitation, page: try XCTUnwrap(InvitationPage.address))
-        XCTAssertEqual(link?.absoluteString, "https://oa-creation.github.io/moments-photo-memory/#0a1B-2c3_D4")
+    /// Turning this on sends people to the page: only once its button is tested.
+    func testNoCardPointsToThePageYet() {
+        XCTAssertNil(InvitationPage.address)
     }
 
     func testTheInvitationGoesAfterTheHashWithoutTheTitle() throws {

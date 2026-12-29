@@ -506,7 +506,7 @@ final class PhoneSharingManageTests: XCTestCase {
         status.onPrepareShareInvitationItem = { tripIDs in
             calls += 1
             await withCheckedContinuation { resume = $0 }
-            return PhoneShareInvitationPayload(link: URL(string: "https://www.icloud.com/share/madeUp-1"), tripIDs: tripIDs)
+            return PhoneShareInvitationPayload(link: URL(string: "https://example.invalid/share"), tripIDs: tripIDs)
         }
 
         let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"]) }
@@ -519,9 +519,9 @@ final class PhoneSharingManageTests: XCTestCase {
         await first.value
         XCTAssertFalse(status.isPreparingInvitation)
         XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
-        XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://www.icloud.com/share/madeUp-1")
+        XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://example.invalid/share")
         let card: CGImage = try XCTUnwrap(status.pendingInvitation?.card)
-        XCTAssertEqual(InvitationCard.read(card), "https://oa-creation.github.io/moments-photo-memory/#madeUp-1", "the card carries the very invitation that was made")
+        XCTAssertEqual(InvitationCard.read(card), "https://example.invalid/share", "the card carries the very link that was made")
         let sheet = PhoneCloudShareSheet.makeActivityViewController(link: try XCTUnwrap(status.pendingInvitation?.link), card: card)
         XCTAssertEqual(sheet.excludedActivityTypes?.contains(.saveToCameraRoll), true, "the sender's Photos must not keep the link")
         XCTAssertEqual(sheet.excludedActivityTypes?.contains(PhoneCloudShareSheet.saveToFiles), true)
@@ -535,7 +535,7 @@ final class PhoneSharingManageTests: XCTestCase {
 
     func testTheVeryFirstInvitationIsOfferedOnceTheStateSaysInvited() async throws {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true))
-        let link: URL = try XCTUnwrap(URL(string: "https://www.icloud.com/share/madeUp-1"))
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
         status.onPrepareShareInvitationItem = { (tripIDs: Set<String>) in PhoneShareInvitationPayload(link: link, tripIDs: tripIDs) }
         await status.startShareInvitation(tripIDs: ["t1"])
         XCTAssertNil(status.offeredInvitation, "the state still says not shared")
@@ -546,19 +546,16 @@ final class PhoneSharingManageTests: XCTestCase {
     }
 
     func testInvitationCardIsTheSameInDarkMode() throws {
-        let link: URL = try XCTUnwrap(URL(string: "https://www.icloud.com/share/madeUp-1"))
-        let pages: [URL?] = [nil, InvitationPage.address]
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
         for card in InvitationCardStyle.allCases {
-            for page in pages {
-                var pictures: [Data] = []
-                for style in [UIUserInterfaceStyle.light, .dark] {
-                    var picture: CGImage?
-                    UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link, style: card, page: page) }
-                    let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data, card.rawValue)
-                    pictures.append(bytes as Data)
-                }
-                XCTAssertEqual(pictures[0], pictures[1], "\(card.rawValue): the card is a picture, the same for every reader")
+            var pictures: [Data] = []
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                var picture: CGImage?
+                UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link, style: card, page: nil) }
+                let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data, card.rawValue)
+                pictures.append(bytes as Data)
             }
+            XCTAssertEqual(pictures[0], pictures[1], "\(card.rawValue): the card is a picture, the same for every reader")
         }
     }
 

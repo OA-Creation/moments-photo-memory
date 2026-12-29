@@ -32,14 +32,18 @@ jobs:
           persist-credentials: false
       # Another branch may be serving a page on the same address: this never
       # replaces it before the owner has switched the source.
-      - name: Check that Pages is set to GitHub Actions
+      - name: Check the source and the address of Pages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)"
+          pages="$(gh api "repos/$GITHUB_REPOSITORY/pages")"
+          source="$(jq -r .build_type <<<"$pages")"
+          address="$(jq -r .html_url <<<"$pages")"
           [[ "$source" == workflow ]] \
             || { echo "::error::Pages still serves a branch (build_type '$source'). Nothing was published."; exit 1; }
+          [[ "$address" == "https://oa-creation.github.io/moments-photo-memory/" ]] \
+            || { echo "::error::Pages answers at $address, not at the address on the cards. Nothing was published."; exit 1; }
       - name: Check that the page is ready for people
         run: MOMENTS_PAGE_GOES_ONLINE=1 python3 -m unittest tests.test_invitation_page
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

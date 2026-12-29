@@ -41,7 +41,7 @@ final class InvitationCardTests: XCTestCase {
     /// also in the smallest copy a chat app was seen to make. The finished
     /// cards are attached for the comparison with the approved pictures.
     func testTheCodeOfAPageCardSurvivesAChatApp() throws {
-        let page: URL = try XCTUnwrap(InvitationPage.address)
+        let page: URL = try XCTUnwrap(URL(string: "https://example.invalid/moments-photo-memory/"))
         let token: String = "0a1B2c3D4e5F6g7H8i9J0kLmN-_p3Q4r5S6t7U8v9W0xYz"
         let link: URL = try XCTUnwrap(URL(string: "https://www.icloud.com/share/" + token + "#Our_memories"))
         for style in InvitationCardStyle.allCases {
