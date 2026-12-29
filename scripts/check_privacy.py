@@ -57,6 +57,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','CLAUDE.md','.github/dependabot.yml'
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-water.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/Contents.json'}
+# The page an invitation card's code opens (tests/test_invitation_page.py).
+EXACT.add('web/index.html')
 # The invitation cards' drawings and the fridge's handwriting (vector, drawn by hand).
 EXACT|={f'macos/Sources/Moments/Assets.xcassets/Invitation{name}.imageset/{file}'
         for name in ('Cat','Receipt','Photos','Door','Hey','Fridge','FridgeWords-zh','FridgeWords-en','FridgeWords-de')

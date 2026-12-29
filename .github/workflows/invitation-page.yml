@@ -1,0 +1,49 @@
+name: Invitation page
+
+# Puts web/ on this repository's GitHub Pages: the page the QR code on an
+# invitation card opens. Sent cards hold its address, so it only ever goes
+# online by hand, from main, and never because something was merged.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: invitation-page
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish the invitation page
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Another branch may be serving a page on the same address: this never
+      # replaces it before the owner has switched the source.
+      - name: Check that Pages is set to GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)"
+          [[ "$source" == workflow ]] \
+            || { echo "::error::Pages still serves a branch (build_type '$source'). Nothing was published."; exit 1; }
+      - name: Check that the page is ready for people
+        run: MOMENTS_PAGE_GOES_ONLINE=1 python3 -m unittest tests.test_invitation_page
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: web
+      - id: deployment
+        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0

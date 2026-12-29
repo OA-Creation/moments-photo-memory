@@ -18,9 +18,11 @@ WRITES = {
     'main-batch.yml': {'actions', 'statuses'},   # starts the batch's runs, sets batch-checks
 }
 # Jobs whose token may write, and why: the legacy runner-pick jobs still
-# carry actions: write for scripts/mac_pick.py, and release-mac.yml's
-# release job uploads signed assets to a draft Release.
+# carry actions: write for scripts/mac_pick.py, release-mac.yml's release
+# job uploads signed assets to a draft Release, and invitation-page.yml
+# publishes to GitHub Pages.
 JOB_WRITES = {
+    ('invitation-page.yml', 'publish'): {'pages', 'id-token'},
     ('ios.yml', 'pick'): {'actions'},
     ('macos.yml', 'pick'): {'actions'},
     ('release-mac.yml', 'release'): {'contents'},

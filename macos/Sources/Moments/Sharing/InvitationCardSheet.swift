@@ -18,7 +18,7 @@ struct InvitationToSend: Identifiable {
     /// Opens the card with a made-up link in the release tour.
     @MainActor
     static var uiTestSample: InvitationToSend? {
-        guard uiTestShowsCard, let link = URL(string: "https://example.invalid/share/synthetic"),
+        guard uiTestShowsCard, let link = URL(string: "https://www.icloud.com/share/synthetic"),
               let card = InvitationCard.picture(for: link) else { return nil }
         return InvitationToSend(link: link, card: card)
     }

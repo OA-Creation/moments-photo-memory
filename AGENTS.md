@@ -163,6 +163,7 @@ git diff --check
 | `ios.yml` | GitHub Mac | disabled; by hand only, after enabling it | shared-source check, iPhone builds, `MomentsPhoneTests`, `MomentsPhoneUITests`, `suite: tour` |
 | `ui-tests.yml` | GitHub Mac | disabled; by hand only, after enabling it | Mac UI tests (`only_testing`), `suite: tour` |
 | `main-batch.yml` | ubuntu | disabled | old batch check of `main` |
+| `invitation-page.yml` | ubuntu | by hand only, from `main`; it changes what sent invitations open, so it needs the owner's go-ahead | publishes `web/` to GitHub Pages |
 | `release-mac.yml` | ubuntu, then GitHub Mac | a `v*` tag, or by hand (an unsigned test build unless a matching tag is named; `verify_profile` only checks the stored profile, on ubuntu; `verify_signing` rehearses signing and publishes nothing) | builds, signs, notarizes and publishes the Mac app |
 | `release-ios-testflight.yml` | ubuntu, then GitHub Mac | a `v*` tag, or by hand (unsigned unless asked) | builds and signs the iPhone app and uploads it to TestFlight |
 
