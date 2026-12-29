@@ -2732,7 +2732,7 @@ final class SharingController {
             )
             return .routedToCircleHook(circleID: circleID, zoneName: zoneName)
 
-        case .unknown(let zoneName):
+        case .friendChapter(let zoneName), .unsupportedFriendChapter(let zoneName), .unknown(let zoneName):
             refuseInvitation(
                 message: String(localized: "This invitation link can't be opened by Moments."),
                 logEvent: "accept-unknown-zone-refused",
@@ -5052,8 +5052,9 @@ extension SharingController {
             }
         }
         for zone in try await cloud.privateCloudDatabase.allRecordZones()
-            where SyncWireNames.isCircleZoneName(zone.zoneID.zoneName)
-                || zone.zoneID.zoneName.hasPrefix(Self.labChapterZonePrefix) {
+            where SharingLabZoneWipe.includes(
+                zone.zoneID.zoneName, in: .privateDatabase, labChapterPrefix: Self.labChapterZonePrefix
+            ) {
             do {
                 _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: zone.zoneID)
             } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
@@ -5061,8 +5062,9 @@ extension SharingController {
             }
         }
         for zone in try await cloud.sharedCloudDatabase.allRecordZones()
-            where zone.zoneID.zoneName == Self.zoneName || SyncWireNames.isCircleZoneName(zone.zoneID.zoneName)
-                || zone.zoneID.zoneName.hasPrefix(Self.labChapterZonePrefix) {
+            where SharingLabZoneWipe.includes(
+                zone.zoneID.zoneName, in: .sharedDatabase, labChapterPrefix: Self.labChapterZonePrefix
+            ) {
             let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.zoneID)
             do {
                 _ = try await cloud.sharedCloudDatabase.deleteRecord(withID: shareID)

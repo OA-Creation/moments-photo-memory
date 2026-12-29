@@ -9,6 +9,8 @@ public enum ShareInvitationRoute: Equatable, Sendable {
     case partnerShared(zoneName: String)
     /// A friend or small-group daily circle (`moments-circle-<circleID>`).
     case circle(circleID: String, zoneName: String)
+    case friendChapter(zoneName: String)
+    case unsupportedFriendChapter(zoneName: String)
     /// An unrecognized or reserved zone name (such as `moments-own`) that
     /// `accept(_:)` must refuse.
     case unknown(zoneName: String)
@@ -76,6 +78,7 @@ public enum CircleZoneDiscovery {
         guard !trimmed.isEmpty, trimmed == suffix else { return nil }
         guard !suffix.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
         guard !reservedCircleIDs.contains(suffix), !suffix.hasPrefix(zonePrefix) else { return nil }
+        guard ChapterFriendsZone.classify(suffix) == nil else { return nil }
         return suffix
     }
 
@@ -84,6 +87,11 @@ public enum CircleZoneDiscovery {
     public static func routeInvitation(zoneName: String) -> ShareInvitationRoute {
         if zoneName == SyncStateStore.defaultZoneName {
             return .partnerShared(zoneName: zoneName)
+        }
+        switch ChapterFriendsZone.classify(zoneName) {
+        case .current: return .friendChapter(zoneName: zoneName)
+        case .unsupportedVersion: return .unsupportedFriendChapter(zoneName: zoneName)
+        case nil: break
         }
         if let id = circleID(fromZoneName: zoneName) {
             return .circle(circleID: id, zoneName: zoneName)
@@ -170,5 +178,12 @@ public enum CircleZoneDiscovery {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+public enum SharingLabZoneWipe {
+    public static func includes(_ name: String, in database: SyncDatabaseScope, labChapterPrefix: String) -> Bool {
+        SyncWireNames.isCircleZoneName(name) || name.hasPrefix(labChapterPrefix)
+            || (database == .sharedDatabase && name == SyncStateStore.defaultZoneName)
     }
 }
