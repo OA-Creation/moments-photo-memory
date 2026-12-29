@@ -409,6 +409,7 @@ struct SharingLabGateProbe {
         var outcome = Outcome()
         while true {
             var saving = content
+            var seen: [String: SharingLabValue] = [:]
             if let name = command.args["gate"] {
                 guard !value.isEmpty else { throw SharingLabError.missingArgument("value") }
                 switch tag {
@@ -421,6 +422,7 @@ struct SharingLabGateProbe {
                         throw SharingLabError.notFound("the gate")
                     }
                     Self.held["fresh"] = Self.archived(current)
+                    seen = ["readText": .optional(current["name"] as? String), "readTag": .optional(current.recordChangeTag)]
                     saving.append(try Self.gate(held: "fresh", value: value))
                 default:
                     saving.append(try Self.gate(held: tag, value: value))
@@ -428,7 +430,9 @@ struct SharingLabGateProbe {
             }
             let operation = Self.request(saving: saving, deleting: deleting, force: force, atomic: command.args["atomic"] != "false")
             outcome = await Self.send(operation, to: database)
-            tries.append(outcome.value)
+            if case .object(let answered) = outcome.value {
+                tries.append(.object(answered.merging(seen) { (one: SharingLabValue, _: SharingLabValue) -> SharingLabValue in one }))
+            }
             let refused = command.args["gate"].map { outcome.saved[$0] == CKError.Code.serverRecordChanged.rawValue } ?? false
             guard tag == "fresh", refused, tries.count < 10 else { break }
         }

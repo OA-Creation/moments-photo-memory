@@ -23,6 +23,7 @@ class FakeICloud:
         self.records, self.writes, self.batch, self.asleep = {}, 0, 0, []
         self.lock = threading.Condition()
         self.waiting, self.done = {}, 0
+        self.before, self.holds = {}, 0
 
     def commit(self, who, saves, deletes=(), *, force=False, atomic=True):
         """`saves`: (name, text, tag); tag None for a new record."""
@@ -42,6 +43,8 @@ class FakeICloud:
         for name, text, _ in saves:
             if codes[name] == 0:
                 self.writes += 1
+                if name in self.records:
+                    self.before[name] = self.records[name]
                 maker = self.records.get(name, {}).get('by', who)
                 self.records[name] = {'text': text, 'tag': self.writes, 'by': maker, 'changedBy': who, 'batch': self.batch}
         for name, code in gone.items():
@@ -106,7 +109,16 @@ class FakeApp:
                         cloud.commit(who, saves, force=True)
                     cloud.asleep = []
                 if 'hold' in args:
+                    answer = self.read(args)
+                    if 'hold-behind' in cloud.faults and cloud.before.get(args['gate']):
+                        cloud.holds += 1
+                        if cloud.holds % 9 == 0:
+                            old = cloud.before[args['gate']]
+                            self.held[args['hold']] = old['tag']
+                            next(r for r in answer['records'] if r['name'] == args['gate'])['text'] = old['text']
+                            return answer
                     self.held[args['hold']] = cloud.records[args['gate']]['tag']
+                    return answer
                 return self.read(args)
             if op == 'gateRace':
                 return self.race(args)
@@ -133,8 +145,13 @@ class FakeApp:
             said[who] = cloud.commit(self.name, saves)
             if who == 'settle':
                 read = self.read(args, behind='read-behind' in cloud.faults and said[who]['whole'] != 0)
-        if cancelled is not None and cancelled < travel + 50 or 'act' not in said:
-            said['act'] = {'saved': {}, 'whole': 20}
+        if 'settle-sent-twice' in cloud.faults and said['settle']['whole'] == 0:
+            said['settle'] = {'saved': {args['gate']: 14}, 'whole': 2}
+        if cancelled is not None and 'answers-in-time' in cloud.faults:
+            pass
+        elif cancelled is not None and cancelled < travel + 50 or 'act' not in said:
+            said['act'] = {'saved': {args['gate']: 0, self.content(args)[0][0]: 20} if said.get('act', {}).get('whole') == 0 else {}, 'whole': 20}
+        said.setdefault('act', {'saved': {}, 'whole': 20})
         for who, begin, end in (('act', args['actAfter'], act[0] + 50), ('settle', args['settleAfter'], settle[0] + 50)):
             said[who] |= {'started': begin, 'ended': end}
         return {**said, 'read': read}
@@ -155,7 +172,6 @@ class FakeApp:
         assert cloud.lock.wait_for(lambda: len(cloud.waiting) == 2, timeout=5), 'only one app came'
         assert cloud.lock.wait_for(lambda: mine == min(cloud.waiting.values()) or cloud.done == 1, timeout=5)
         answer = self.save_now(args)
-        # A change with a fresh tag that comes second was refused once first.
         for attempt in [answer['request'], *answer['tries']]:
             attempt |= {'started': at, 'ended': at + travel}
         if 'thenRead' in args and 'thenRead-behind' in cloud.faults:
@@ -171,18 +187,20 @@ class FakeApp:
         saves = self.content(args)
         if 'gate' in args:
             saves.append((args['gate'], args['value'], self.tag(args)))
+        record = self.cloud.records.get(args.get('gate')) if args.get('tag') == 'fresh' else None
+        seen = {'readText': record['text'], 'readTag': str(record['tag'])} if record else {}
         request = self.cloud.commit(self.name, saves, [n for n in args.get('delete', '').split(',') if n],
                                     force=args.get('force') == 'true', atomic=args.get('atomic') != 'false')
         if 'keep' in args and request['saved'].get(args['gate']) == 0:
             self.held[args['keep']] = self.cloud.records[args['gate']]['tag']
-        answer = {'request': request, 'tries': [dict(request)]}
+        answer = {'request': request, 'tries': [{**request, **seen}]}
         if 'thenRead' in args:
             answer['read'] = self.read(args)
         return answer
 
 
 class FriendGateTests(unittest.TestCase):
-    def run_with(self, *faults):
+    def run_with(self, *faults, broken=None):
         cloud = FakeICloud(faults)
         cloud.late = False
         now = [0.0]
@@ -193,7 +211,10 @@ class FriendGateTests(unittest.TestCase):
                 cloud.late = True
         scenario = lab.FriendGateScenario(FakeApp('owner', cloud), FakeApp('partner', cloud), 'partner@example.invalid',
                                           run_id='test', clock=lambda: now[0], sleep=sleep)
+        if broken:
+            broken(scenario)
         report = scenario.run()
+        self.last = scenario
         return report, {s.name: s for s in report.steps}, report.notes[0]
 
     def test_an_icloud_that_keeps_its_rules_passes(self):
@@ -213,10 +234,40 @@ class FriendGateTests(unittest.TestCase):
     def test_each_broken_rule_is_a_fail(self):
         self.expect('ignore-tags', 'FAIL', 'stale', 'an old tag was accepted')
         self.expect('ignore-tag-of-gate-alone', 'FAIL', 'stale', 'an old tag was accepted')
-        self.expect('read-behind', 'FAIL', 'race', 'does not show what the act landed')
-        self.expect('read-behind', 'FAIL', 'lost', 'does not show what the act landed')
+        self.expect('read-behind', 'FAIL', 'race', 'does not show the gate')
+        self.expect('read-behind', 'FAIL', 'lost', 'does not show the gate')
         self.expect('thenRead-behind', 'FAIL', 'cross', 'does not show what had landed')
         self.expect('lands-late', 'FAIL', 'late', 'appeared later')
+        self.expect('hold-behind', 'FAIL', 'race', 'a later read shows an older gate')
+
+    def test_a_request_cloudkit_sent_twice_by_itself_is_no_fault(self):
+        _, steps, verdict = self.run_with('settle-sent-twice')
+        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict + steps['race'].detail)
+
+    def test_giving_up_must_really_have_happened(self):
+        self.expect('answers-in-time', 'UNCLEAR', 'lost', 'too few')
+
+    def test_a_failed_command_costs_a_round_and_hides_no_fault(self):
+        def fails_at(which):
+            def broken(scenario):
+                send, count = scenario.partner.send, [0]
+
+                def sometimes(op, **args):
+                    if op == 'gateRace':
+                        count[0] += 1
+                        if which(count[0]):
+                            raise lab.LabError('partner gateRace: no answer within 180 s')
+                    return send(op, **args)
+                scenario.partner.send = sometimes
+            return broken
+        _, steps, verdict = self.run_with(broken=fails_at(lambda n: n == 3))
+        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict)
+        self.assertIn('10 clear of 11', steps['race'].detail)
+        _, steps, verdict = self.run_with(broken=fails_at(lambda n: n > 5))
+        self.assertTrue(verdict.startswith('VERDICT UNCLEAR'), verdict)
+        _, steps, verdict = self.run_with('read-behind', broken=fails_at(lambda n: n > 5))
+        self.assertTrue(verdict.startswith('VERDICT FAIL'), verdict)
+        self.assertEqual(self.last.outcome['race'], 'FAIL')
 
     def test_a_check_that_proves_nothing_is_never_green(self):
         # Refused for the wrong reason: a tag that never arrives.
@@ -250,17 +301,29 @@ class FriendGateTests(unittest.TestCase):
         self.assertTrue(race({'saved': {}, 'whole': 20}, request(0), read('s', 'w')).faults)
         self.assertTrue(race({'saved': {}, 'whole': 20}, request(14), read('old')).faults)
         self.assertTrue(race(request(14, 22), request(0), read('old')).faults)
+        self.assertEqual(race(request(14, 22), request(14), read('s')).faults, [], 'the settle request was sent twice')
+        self.assertTrue(race(request(14, 22), request(14), read('old')).faults)
+        self.assertTrue(race({'saved': {}, 'whole': 20}, request(14), read('a')).faults, 'the gate without its content')
         self.assertTrue(race(request(0, 0), request(4), read('a', 'w')).unclear)
         self.assertTrue(race(request(0, 0), request(14), {'failed': 4}).unclear)
 
-        def cross(act, seen):
-            return lab.judge_cross(act, {'request': request(0), 'read': seen}, gate='g', content='w', change_value='c')
-        self.assertEqual(cross(request(0, 0), read('c', 'w')).faults, [])
-        self.assertEqual(cross(request(14, 22), read('c')).faults, [])
-        self.assertTrue(cross(request(0, 0), read('c')).faults)
-        self.assertTrue(cross(request(14, 22), read('c', 'w')).faults)
-        self.assertTrue(cross(request(14, 22), read('old')).faults)
-        self.assertIs(cross({'saved': {}, 'whole': 4}, read('c')).lands, False)
+        def cross(act, seen, *texts):
+            tries = [{'readText': text} for text in texts]
+            return lab.judge_cross(act, {'request': request(0), 'tries': tries, 'read': seen}, gate='g', content='w',
+                                   value='a', change_value='c')
+        self.assertEqual(cross(request(0, 0), read('c', 'w'), 'old', 'a').faults, [])
+        self.assertEqual(cross(request(14, 22), read('c'), 'old').faults, [])
+        self.assertEqual(cross(request(14, 22), read('c', 'w'), 'a').faults, [], 'the act was sent twice')
+        self.assertTrue(cross(request(0, 0), read('c', 'w'), 'old').faults)
+        self.assertTrue(cross(request(0, 0), read('c'), 'a').faults)
+        self.assertTrue(cross(request(14, 22), read('c', 'w'), 'old').faults)
+        self.assertTrue(cross(request(14, 22), read('old'), 'old').faults)
+        unanswered = cross({'saved': {}, 'whole': 4}, read('c'), 'old')
+        self.assertTrue(unanswered.unclear)
+        self.assertIs(unanswered.lands, False)
+        same = {'saved': {'g': 14}, 'readTag': '5'}
+        self.assertTrue(lab.judge_tries([same, {'saved': {'g': 0}, 'readTag': '5'}], 'g'))
+        self.assertFalse(lab.judge_tries([same, {'saved': {'g': 0}, 'readTag': '6'}], 'g'))
 
 
 if __name__ == '__main__':
