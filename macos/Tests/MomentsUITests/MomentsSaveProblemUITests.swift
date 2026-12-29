@@ -122,7 +122,16 @@ final class MomentsSaveProblemUITests: XCTestCase {
         XCTAssertTrue(element(in: app, identifier: "settings.about-send-diagnostics").exists, "No Send Diagnostics button")
         XCTAssertFalse(element(in: app, identifier: "settings.about-export-diagnostics").exists, "Redundant Export Diagnostics button should be removed")
         XCTAssertTrue(element(in: app, identifier: "settings.about-show-library").exists, "No Show in Finder button")
+        let privacy: XCUIElement = element(in: app, identifier: "settings.about-privacy")
+        XCTAssertTrue(privacy.exists, "No Privacy Policy button")
         capture(app, named: "save-problem-02-settings-about")
+        for _ in 0..<4 where !privacy.isHittable { page.scroll(byDeltaX: 0, deltaY: -200) }
+        privacy.click()
+        let sheet: XCUIElement = element(in: app, identifier: "privacy.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Privacy Policy did not open")
+        XCTAssertTrue(app.staticTexts["Your photos and words"].exists, "The policy has no text")
+        element(in: app, identifier: "privacy.done").click()
+        XCTAssertTrue(waitForDisappearance(sheet), "Done left the Privacy Policy open")
     }
 
     /// "Send Diagnostics…" shows the whole report before anything is sent,

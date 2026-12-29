@@ -45,6 +45,28 @@
         }
       }
     },
+    "AI" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI"
+          }
+        }
+      }
+    },
     "Always hide memory text on Lock Screen" : {
       "localizations" : {
         "de" : {
@@ -463,6 +485,28 @@
         }
       }
     },
+    "Contact" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontakt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contact"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "联系我们"
+          }
+        }
+      }
+    },
     "Copied" : {
       "localizations" : {
         "de" : {
@@ -551,6 +595,50 @@
         }
       }
     },
+    "Delete photos and words in Moments, or delete everything Moments keeps in your iCloud settings. To have diagnostics deleted, write to us." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lösche Fotos und Worte in Moments oder lösche in den iCloud-Einstellungen alles, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete photos and words in Moments, or delete everything Moments keeps in your iCloud settings. To have diagnostics deleted, write to us."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以在 Moments 里删除照片和文字，也可以在 iCloud 设置里删除 Moments 存的全部内容。想删掉发给我们的诊断信息，就写信给我们。"
+          }
+        }
+      }
+    },
+    "Deleting your data" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daten löschen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting your data"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除数据"
+          }
+        }
+      }
+    },
     "Door’s\nopen" : {
       "localizations" : {
         "de" : {
@@ -569,6 +657,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "门没锁"
+          }
+        }
+      }
+    },
+    "Downloads" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloads"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloads"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载"
           }
         }
       }
@@ -789,6 +899,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "嘿"
+          }
+        }
+      }
+    },
+    "If you connect an AI service, it receives the words you two wrote, chapter names, dates and place names. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbindest du einen KI-Dienst, erhält er eure Worte, Kapitelnamen, Daten und Ortsnamen. Um ein Titelbild auszuwählen oder einen Film zu zeichnen, erhält er auch verkleinerte Fotos, für einen Film auch, wer darauf ist. KI kannst du in den Einstellungen ausschalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you connect an AI service, it receives the words you two wrote, chapter names, dates and place names. To pick a cover or draw a film it also receives small copies of photos, and for a film who is in them. You can turn AI off in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你接上 AI 服务以后，它会收到你们写的文字、篇章名、日期和地名。挑封面或画动画时，还会收到缩小的照片；画动画时，也会收到照片里有谁。AI 可以在设置里关掉。"
+          }
+        }
+      }
+    },
+    "If you use Moments through TestFlight, Apple passes on to us the feedback, screenshots and crash reports from it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt du Moments über TestFlight, gibt Apple das Feedback, die Bildschirmfotos und die Absturzberichte daraus an uns weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you use Moments through TestFlight, Apple passes on to us the feedback, screenshots and crash reports from it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果你用 TestFlight 装 Moments，苹果会把里面的反馈、截图和闪退报告转给我们。"
           }
         }
       }
@@ -1065,6 +1219,28 @@
         }
       }
     },
+    "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht deine IP-Adresse, aber nichts aus deiner Mediathek."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 地址，看不到你的资料库。"
+          }
+        }
+      }
+    },
     "Memories & Daily" : {
       "localizations" : {
         "de" : {
@@ -1083,6 +1259,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回忆与日常"
+          }
+        }
+      }
+    },
+    "Moments has no ads and does not track you. Your photos, words and people stay on your devices and in your own iCloud. We can’t see them." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments zeigt keine Werbung und verfolgt dich nicht. Deine Fotos, Worte und Personen bleiben auf deinen Geräten und in deiner eigenen iCloud. Wir können sie nicht sehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments has no ads and does not track you. Your photos, words and people stay on your devices and in your own iCloud. We can’t see them."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 没有广告，也不跟踪你。照片、文字和人物信息放在你的设备和你自己的 iCloud 里，我们看不到。"
           }
         }
       }
@@ -1593,6 +1791,28 @@
         }
       }
     },
+    "Place names and weather" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ortsnamen und Wetter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Place names and weather"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地名和天气"
+          }
+        }
+      }
+    },
     "Pre-selected" : {
       "localizations" : {
         "de" : {
@@ -1655,6 +1875,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自动预选 · 点一下发送确认"
+          }
+        }
+      }
+    },
+    "Privacy" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datenschutz"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐私"
+          }
+        }
+      }
+    },
+    "Privacy Policy" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datenschutzerklärung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy Policy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐私说明"
+          }
+        }
+      }
+    },
+    "Privacy Policy…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datenschutzerklärung…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy Policy…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐私说明…"
           }
         }
       }
@@ -2357,6 +2643,28 @@
         }
       }
     },
+    "TestFlight" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TestFlight"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TestFlight"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TestFlight"
+          }
+        }
+      }
+    },
     "The card shows none of your photos, no chapter name and not your name. Send it to your partner only: the first person to open it joins." : {
       "localizations" : {
         "de" : {
@@ -2463,6 +2771,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个邀请链接已失效，请让对方重新发送后再试。"
+          }
+        }
+      }
+    },
+    "To find a place name, Moments sends the photo’s location to Apple. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für einen Ortsnamen sendet Moments den Aufnahmeort an Apple. Für das Wetter des Tages sendet es nur den ungefähren Ort (etwa 10 km) und das Datum. Das Wetter kannst du in den Einstellungen ausschalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To find a place name, Moments sends the photo’s location to Apple. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查地名时，Moments 会把照片的位置发给苹果。查当天天气时，只发大概位置（约 10 公里）和日期。天气可以在设置里关掉。"
           }
         }
       }
@@ -2643,6 +2973,28 @@
         }
       }
     },
+    "When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries no exact place. You decide who you share with." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teilst du ein Kapitel, sieht die andere Person die Fotos, die Worte und die Aufnahmeorte darin. Was du in „Alltag“ sendest, enthält keinen genauen Ort. Mit wem du teilst, entscheidest du."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you share a chapter, the other person sees its photos, its words and where the photos were taken. What you send to Daily carries no exact place. You decide who you share with."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你共享一个篇章，对方就能看到里面的照片、文字和拍摄地点。发到日常的内容不带准确的位置。和谁共享，由你决定。"
+          }
+        }
+      }
+    },
     "Who photos auto-send to" : {
       "localizations" : {
         "de" : {
@@ -2793,6 +3145,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你写下的回忆都自动保存在你的 iCloud 里，换新手机或重装后会自动回来。"
+          }
+        }
+      }
+    },
+    "Your photos and words" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Fotos und Worte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your photos and words"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的照片和文字"
           }
         }
       }
@@ -2977,6 +3351,28 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. We keep it in a private place on GitHub." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Diagnose senden“ zeigt dir alles, bevor du es an uns sendest. Es enthält keine Fotos und keine deiner Erinnerungen. Wir bewahren es an einem nicht öffentlichen Ort bei GitHub auf."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Send Diagnostics” shows you everything before you send it to us. It holds no photos and none of your memories. We keep it in a private place on GitHub."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点「发送诊断」时，你会先看到全部内容，再决定要不要发给我们。里面没有照片，也没有你写的回忆。我们把它存在 GitHub 上一个不公开的地方。"
           }
         }
       }

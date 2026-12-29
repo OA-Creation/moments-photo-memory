@@ -47,6 +47,12 @@ final class SettingsUITests: PhoneUITestCase {
         _ = scrollToElement("settings.version", message: "the version row is missing")
         _ = scrollToElement("settings.sendDiagnostics", message: "the Send Diagnostics row is missing")
 
+        scrollToElement("settings.privacy", message: "the Privacy Policy row is missing").tap()
+        let privacy: XCUIElement = expect("privacy.page", "Privacy Policy did not open")
+        XCTAssertTrue(app.staticTexts["Your photos and words"].exists, "the policy has no text")
+        app.navigationBars["Privacy Policy"].buttons.firstMatch.tap()
+        XCTAssertTrue(privacy.waitForNonExistence(timeout: timeout), "back did not leave the Privacy Policy")
+
         expect("settings.close", "the close button is missing").tap()
         XCTAssertTrue(settings.waitForNonExistence(timeout: timeout), "close did not dismiss settings")
     }

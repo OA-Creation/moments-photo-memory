@@ -168,6 +168,9 @@ Postcards/StoryCardRenderer.swift
 # Recent
 Recent/DailyReplyDraft.swift
 
+# Settings
+Settings/PrivacyPolicy.swift
+
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
