@@ -3,8 +3,9 @@ import Foundation
 
 /// Local review only. Neither the source IDs nor the omissions belong in the share.
 public struct FriendChapterWords: Equatable, Sendable {
-    /// MediaItem.id, PhotoNoteDay.key(for:), ownership from ownerAccountID and deletedAt != nil.
-    /// A missing ownership or deletion check is not a safe photo.
+    /// MediaItem.id, PhotoNoteDay.key(for:), SyncModelCoding.isOwnPhoto(_:) and deletedAt != nil.
+    /// Never read ownership from ownerAccountID alone: it is nil for most own photos, and for some old
+    /// ones of the partner. nil here only means that the photo could not be read: then it is not safe.
     public struct Photo: Equatable, Sendable {
         public let id: String
         public let dayKey: String?
@@ -32,9 +33,11 @@ public struct FriendChapterWords: Equatable, Sendable {
     public enum AccountHistory: Equatable, Sendable { case yes, no, unknown }
     /// Per-record own-library read and pending writes, not a read receipt.
     public enum State: Sendable { case clear, pendingDeletion, unresolved, unread }
-    /// Whose wording a photo memory has. PhotoNote.undoRecord lists the memories a note wrote: one that
-    /// still equals its writtenText is generated, any other personal. The other kinds don't need it:
-    /// the AI mark of a chapter or day text is in its source, and a comment is always typed.
+    /// Whose wording a text has: a photo memory, or a chapter or day text whose source names a note.
+    /// Generated: PhotoNote.undoRecord lists the memory, and its text equals writtenText or that is nil.
+    /// Personal needs proof. A missing record is none: an Undo clears it and it never reaches the
+    /// person's other devices. Nor is a later updatedAt, or `kept:` in a source: an Undo that could
+    /// not take a line back writes that over AI wording. Pass nil if in doubt.
     public enum Writing: Equatable, Sendable { case personal, generated }
 
     /// Copy id, text, createdAt and authorAccountID from Memory, CollectionMemory or Comment.
@@ -51,7 +54,7 @@ public struct FriendChapterWords: Equatable, Sendable {
         /// Memory.isSealedUntilBothWritten, not its display mask; false for unsealable kinds.
         public var isSealed: Bool?
         public var state: State?
-        /// Photo memories only; nil there is not offered.
+        /// nil is not offered where Writing asks for it; comments and texts typed in a chapter need none.
         public var writing: Writing?
 
         public init(id: String?, kind: Kind) {
@@ -96,6 +99,12 @@ public struct FriendChapterWords: Equatable, Sendable {
     public let chapter: [Word]
     public let omissions: [Omission]
 
+    /// The same offer: what was left out, or in which order it was read, changes nothing in it.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chapterID == rhs.chapterID && lhs.starterID == rhs.starterID
+            && lhs.photos == rhs.photos && lhs.chapter == rhs.chapter
+    }
+
     /// Trip.id and the local author ID, not an iCloud identity. Pass nil, not [],
     /// if the strict library read did not finish and apply for this account and selection.
     /// `notePhotos`: PhotoNote.id to PhotoNote.mediaID, of the notes this library has.
@@ -114,11 +123,18 @@ public struct FriendChapterWords: Equatable, Sendable {
         let origins = Set(SourceNotes.ids(source)).union(notePhotos.filter { usableIDs.contains($0.value) }.keys)
         let counts = Dictionary(grouping: candidates.compactMap(\.id), by: { $0 }).mapValues(\.count)
 
+        func wording(_ row: Candidate) -> Reason? {
+            guard let writing = row.writing else { return .incomplete }
+            return writing == .generated ? .generated : nil
+        }
+
         // Where the words belong now: words of a chapter that became part of this one count as this one's.
-        func collectionSource(_ origin: String) -> Reason? {
+        func collectionSource(_ origin: String, _ row: Candidate) -> Reason? {
             if SourceNotes.undoable(origin) != nil { return .generated }
             let names = SourceNotes.ids(origin)
-            return !names.isEmpty && names.allSatisfy(origins.contains) ? nil : .unsafeSource
+            guard !names.isEmpty, names.allSatisfy(origins.contains) else { return .unsafeSource }
+            // Beside this chapter only notes are left, and AI wrote from those.
+            return Set(names).isSubset(of: SourceNotes.ids(source)) ? nil : wording(row)
         }
 
         func exclusion(_ row: Candidate) -> Reason? {
@@ -151,14 +167,13 @@ public struct FriendChapterWords: Equatable, Sendable {
                 guard let own = photo.isOwn, let deleted = photo.recentlyDeleted else { return .incomplete }
                 guard own else { return .notOwnPhoto }
                 guard !deleted else { return .recentlyDeleted }
-                guard let writing = row.writing else { return .incomplete }
-                return writing == .generated ? .generated : nil
+                return wording(row)
             case .chapter(let key, let origin):
                 guard key == chapterID else { return .otherChapter }
-                return origin.flatMap(collectionSource) // typed about the chapter itself: no source
+                return origin.flatMap { collectionSource($0, row) } // typed about the chapter itself: no source
             case .day(let key, let origin):
                 guard Self.present(key), days.contains(key) else { return .dayNotChosen }
-                return origin.map(collectionSource) ?? .unsafeSource
+                return origin.map { collectionSource($0, row) } ?? .unsafeSource
             case .comment: return nil
             case .privateText: return .privateText
             case .unknown: return .unknownKind

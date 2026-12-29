@@ -44,12 +44,16 @@ final class FriendChapterWordsTests: XCTestCase {
     func testUnrewrittenSuggestion() throws { try reject(.generated) { $0.writing = .generated } }
     func testUnchosenPhoto() throws { try reject(.photoNotChosen, .memory("p2")) }
     func testOtherPhotoOwner() throws {
-        try reject(.notOwnPhoto, photos: [.init(id: "p1", dayKey: "d1", isOwn: false, recentlyDeleted: false)])
+        let partners = Offer.Photo(id: "p1", dayKey: "d1", isOwn: false, recentlyDeleted: false)
+        try reject(.notOwnPhoto, photos: [partners])
+        try reject(.dayNotChosen, .day("d1", sourceNoteID: source), photos: [partners])
+        try reject(.unsafeSource, .chapter("c1", sourceNoteID: SourceNotes.kept(["n1"])), photos: [partners])
     }
     func testRecentlyDeleted() throws {
         let deleted = Offer.Photo(id: "p1", dayKey: "d1", isOwn: true, recentlyDeleted: true)
         try reject(.recentlyDeleted, photos: [deleted])
         try reject(.dayNotChosen, .day("d1", sourceNoteID: source), photos: [deleted])
+        try reject(.unsafeSource, .chapter("c1", sourceNoteID: SourceNotes.kept(["n1"])), photos: [deleted])
     }
     func testOtherChapter() throws { try reject(.otherChapter, .chapter("c2", sourceNoteID: source)) }
     func testOtherDay() throws { try reject(.dayNotChosen, .day("d2", sourceNoteID: source)) }
@@ -71,6 +75,18 @@ final class FriendChapterWordsTests: XCTestCase {
     func testUndoableNoteStillHasAIMark() throws {
         try reject(.generated, .chapter("c1", sourceNoteID: "n1"))
         try reject(.generated, .day("d1", sourceNoteID: "n1"))
+    }
+
+    /// Undo on a device without the note's record leaves the AI's line and only takes its mark.
+    func testLineAnUndoCouldNotTakeBack() throws {
+        for origin in [SourceNotes.kept(["n1"]), SourceNotes.adding(["n1"], to: source)] {
+            for kind in [Offer.Kind.chapter("c1", sourceNoteID: origin), .day("d1", sourceNoteID: origin)] {
+                try reject(.generated, kind) { $0.writing = .generated }
+                try reject(.incomplete, kind) { $0.writing = nil }
+            }
+        }
+        let typed = row("c", .chapter("c1", sourceNoteID: source)) { $0.writing = nil }
+        XCTAssertEqual(try offer([typed]).chapter.map(\.id), ["c"])
     }
 
     func testSourceOfAnotherOrUnknownPlace() throws {
@@ -152,6 +168,9 @@ final class FriendChapterWordsTests: XCTestCase {
         let rows = [row("m2"), row("m1")]
         XCTAssertEqual(try offer(rows), try offer(Array(rows.reversed())))
         XCTAssertEqual(try offer(rows).photos.first?.words.map(\.id), ["m1", "m2"])
+        let left = [row("x1") { $0.authorAccountID = "a2" }, row("x2") { $0.isSealed = true }]
+        XCTAssertEqual(try offer(rows), try offer(left + rows))
+        XCTAssertEqual(try offer(left + rows), try offer(rows + left.reversed()))
     }
 
     func testEntireReplyChainMustBeOfferedOnSameMemory() throws {
