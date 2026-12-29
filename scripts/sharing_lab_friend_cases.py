@@ -62,6 +62,9 @@ def friend_cases(lab) -> tuple[type, ...]:
         said = lab.gate_verdict(act, gate, [content])
         if said == "half":
             out.faults.append("a part of the upload was saved")
+        too_late = answer["left"].get("code") == 0 and act.get("started", 0) >= answer["left"]["ended"]
+        if too_late and said == "saved":  # Said by iCloud itself, whatever the read shows.
+            out.faults.append("an upload sent after leaving was confirmed was accepted")
         if not lab.read_worked(read):
             out.unclear = "the read failed"
             return out
@@ -71,7 +74,7 @@ def friend_cases(lab) -> tuple[type, ...]:
             out.faults.append("the upload and the record with it do not match")
         if said == "saved" and not there:
             out.faults.append("the upload was saved and cannot be read")
-        if (there or said == "saved") and answer["left"].get("code") == 0 and act.get("started", 0) >= answer["left"]["ended"]:
+        if too_late and there and said != "saved":
             out.faults.append("an upload sent after leaving was confirmed was accepted")
         codes = {act.get("whole"), *act.get("saved", {}).values()} - {2, REST}
         if there or said == "saved":
@@ -368,6 +371,15 @@ def friend_cases(lab) -> tuple[type, ...]:
                                      self.old_round(case, number, answer, s)) for stale in ("share", "record")])
 
         def in_one_step(self, answer: str) -> str:
+            """`one_step`; unless it ends with a confirmed outcome, a request
+            may still land, so the record's value is then not known."""
+            try:
+                return self.one_step(answer)
+            except (LabError, OSError):
+                self.known.pop(self.person, None)
+                raise
+
+        def one_step(self, answer: str) -> str:
             """Both halves current: lands whole. The control for the refusals."""
             seen, values, wanted = [], [], 1 if answer == "approve" else 0
             for attempt in range(4):
@@ -385,6 +397,7 @@ def friend_cases(lab) -> tuple[type, ...]:
                     self.sleep(self.retry_floor)
                 if attempt == 3:
                     break
+                self.known.pop(self.person, None)  # An earlier try may have landed.
                 self.prepare()
                 values.append(uuid.uuid4().hex)
                 request = self.mixed(answer, values[-1])

@@ -829,13 +829,15 @@ class CaseApp(FakeApp):
             share['asks'] = True
             return {'whole': 0, 'share': 0}
         if op == 'askHold':
-            cloud.held_share = share['tag']
+            cloud.held_share, cloud.held_people = share['tag'], (share['asks'], bool(share['member']))
             return {}
         if op == 'askTouch':
             share['tag'] += 1
             return {}
         if op == 'askMixed':
             assert args['person'] == ('untold' if 'untold' in faults else 'gate-of-partner'), args
+            if not cloud.held_people[0 if args['answer'] == 'approve' else 1]:
+                raise lab.LabError(f'{self.name} askMixed: refused: not the one the command names')
             record = cloud.records[args['gate']]
             stale_share, stale_record = cloud.held_share != share['tag'], self.held[args['tag']] != record['tag']
             if 'no-mixed' in faults:
@@ -956,6 +958,28 @@ class FriendCasesTests(unittest.TestCase):
         self.expect(self.leave, 'lands-later', 'NOT ALL HOLD', 'late', 'appeared later')
         self.expect(self.leave, 'always-lands', 'NOT ALL HOLD', 'race', 'sent after leaving was confirmed')
 
+    def test_a_failed_read_hides_no_upload_after_leaving(self):
+        answer = {'act': {'saved': {'g': 0, 'p': 0}, 'whole': 0, 'started': 900, 'ended': 1200},
+                  'left': {'code': 0, 'started': 100, 'ended': 400}}
+
+        def broken(scenario):
+            send, state = scenario.owner.send, {}
+
+            def leave_while(op, **args):
+                if op != 'gateLeaveWhile' or state:
+                    return scenario.partner_send(op, **args)
+                state['read'] = True
+                scenario.partner.leave()
+                return {**answer, 'act': answer['act'] | {'saved': {args['gate']: 0, args['photo']: 0}}}
+
+            def failing(op, **args):
+                if op == 'gateRead' and state.pop('read', False):
+                    state['done'] = True
+                    raise lab.LabError('owner gateRead: no answer within 180 s')
+                return send(op, **args)
+            scenario.partner_send, scenario.partner.send, scenario.owner.send = scenario.partner.send, leave_while, failing
+        self.expect(self.leave, (), 'NOT ALL HOLD', 'race', 'sent after leaving was confirmed', broken=broken)
+
     def test_no_return_without_having_left(self):
         def broken(scenario):
             send = scenario.partner.send
@@ -1008,16 +1032,21 @@ class FriendCasesTests(unittest.TestCase):
 
     def test_a_step_whose_answer_is_lost_may_land_late(self):
         """After the read of the record and before the look at the list."""
-        for at in ('askList', 'askHold'):
+        for at in ('askList', 'askHold', 'askMixed'):
             def broken(scenario):
                 send, state = scenario.owner.send, {}
 
                 def late(op, **args):
                     if op == 'askMixed' and scenario.outcome.get('approve-old') and not state:
-                        state['held'] = dict(args), scenario.owner.held['old'], scenario.owner.cloud.held_share
+                        if at == 'askMixed':  # Landed at once, and the lab got no answer at all.
+                            state['done'] = send(op, **args)
+                            raise lab.LabError('owner askMixed: no answer within 180 s')
+                        cloud = scenario.owner.cloud
+                        state['held'] = dict(args), scenario.owner.held['old'], cloud.held_share, cloud.held_people
                         return {'request': {'saved': {}, 'whole': 4}}
                     if op == at and 'held' in state:
-                        held, scenario.owner.held['old'], scenario.owner.cloud.held_share = state.pop('held')
+                        cloud = scenario.owner.cloud
+                        held, scenario.owner.held['old'], cloud.held_share, cloud.held_people = state.pop('held')
                         state['done'] = True
                         send('askMixed', **held)
                     return send(op, **args)
