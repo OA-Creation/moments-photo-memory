@@ -228,9 +228,9 @@ python3 scripts/sharing_lab.py stop           # quit Moments in both test users
 python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports from both test users
 ```
 
-`run --scenario friend-gate` asks iCloud only what friend sharing would rest on, in a made-up zone (`moments-chapter-gate-*`) and with none of the app's sharing code (`SharingLabGateProbe`: `gateChapter`, `gateInvite`, `gateJoin`, `gateLeave`, `gateMe`, `gateRead`, `gateSave`, `gateRace`).
+`run --scenario friend-gate` measures what iCloud does when several people write in one zone, in a made-up zone (`moments-chapter-gate-*`) and with none of the app's sharing code (`SharingLabGateProbe`: `gateChapter`, `gateInvite`, `gateJoin`, `gateLeave`, `gateMe`, `gateRead`, `gateSave`, `gateRace`).
 Is a save with an old tag refused, also for the gate record alone; can a request still land once the gate changed; does a read begun after a gate save show everything that landed before.
-The first note of its summary is the verdict; `rounds.json` holds every raw answer.
+The first note of its summary says which facts hold; `rounds.json` holds iCloud's answers round by round, with what counted of each read.
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 

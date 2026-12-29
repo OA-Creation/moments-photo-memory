@@ -189,6 +189,8 @@ class FakeApp:
             saves.append((args['gate'], args['value'], self.tag(args)))
         record = self.cloud.records.get(args.get('gate')) if args.get('tag') == 'fresh' else None
         seen = {'readText': record['text'], 'readTag': str(record['tag'])} if record else {}
+        if record and 'fresh-behind' in self.cloud.faults and 'at' in args:
+            seen = {'readText': 'the gate before', 'readTag': '0'}
         request = self.cloud.commit(self.name, saves, [n for n in args.get('delete', '').split(',') if n],
                                     force=args.get('force') == 'true', atomic=args.get('atomic') != 'false')
         if 'keep' in args and request['saved'].get(args['gate']) == 0:
@@ -220,35 +222,36 @@ class FriendGateTests(unittest.TestCase):
     def test_an_icloud_that_keeps_its_rules_passes(self):
         report, steps, verdict = self.run_with()
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
-        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict)
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
         races = [r for r in report.rounds if 'cancelAfter' in str(r) or r['case'].endswith('given up')]
         self.assertTrue(any(r['first'] == 'act' and r['answer']['act']['whole'] == 20 for r in races),
                         'an act that landed without an answer was played')
 
     def expect(self, fault, verdict, step, words):
         _, steps, said = self.run_with(fault)
-        self.assertTrue(said.startswith(f'VERDICT {verdict}'), f'{fault}: {said}')
+        self.assertTrue(said.startswith(f'FACTS {verdict}:'), f'{fault}: {said}')
         self.assertEqual(steps[step].status, 'failed', f'{fault}: {step} {steps[step].detail}')
         self.assertIn(words, steps[step].detail, fault)
 
-    def test_each_broken_rule_is_a_fail(self):
-        self.expect('ignore-tags', 'FAIL', 'stale', 'an old tag was accepted')
-        self.expect('ignore-tag-of-gate-alone', 'FAIL', 'stale', 'an old tag was accepted')
-        self.expect('read-behind', 'FAIL', 'race', 'does not show the gate')
-        self.expect('read-behind', 'FAIL', 'lost', 'does not show the gate')
-        self.expect('thenRead-behind', 'FAIL', 'cross', 'does not show what had landed')
-        self.expect('lands-late', 'FAIL', 'late', 'appeared later')
-        self.expect('hold-behind', 'FAIL', 'race', 'a later read shows an older gate')
+    def test_each_broken_rule_shows(self):
+        self.expect('ignore-tags', 'NOT ALL HOLD', 'stale', 'an old tag was accepted')
+        self.expect('ignore-tag-of-gate-alone', 'NOT ALL HOLD', 'stale', 'an old tag was accepted')
+        self.expect('read-behind', 'NOT ALL HOLD', 'race', 'does not show the gate')
+        self.expect('read-behind', 'NOT ALL HOLD', 'lost', 'does not show the gate')
+        self.expect('thenRead-behind', 'NOT ALL HOLD', 'cross', 'does not show what had landed')
+        self.expect('lands-late', 'NOT ALL HOLD', 'late', 'appeared later')
+        self.expect('fresh-behind', 'NOT ALL HOLD', 'cross', 'a read of the change shows an older gate')
+        self.expect('hold-behind', 'NOT ALL HOLD', 'race', 'a later read shows an older gate')
 
     def test_a_request_cloudkit_sent_twice_by_itself_is_no_fault(self):
         _, steps, verdict = self.run_with('settle-sent-twice')
-        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict + steps['race'].detail)
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict + steps['race'].detail)
 
     def test_giving_up_must_really_have_happened(self):
-        self.expect('answers-in-time', 'UNCLEAR', 'lost', 'too few')
+        self.expect('answers-in-time', 'NOT ALL CLEAR', 'lost', 'too few')
 
     def test_a_failed_command_costs_a_round_and_hides_no_fault(self):
-        def fails_at(which):
+        def fails_at(which, landed=False):
             def broken(scenario):
                 send, count = scenario.partner.send, [0]
 
@@ -256,27 +259,33 @@ class FriendGateTests(unittest.TestCase):
                     if op == 'gateRace':
                         count[0] += 1
                         if which(count[0]):
+                            if landed:
+                                send(op, **args)
                             raise lab.LabError('partner gateRace: no answer within 180 s')
                     return send(op, **args)
                 scenario.partner.send = sometimes
             return broken
         _, steps, verdict = self.run_with(broken=fails_at(lambda n: n == 3))
-        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict)
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
         self.assertIn('10 clear of 11', steps['race'].detail)
         _, steps, verdict = self.run_with(broken=fails_at(lambda n: n > 5))
-        self.assertTrue(verdict.startswith('VERDICT UNCLEAR'), verdict)
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        # The answer is lost after the requests landed: no older gate is read.
+        _, steps, verdict = self.run_with(broken=fails_at(lambda n: 5 < n < 9, landed=True))
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        self.assertEqual(self.last.faults, [])
         _, steps, verdict = self.run_with('read-behind', broken=fails_at(lambda n: n > 5))
-        self.assertTrue(verdict.startswith('VERDICT FAIL'), verdict)
-        self.assertEqual(self.last.outcome['race'], 'FAIL')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertEqual(self.last.outcome['race'], 'does not hold')
 
     def test_a_check_that_proves_nothing_is_never_green(self):
         # Refused for the wrong reason: a tag that never arrives.
-        self.expect('tags-get-lost', 'UNCLEAR', 'controls', 'was not saved')
-        self.expect('always-busy', 'UNCLEAR', 'controls', 'was not saved')
+        self.expect('tags-get-lost', 'NOT ALL CLEAR', 'controls', 'was not saved')
+        self.expect('always-busy', 'NOT ALL CLEAR', 'controls', 'was not saved')
 
-    def test_the_other_questions_go_red_and_do_not_decide(self):
-        self.expect('other-id', 'PASS', 'same-id', 'another name')
-        self.expect('gone-fails', 'PASS', 'gone', 'left something')
+    def test_the_other_questions_go_red_by_themselves(self):
+        self.expect('other-id', 'ALL HOLD', 'same-id', 'another name')
+        self.expect('gone-fails', 'ALL HOLD', 'gone', 'left something')
 
     def test_an_error_is_not_a_refusal(self):
         for code in (3, 4, 6, 7, 11, 20, 22, 23, 25, None):
@@ -310,7 +319,7 @@ class FriendGateTests(unittest.TestCase):
         def cross(act, seen, *texts):
             tries = [{'readText': text} for text in texts]
             return lab.judge_cross(act, {'request': request(0), 'tries': tries, 'read': seen}, gate='g', content='w',
-                                   value='a', change_value='c')
+                                   known='old', value='a', change_value='c')
         self.assertEqual(cross(request(0, 0), read('c', 'w'), 'old', 'a').faults, [])
         self.assertEqual(cross(request(14, 22), read('c'), 'old').faults, [])
         self.assertEqual(cross(request(14, 22), read('c', 'w'), 'a').faults, [], 'the act was sent twice')
@@ -318,6 +327,7 @@ class FriendGateTests(unittest.TestCase):
         self.assertTrue(cross(request(0, 0), read('c'), 'a').faults)
         self.assertTrue(cross(request(14, 22), read('c', 'w'), 'old').faults)
         self.assertTrue(cross(request(14, 22), read('old'), 'old').faults)
+        self.assertTrue(cross(request(14, 22), read('c'), 'older', 'old').faults)
         unanswered = cross({'saved': {}, 'whole': 4}, read('c'), 'old')
         self.assertTrue(unanswered.unclear)
         self.assertIs(unanswered.lands, False)

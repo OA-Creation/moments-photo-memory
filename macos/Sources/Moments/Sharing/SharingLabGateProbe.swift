@@ -5,8 +5,8 @@ import CryptoKit
 import Foundation
 import MomentsCore
 
-/// Asks iCloud the questions the friend sharing design rests on, with none of
-/// the app's sharing code: is a save with an old tag refused, also for the
+/// Asks iCloud what sharing among several people in one zone may rest on, with
+/// none of the app's sharing code: is a save with an old tag refused, also for the
 /// gate alone; can a request still land once the gate has changed; does a
 /// read begun after a gate save show everything that landed before it.
 ///
@@ -50,7 +50,7 @@ struct SharingLabGateProbe {
         }
     }
 
-    /// The design's name of a person's gate. The account's ID itself never
+    /// The name of a person's gate: the one record that person's requests carry. The account's ID itself never
     /// leaves the app.
     static func gateName(chapter: String, user: String) -> String {
         let digest = SHA256.hash(data: Data((chapter + "\n" + user).utf8))

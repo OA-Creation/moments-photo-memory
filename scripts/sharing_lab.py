@@ -1544,7 +1544,7 @@ def read_worked(read: dict | None) -> bool:
 
 @dataclass
 class GateRound:
-    """One round's result: `faults` (iCloud broke a rule the design needs),
+    """One round's result: `faults` (iCloud did not do what the case asks about),
     or which request came `first`, or why it proves nothing (`unclear`).
     `lands` is whether the content must be there in every later read, None
     when that is not known."""
@@ -1613,11 +1613,16 @@ def judge_tries(tries: list[dict], gate: str) -> list[str]:
             if one.get("saved", {}).get(gate) == STALE_TAG and one.get("readTag") and one.get("readTag") == two.get("readTag")]
 
 
-def judge_cross(request: dict, change: dict, *, gate: str, content: str, value: str, change_value: str) -> GateRound:
+def judge_cross(request: dict, change: dict, *, gate: str, content: str, known: str, value: str,
+                change_value: str) -> GateRound:
     """One account acts with the tag it holds while the other changes that
     gate with a fresh tag and then reads. The act landed before the change
-    exactly when a read of the change shows the act's gate."""
+    exactly when a read of the change shows the act's gate. `known` is the
+    gate both started from; a read of the change that shows any other is
+    behind (its own value it may see: CloudKit may send a save again)."""
     out = GateRound(faults=judge_tries(change["tries"], gate))
+    if any(one.get("readText") not in (known, value, change_value) for one in change["tries"]):
+        out.faults.append("a read of the change shows an older gate")
     act = gate_verdict(request, gate, [content])
     changed = gate_verdict(change["request"], gate, [])
     read = change.get("read")
@@ -1651,8 +1656,8 @@ def overlapped(a: dict, b: dict) -> bool:
 
 
 class FriendGateScenario(Scenario):
-    """What iCloud does with an old tag (`friend-gate`): the questions that
-    decide whether friends can write in a shared chapter. Made-up records in
+    """What iCloud does with an old tag (`friend-gate`): facts any design
+    in which several people write in one zone can use. Made-up records in
     a zone of its own; none of the app's sharing code. The partner's account
     plays the friend."""
 
@@ -1670,7 +1675,7 @@ class FriendGateScenario(Scenario):
         self.chapter = ""
         self.gates: dict[Device, str] = {}
         self.ledger: dict[str, bool] = {}
-        self.outcome: dict[str, str] = {}  # step → passed, FAIL, UNCLEAR
+        self.outcome: dict[str, str] = {}  # step → holds, does not hold, unclear
         self.number = 0
         self.faults: list[str] = []  # whatever iCloud did against the rules
         self.known: dict[str, str] = {}  # gate → what was saved in it last
@@ -1697,7 +1702,7 @@ class FriendGateScenario(Scenario):
     # The run
 
     needed = {"ready", "clean", "chapter", "controls"}
-    deciding = ("stale", "race", "lost", "cross", "late")
+    core = ("stale", "race", "lost", "cross", "late")
 
     def run(self) -> Report:
         stopped = False
@@ -1705,22 +1710,22 @@ class FriendGateScenario(Scenario):
             step = Step(name=name, title=title)
             self.report.steps.append(step)
             if stopped:
-                step.status, self.outcome[name] = "skipped", "UNCLEAR"
+                step.status, self.outcome[name] = "skipped", "unclear"
                 continue
             started, retried, found = self.clock(), len(self.retried), len(self.faults)
             try:
-                step.detail, step.status, self.outcome[name] = action() or "", "passed", "passed"
+                step.detail, step.status, self.outcome[name] = action() or "", "passed", "holds"
             except (LabError, OSError) as error:
                 step.status, step.detail = "failed", str(error)
-                self.outcome[name] = "FAIL" if step.detail.startswith("FAIL") else "UNCLEAR"
+                self.outcome[name] = "does not hold" if step.detail.startswith("DOES NOT HOLD") else "unclear"
                 stopped = name in self.needed
             except (KeyError, TypeError, ValueError) as error:
                 step.status, step.detail = "failed", f"UNCLEAR: an answer the lab does not understand: {error!r}"
-                self.outcome[name], stopped = "UNCLEAR", name in self.needed
+                self.outcome[name], stopped = "unclear", name in self.needed
             if len(self.faults) > found:
                 # Whatever stopped the step later, a broken rule stays one.
-                step.status, self.outcome[name] = "failed", "FAIL"
-                step.detail = f"FAIL: {'; '.join(self.faults[found:found + 6])} ({len(self.faults) - found} in all). {step.detail}"
+                step.status, self.outcome[name] = "failed", "does not hold"
+                step.detail = f"DOES NOT HOLD: {'; '.join(self.faults[found:found + 6])} ({len(self.faults) - found} in all). {step.detail}"
             step.detail = "; ".join((*self.retried[retried:], step.detail))
             step.seconds = self.clock() - started
         self.cleanup()
@@ -1729,11 +1734,13 @@ class FriendGateScenario(Scenario):
         return self.report
 
     def verdict(self) -> str:
-        said = [self.outcome.get(name, "UNCLEAR") for name in self.deciding]
-        overall = "FAIL" if self.faults else "UNCLEAR" if set(said) != {"passed"} or self.outcome.get("controls") != "passed" else "PASS"
-        rest = ", ".join(f"{name} {self.outcome.get(name)}" for name in ("same-id", "gone", "rejoin"))
-        return (f"VERDICT {overall}: " + ", ".join(f"{name} {result}" for name, result in zip(self.deciding, said))
-                + f". Not deciding: {rest}")
+        """Facts about iCloud, for whatever design wants to use them."""
+        said = [self.outcome.get(name, "unclear") for name in self.core]
+        overall = ("NOT ALL HOLD" if self.faults
+                   else "ALL HOLD" if set(said) == {"holds"} and self.outcome.get("controls") == "holds" else "NOT ALL CLEAR")
+        rest = ", ".join(f"{name} {self.outcome.get(name)}" for name in ("controls", "same-id", "gone", "rejoin"))
+        return (f"FACTS {overall}: " + ", ".join(f"{name} {result}" for name, result in zip(self.core, said))
+                + f". Beside them: {rest}")
 
     # Helpers
 
@@ -1889,7 +1896,12 @@ class FriendGateScenario(Scenario):
         try:
             result, special = play()
             self.failures = 0
+        except (KeyError, TypeError, ValueError):
+            self.known.pop(gate, None)
+            raise
         except LabError as error:
+            # What the failed round did to the gate is not known.
+            self.known.pop(gate, None)
             self.failures = getattr(self, "failures", 0) + 1
             if self.failures >= 3:
                 raise
@@ -1898,9 +1910,19 @@ class FriendGateScenario(Scenario):
             result, special = GateRound(unclear=str(error)), False
             self.report.rounds.append({"case": case, "round": number, **result.__dict__})
         if result.unclear:
-            self.known.pop(gate, None)
+            self.settle(gate)
         self.faults += [f"{case} {number}: {fault}" for fault in result.faults]
         return result, special
+
+    def settle(self, gate: str) -> None:
+        """After an unclear round one of its requests may still be on its way
+        with the current tag, and would spoil the next round. A confirmed
+        change of the gate ends it."""
+        for _ in range(3):
+            self.known.pop(gate, None)
+            if gate_verdict(self.save(self.owner, gate=gate, tag="fresh", value=uuid.uuid4().hex), gate, []) == "saved":
+                return
+        raise LabError("UNCLEAR: the gate could not be changed after an unclear round")
 
     def step_stale(self) -> str:
         lines, unclear = [], []
@@ -2010,6 +2032,7 @@ class FriendGateScenario(Scenario):
         value, change_value = uuid.uuid4().hex, uuid.uuid4().hex
         changer = self.other(actor)
         self.hold(actor, gate)
+        known = self.known[gate]
         # One Mac, one clock: both apps start at a moment both can meet.
         start = int(time.time() * 1000) + 1500
         pages = {"pageSize": self.size} if number % 2 else {}
@@ -2020,7 +2043,8 @@ class FriendGateScenario(Scenario):
                                    value=change_value, at=start + max(offset, 0), thenRead="true", **pages)
             act, change = acting.result(), changing.result()
         request = act["request"]
-        result = judge_cross(request, change, gate=gate, content=content, value=value, change_value=change_value)
+        result = judge_cross(request, change, gate=gate, content=content, known=known, value=value,
+                             change_value=change_value)
         result.overtaken = result.first == "change" and request["started"] < change["request"]["started"]
         if not result.unclear:
             self.known[gate] = change_value
@@ -2083,11 +2107,11 @@ class FriendGateScenario(Scenario):
                 members = {(member or {}).get("gate") for member in read.get("members", [])}
                 lines.append(f"{reader.name} finds {writer.name} in the share's members: {gate in members}")
         if wrong:
-            raise LabError("FAIL: " + "; ".join(wrong + lines))
+            raise LabError("DOES NOT HOLD: " + "; ".join(wrong + lines))
         return "; ".join(lines)
 
     def step_gone(self) -> str:
-        """Not deciding: tells the base how to delete. In one batch: a name
+        """How a batch of deletions behaves. In one batch: a name
         already gone, one the other person changed meanwhile, one untouched
         and one that never was."""
         lines = []
@@ -2111,7 +2135,7 @@ class FriendGateScenario(Scenario):
                              f"{[request.get('deleted', {}).get(n) for n in names]}, left {left}")
                 self.report.rounds.append({"case": "gone", "atomic": atomic, "request": request, "left": left})
                 if any(left):
-                    raise LabError("FAIL: the batch left something: " + "; ".join(lines))
+                    raise LabError("DOES NOT HOLD: the batch left something: " + "; ".join(lines))
         return "; ".join(lines)
 
     def step_rejoin(self) -> str:
@@ -2120,10 +2144,10 @@ class FriendGateScenario(Scenario):
         url = self.ask(self.owner, "gateInvite", account=self.partner_account)["url"]
         self.join(url)
         if self.ask(self.partner, "gateMe")["gate"] != gate:
-            raise LabError("FAIL: the friend has another name after coming back")
+            raise LabError("DOES NOT HOLD: the friend has another name after coming back")
         found = next((r for r in self.read(self.partner)["records"] if r["name"] == gate), None)
         if found is None or (found.get("by") or {}).get("gate") != gate:
-            raise LabError("FAIL: the friend does not find the old gate as its own")
+            raise LabError("DOES NOT HOLD: the friend does not find the old gate as its own")
         return self.joined_change(gate)
 
     def joined_change(self, gate: str) -> str:
