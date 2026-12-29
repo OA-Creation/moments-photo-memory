@@ -108,7 +108,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// settle it after a crash.
     var mayBegin: Bool {
         if [.post, .leave, .remove].contains(kind), writer == nil { return false }
-        switch phase {
+        return switch phase {
         case .clearing(let targets): kind == .takeOut && !targets.isEmpty
         case .unanswered: kind != .takeOut
         default: false
