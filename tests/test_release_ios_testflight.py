@@ -418,7 +418,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             phone_privacy = plistlib.load(handle)
         self.assertIs(phone_privacy["NSPrivacyTracking"], False)
         collected = [entry["NSPrivacyCollectedDataType"] for entry in phone_privacy["NSPrivacyCollectedDataTypes"]]
-        self.assertEqual(collected, ["NSPrivacyCollectedDataTypeCoarseLocation"])
+        self.assertEqual(collected, ["NSPrivacyCollectedDataTypeCoarseLocation", "NSPrivacyCollectedDataTypeOtherDiagnosticData"])
         privacy_text = privacy_path.read_text(encoding="utf-8")
         self.assertIn("voice recordings", privacy_text)
         self.assertIn("voice transcription runs strictly on-device", privacy_text)

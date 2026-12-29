@@ -968,6 +968,20 @@ final class MomentsVisualTourUITests: XCTestCase {
         showSettingsTab(.backupAbout)
         shot("07", "设置·备份与关于", base: settings)
 
+        if let privacy = find("settings.about-privacy", timeout: 4) {
+            press(privacy)
+            if find("privacy.sheet") != nil {
+                settle(0.8)
+                shot("08", "隐私说明", base: settings)
+            } else {
+                missing("08", "隐私说明", "没有打开隐私说明")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("08", "隐私说明", "设置「备份与关于」里没有「隐私说明…」")
+        }
+
         // "Restore from Backup…" is in group 12: the in-memory library here
         // has no backup folder, so the button is off.
 

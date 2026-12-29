@@ -238,7 +238,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
 | `macos/Sources/Moments/Recent` | Mac Recent page (`MacRecentView.swift`, centralised landing/single-person rules in `MacRecentPolicy`), light daily feed (`MacDailyFeedModel.swift`, `MacDailyFeedView.swift`, `MacDailyCirclesSheet.swift`, `MacDailyPromoteSheet.swift`), the unsent Daily replies both apps keep (`DailyReplyDraft.swift`), and shared `OnThisDayCard.swift` / `OnThisDayEngine` driven by `TodayCardPolicy` |
-| `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
+| `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics, the privacy policy both apps show (`PrivacyPolicy.swift`, the same words as `docs/privacy.md`) |
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
@@ -334,7 +334,7 @@ screens from here together with the shared app files listed in
 ## What each flow sends off the device
 
 These are the owner's decisions, flow by flow; `.claude/rules/outgoing.md` holds the short form and `AGENTS.md` (Privacy) the rules that hold for all of them.
-Change one only with the owner's answer.
+Change one only with the owner's answer, and keep the privacy policy true to it (`docs/privacy.md` and `macos/Sources/Moments/Settings/PrivacyPolicy.swift`).
 
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
   Requests to an AI service go through `DirectSession`: a redirect to another address is a failed connection and nothing is sent there.

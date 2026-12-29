@@ -95,6 +95,7 @@ struct SettingsPage: View {
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
+        case privacy
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -323,6 +324,8 @@ struct SettingsPage: View {
                 }
             case .diagnostics(let shown):
                 PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
+            case .privacy:
+                PhonePrivacyPolicyPage()
             }
         }
         .phoneSheetFillsScreen()
@@ -1353,6 +1356,16 @@ struct SettingsPage: View {
             }
             .tint(Paper.ink)
             .accessibilityIdentifier("settings.sendDiagnostics")
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+
+            NavigationLink(value: Subpage.privacy) {
+                Text("Privacy Policy", tableName: "Settings")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("settings.privacy")
             .listRowBackground(Paper.well)
             .listRowSeparatorTint(Paper.line)
         } header: {

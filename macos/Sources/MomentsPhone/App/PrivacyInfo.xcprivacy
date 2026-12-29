@@ -2,15 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The iPhone app's privacy manifest. Moments tracks no one and never
-	     uploads data to developer servers: photos, memories, voice recordings
-	     and people stay on the person's devices and in their own iCloud, and
-	     voice transcription runs strictly on-device. When historical weather
-	     is enabled (on by default; can be turned off per device in Settings),
-	     an approximate coordinate rounded to 0.1 degrees (~10 km) and the
-	     photo's calendar day are sent on demand to Apple WeatherKit and
-	     cached locally. Below are the coarse-location disclosure and the
-	     reasons for the system APIs that Apple asks apps to explain. -->
+	<!-- The iPhone app's privacy manifest. Moments tracks no one. Photos,
+	     memories, voice recordings and people stay on the person's devices
+	     and in their own iCloud, and
+	     voice transcription runs strictly on-device. Two things below count
+	     as collected: when historical
+	     weather is enabled (on by default; can be turned off per device in
+	     Settings), an approximate coordinate rounded to 0.1 degrees (~10 km)
+	     and the photo's calendar day are sent on demand to Apple WeatherKit
+	     and cached locally; and a diagnostics report goes to the developer
+	     each time the person presses Send in "Send Diagnostics". After them
+	     come the reasons for the system APIs that Apple asks apps to explain. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
@@ -21,6 +23,19 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeCoarseLocation</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- "Send Diagnostics": version, sync state, counts and error codes, shown in full before the person sends them; no name or account with them. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

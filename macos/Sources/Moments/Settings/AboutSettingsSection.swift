@@ -33,6 +33,9 @@ struct AboutSettingsSection: View {
                 .disabled(backups.location == nil)
                 .accessibilityIdentifier("settings.about-show-library")
             }
+            LabeledContent(String(localized: "Privacy", table: "Settings")) {
+                PrivacyPolicyButton()
+            }
             LabeledContent(String(localized: "Diagnostics")) {
                 SendDiagnosticsButton(hasStore: hasStore)
             }
