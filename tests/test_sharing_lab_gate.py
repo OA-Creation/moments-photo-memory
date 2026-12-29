@@ -745,8 +745,12 @@ class FriendTapTests(unittest.TestCase):
             self.asked.append(request)
             if request == 'checklink' and 'stray-later' in faults:
                 raise lab.LabError('partner helper, checklink: error: macOS started another copy of Moments')
+            if request == 'closelinks':
+                if 'not-put-back' in faults:
+                    raise lab.LabError('partner helper, closelinks: put back: /A, lsregister said 1\nerror: not as it was')
+                return 'put back: /A, lsregister said 0\nmacOS chose before: /A\nmacOS chooses now: /A\nok'
             if request != 'openlink':
-                return 'ok' if partner.joining or request == 'closelinks' else 'new window: CloudSharingUI\nok'
+                return 'ok' if partner.joining else 'new window: CloudSharingUI\nok'
             taps.append(url)
             if 'other-copy' in faults:
                 raise lab.LabError('partner helper, openlink: error: macOS would open another copy of Moments')
@@ -761,7 +765,16 @@ class FriendTapTests(unittest.TestCase):
         if connected:
             scenario.helper = helper
         report = scenario.run()
+        self.notes = report.notes
         return {s.name: s for s in report.steps}, report.notes[0]
+
+    def test_the_notes_say_whether_the_list_of_apps_is_back(self):
+        self.run_with()
+        self.assertIn("The test user's list of apps is as it was: put back: /A, lsregister said 0; "
+                      "macOS chose before: /A; macOS chooses now: /A", self.notes)
+        self.run_with('not-put-back')
+        note = next(n for n in self.notes if 'NOT PUT BACK' in n)
+        self.assertIn('lsregister said 1; error: not as it was', note)
 
     def test_a_link_that_reaches_moments(self):
         steps, verdict = self.run_with()

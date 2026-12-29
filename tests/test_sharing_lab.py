@@ -2853,7 +2853,10 @@ class HelperScriptTests(unittest.TestCase):
             'osascript': 'case "$*" in *CGWindow*) echo Finder; [ -f "$STUB/opened" ] && echo SharingUI; true ;;'
                          ' *) cat "$STUB/chosen" ;; esac',
             'open': 'echo "open $*" >> "$STUB/calls"; echo 4242 > "$STUB/running"; case "$1" in https*) touch "$STUB/opened"; esac',
-            'lsregister': f'echo "lsregister $*" >> "$STUB/calls"; [ "$1" = -u ] && [ ! -f "$STUB/stuck" ] && echo "{ours}" > "$STUB/chosen"; true',
+            # Takes the copy off and puts it back; "stuck" ignores -u, "broken" fails -f.
+            'lsregister': 'echo "lsregister $*" >> "$STUB/calls"\n'
+                          f'if [ "$1" = -u ]; then [ -f "$STUB/stuck" ] || echo "{ours}" > "$STUB/chosen"; exit 0; fi\n'
+                          '[ -f "$STUB/broken" ] && exit 3; echo "$2" > "$STUB/chosen"',
             'ps': '[ -f "$STUB/stray" ] && echo "99999999 $(id -u) /Applications/Moments.app/Contents/MacOS/Moments"; true',
             'pgrep': 'case "$*" in *Safari*) ;; *) [ -f "$STUB/running" ] && cat "$STUB/running" ;; esac; true',
         }.items():
@@ -2875,6 +2878,8 @@ class HelperScriptTests(unittest.TestCase):
             return [c for c in (self.stub / 'calls').read_text().splitlines() if 'lsregister' in c or 'https' in c]
         # The other copy stays off the list until the links are over.
         self.assertEqual(seen(), [f'lsregister -u {released}', f'open {link}'])
+        self.assertEqual(self.ask('closelinks'), f'put back: {released}, lsregister said 0\n'
+                         f'macOS chose before: {released}\nmacOS chooses now: {released}\nok')
         self.assertEqual(self.ask('closelinks'), 'ok')
         self.assertEqual(seen()[2:], [f'lsregister -f {released}'])
         # A copy that starts late is noticed, also between two requests.
@@ -2886,14 +2891,22 @@ class HelperScriptTests(unittest.TestCase):
         self.assertIn('started another copy', self.ask('checklink'))
         self.assertIn('nothing was opened', self.ask('openlink', link))
         # Quitting puts the list right too, should the script have died.
-        self.assertEqual(self.ask('quit'), 'ok')
+        self.assertTrue(self.ask('quit').endswith(f'macOS chooses now: {released}\nok'))
         self.assertEqual(seen()[-1], f'lsregister -f {released}')
+        # A list that did not come back is an error, with its reason.
+        self.assertEqual(self.ask('launch'), 'ok')
+        self.assertEqual(self.ask('openlink', link), 'open: 0\nok')
+        (self.stub / 'broken').touch()
+        self.assertEqual(self.ask('closelinks'), f'put back: {released}, lsregister said 3\n'
+                         f'macOS chose before: {released}\nmacOS chooses now: ~/MomentsLab.noindex/Moments.app\n'
+                         "error: this user's list of apps is not as it was")
+        (self.stub / 'broken').unlink()
         self.assertEqual(self.ask('launch'), 'ok')
         # macOS keeps choosing the released app: nothing is opened.
         (self.stub / 'chosen').write_text(released + '\n')
         (self.stub / 'stuck').touch()
         self.assertIn('nothing was opened', self.ask('openlink', link))
-        self.assertEqual(sum('https' in c for c in (self.stub / 'calls').read_text().splitlines()), 2)
+        self.assertEqual(sum('https' in c for c in (self.stub / 'calls').read_text().splitlines()), 3)
 
     def test_serve_reopens_moments_with_its_library_as_it_is(self):
         self.mark.parent.mkdir(parents=True)

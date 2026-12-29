@@ -2766,9 +2766,12 @@ class FriendTapScenario(FriendLinkScenario):
         super().cleanup()
         if self.helper is not None:
             try:
-                self.helper("partner", "closelinks", "")
+                said = self.helper("partner", "closelinks", "").splitlines()
+                self.report.notes.append("The test user's list of apps is as it was: "
+                                         + ("; ".join(said[:-1]) or "nothing had been taken off it"))
             except (LabError, OSError) as error:
-                self.report.notes.append(f"the test user's list of apps was not put back: {error}")
+                self.report.notes.append("THE TEST USER'S LIST OF APPS WAS NOT PUT BACK, or nobody knows: "
+                                         + "; ".join(str(error).splitlines()))
 
     def step_invited(self) -> str:
         self.invitation = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)

@@ -369,6 +369,8 @@ open_link() {
   mkdir -p "$LINKS"
   touch "$LINKS/forgotten"
   chosen="$(chosen_app)"
+  # What `close_links` must bring back: noted before anything is taken off.
+  [ -f "$LINKS/first" ] || printf '%s\n' "$chosen" > "$LINKS/first"
   while [ -n "$chosen" ] && [ "$chosen" != "$ours" ] && [ "$i" -lt 5 ]; do
     # Written down first, so that it comes back whatever happens next.
     printf '%s\n' "$chosen" >> "$LINKS/forgotten"
@@ -403,16 +405,38 @@ check_link() {
 }
 
 # After the last link: the browser it may have opened closes, and this
-# user's list of apps gets the other copies back.
+# user's list of apps gets the other copies back. Says for each what
+# lsregister answered and which copy macOS chooses before and after, since
+# nobody can look into this user's list from outside; an error when it is
+# not as it was. The home folder is written as ~.
 close_links() {
-  local path
+  local path code first now failed=0
   [ -f "$LINKS/forgotten" ] || { echo "ok"; return; }
   [ -f "$LINKS/no-safari" ] && pkill -TERM -U "$(id -u)" -x Safari >/dev/null 2>&1
   while IFS= read -r path; do
-    if [ -n "$path" ]; then limited "$LSREGISTER" -f "$path" >/dev/null 2>&1; fi
+    [ -n "$path" ] || continue
+    limited "$LSREGISTER" -f "$path" >/dev/null 2>&1
+    code=$?
+    [ "$code" -eq 0 ] || failed=1
+    echo "put back: $(short "$path"), lsregister said $code"
   done < "$LINKS/forgotten"
+  first="$(cat "$LINKS/first" 2>/dev/null)"
+  now="$(chosen_app)"
+  echo "macOS chose before: $(short "${first:-(unknown)}")"
+  echo "macOS chooses now: $(short "${now:-(unknown)}")"
   rm -rf "$LINKS"
-  echo "ok"
+  if [ "$failed" -ne 0 ] || [ -z "$now" ] || [ "$now" != "$first" ]; then
+    echo "error: this user's list of apps is not as it was"
+  else
+    echo "ok"
+  fi
+}
+
+short() {
+  case "$1" in
+    "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 beat() {
@@ -450,7 +474,7 @@ serve() {
           launch) result="$(launch_app "$role" "$argument" 2>&1)" ;;
           reopen) result="$(reopen_app "$role" "$argument" 2>&1)" ;;
           switch) result="$(switch_app "$role" "$argument" 2>&1)" ;;
-          quit) result="$(quit_app 2>&1; close_links >/dev/null 2>&1)" ;;
+          quit) result="$(quit_app >/dev/null 2>&1; close_links 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
           openlink) result="$(open_link "$argument" 2>&1)" ;;
           checklink) result="$(check_link 2>&1)" ;;
