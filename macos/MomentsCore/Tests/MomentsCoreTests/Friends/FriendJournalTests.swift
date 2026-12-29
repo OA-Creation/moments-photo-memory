@@ -56,7 +56,8 @@ final class FriendJournalTests: XCTestCase {
 
     func testAnActionBeginsOnceAndInItsFirstPhase() async throws {
         let journal = journal()
-        for wrong in [action(.takeOut), action(.takeOut, clearing: []), action(.post, clearing: ["x"])] {
+        for wrong in [action(.takeOut), action(.takeOut, clearing: []), action(.post, clearing: ["x"]),
+                      FriendAction(.post, in: zone, person: anna, period: "p", records: ["r"])] {
             assert(.wrongPhase) { try journal.begin(wrong) }
         }
         let takeOut = action(.takeOut, clearing: ["x", "y"])
