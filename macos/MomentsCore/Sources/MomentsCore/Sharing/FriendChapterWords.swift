@@ -32,7 +32,9 @@ public struct FriendChapterWords: Equatable, Sendable {
     public enum AccountHistory: Equatable, Sendable { case yes, no, unknown }
     /// Per-record own-library read and pending writes, not a read receipt.
     public enum State: Sendable { case clear, pendingDeletion, unresolved, unread }
-    /// Require evidence of typing or rewriting. Loss of a PhotoNote undo mark is not proof.
+    /// Whose wording a photo memory has. PhotoNote.undoRecord lists the memories a note wrote: one that
+    /// still equals its writtenText is generated, any other personal. The other kinds don't need it:
+    /// the AI mark of a chapter or day text is in its source, and a comment is always typed.
     public enum Writing: Equatable, Sendable { case personal, generated }
 
     /// Copy id, text, createdAt and authorAccountID from Memory, CollectionMemory or Comment.
@@ -49,6 +51,7 @@ public struct FriendChapterWords: Equatable, Sendable {
         /// Memory.isSealedUntilBothWritten, not its display mask; false for unsealable kinds.
         public var isSealed: Bool?
         public var state: State?
+        /// Photo memories only; nil there is not offered.
         public var writing: Writing?
 
         public init(id: String?, kind: Kind) {
@@ -95,25 +98,27 @@ public struct FriendChapterWords: Equatable, Sendable {
 
     /// Trip.id and the local author ID, not an iCloud identity. Pass nil, not [],
     /// if the strict library read did not finish and apply for this account and selection.
+    /// `notePhotos`: PhotoNote.id to PhotoNote.mediaID, of the notes this library has.
     public init?(chapterID: String, starterID: String, onlyCurrentAccount: AccountHistory,
-                 photos: [Photo], candidates: [Candidate]?) {
+                 photos: [Photo], notePhotos: [String: String], candidates: [Candidate]?) {
         let source = SourceNotes.chapters([chapterID])
         guard let candidates, Self.present(starterID), Self.present(chapterID), source != SourceNotes.unknown else { return nil }
         self.chapterID = chapterID
         self.starterID = starterID
         let chosen = Dictionary(grouping: photos, by: \.id)
-        let days = Set(photos.compactMap { photo -> String? in
-            guard Self.present(photo.id), chosen[photo.id]?.count == 1,
-                  photo.isOwn == true, photo.recentlyDeleted == false else { return nil }
-            return photo.dayKey
-        })
+        let usable = photos.filter {
+            Self.present($0.id) && chosen[$0.id]?.count == 1 && $0.isOwn == true && $0.recentlyDeleted == false
+        }
+        let days = Set(usable.compactMap(\.dayKey))
+        let usableIDs = Set(usable.map(\.id))
+        let origins = Set(SourceNotes.ids(source)).union(notePhotos.filter { usableIDs.contains($0.value) }.keys)
         let counts = Dictionary(grouping: candidates.compactMap(\.id), by: { $0 }).mapValues(\.count)
 
-        func collectionSource(_ origin: String?) -> Reason? {
-            guard let origin, Self.present(origin) else { return .unsafeSource }
+        // Where the words belong now: words of a chapter that became part of this one count as this one's.
+        func collectionSource(_ origin: String) -> Reason? {
             if SourceNotes.undoable(origin) != nil { return .generated }
-            // Current trip IDs alone would also admit moved or mixed origins.
-            return origin == source ? nil : .unsafeSource
+            let names = SourceNotes.ids(origin)
+            return !names.isEmpty && names.allSatisfy(origins.contains) ? nil : .unsafeSource
         }
 
         func exclusion(_ row: Candidate) -> Reason? {
@@ -138,8 +143,6 @@ public struct FriendChapterWords: Equatable, Sendable {
             case .unread, nil: return .unread
             case .clear: break
             }
-            guard let writing = row.writing else { return .unsafeSource }
-            guard writing == .personal else { return .generated }
             switch row.kind {
             case .memory(let photoID):
                 guard let photoID, Self.present(photoID) else { return .incomplete }
@@ -147,13 +150,15 @@ public struct FriendChapterWords: Equatable, Sendable {
                 guard selection.count == 1 else { return .ambiguousID }
                 guard let own = photo.isOwn, let deleted = photo.recentlyDeleted else { return .incomplete }
                 guard own else { return .notOwnPhoto }
-                return deleted ? .recentlyDeleted : nil
+                guard !deleted else { return .recentlyDeleted }
+                guard let writing = row.writing else { return .incomplete }
+                return writing == .generated ? .generated : nil
             case .chapter(let key, let origin):
                 guard key == chapterID else { return .otherChapter }
-                return collectionSource(origin)
+                return origin.flatMap(collectionSource) // typed about the chapter itself: no source
             case .day(let key, let origin):
                 guard Self.present(key), days.contains(key) else { return .dayNotChosen }
-                return collectionSource(origin)
+                return origin.map(collectionSource) ?? .unsafeSource
             case .comment: return nil
             case .privateText: return .privateText
             case .unknown: return .unknownKind

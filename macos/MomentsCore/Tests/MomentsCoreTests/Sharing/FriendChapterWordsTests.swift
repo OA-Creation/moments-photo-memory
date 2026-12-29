@@ -22,7 +22,8 @@ final class FriendChapterWordsTests: XCTestCase {
     }
 
     func offer(_ rows: [Offer.Candidate], photos: [Offer.Photo]? = nil, starter: String = "a1") throws -> Offer {
-        try XCTUnwrap(Offer(chapterID: "c1", starterID: starter, onlyCurrentAccount: .yes, photos: photos ?? [photo], candidates: rows))
+        try XCTUnwrap(Offer(chapterID: "c1", starterID: starter, onlyCurrentAccount: .yes, photos: photos ?? [photo],
+                              notePhotos: ["n1": "p1", "n9": "p9"], candidates: rows))
     }
 
     func reject(_ reason: Offer.Reason, _ kind: Offer.Kind = .memory("p1"), photos: [Offer.Photo]? = nil,
@@ -63,8 +64,7 @@ final class FriendChapterWordsTests: XCTestCase {
         try reject(.incomplete) { $0.isCurrent = nil }
         try reject(.incomplete, .memory(nil))
         try reject(.unread) { $0.state = nil }
-        try reject(.unsafeSource) { $0.writing = nil }
-        try reject(.unsafeSource, .day("d1", sourceNoteID: source)) { $0.writing = nil }
+        try reject(.incomplete) { $0.writing = nil }
         try reject(.incomplete, photos: [.init(id: "p1", dayKey: "d1", isOwn: nil, recentlyDeleted: false)])
         try reject(.incomplete, photos: [.init(id: "p1", dayKey: "d1", isOwn: true, recentlyDeleted: nil)])
     }
@@ -74,15 +74,25 @@ final class FriendChapterWordsTests: XCTestCase {
         try reject(.generated, .day("d1", sourceNoteID: "n1"))
     }
 
-    func testOnlyDirectChapterSource() throws {
+    func testSourceOfAnotherOrUnknownPlace() throws {
         let other = SourceNotes.chapters(["c2"])
-        let unsafe: [String?] = [nil, SourceNotes.unknown, other, SourceNotes.chapters(["c1", "c2"]),
-            SourceNotes.kept(["n1"]), SourceNotes.adding(["n1"], to: source),
-            SourceNotes.moved(other, from: "c2", to: "c1"), source + ","]
+        let unsafe: [String?] = ["", SourceNotes.unknown, other, SourceNotes.chapters(["c1", "c2"]),
+            SourceNotes.kept(["n2"]), SourceNotes.kept(["n9"]), SourceNotes.adding(["n9"], to: source),
+            SourceNotes.moved(source, from: "c1", to: nil), SourceNotes.moved(source, from: "c1", to: "c2")]
         for origin in unsafe {
-            try reject(.unsafeSource, .day("d1", sourceNoteID: origin))
-            try reject(.unsafeSource, .chapter("c1", sourceNoteID: origin))
+            try reject(origin == "" ? .generated : .unsafeSource, .day("d1", sourceNoteID: origin))
+            try reject(origin == "" ? .generated : .unsafeSource, .chapter("c1", sourceNoteID: origin))
         }
+        try reject(.unsafeSource, .day("d1", sourceNoteID: nil))
+    }
+
+    func testSourceInThisChapterOrOnAChosenPhoto() throws {
+        let merged = SourceNotes.moved(SourceNotes.chapters(["c2"]), from: "c2", to: "c1")
+        for origin in [source, merged, SourceNotes.kept(["n1"]), SourceNotes.adding(["n1"], to: source)] {
+            let rows = [row("c", .chapter("c1", sourceNoteID: origin)), row("d", .day("d1", sourceNoteID: origin))]
+            XCTAssertEqual(try offer(rows).chapter.map(\.id), ["c", "d"], origin ?? "nil")
+        }
+        XCTAssertEqual(try offer([row("c", .chapter("c1", sourceNoteID: nil))]).chapter.map(\.id), ["c"])
     }
 
     func testLegacyRequiresRawMe() throws {
@@ -107,7 +117,8 @@ final class FriendChapterWordsTests: XCTestCase {
         let rows = [row(), row("m2") { $0.authorAccountID = nil }, row("r", .comment(memoryID: "m1", parentID: nil)),
                     row("c", .chapter("c1", sourceNoteID: source)), row("d", .day("d1", sourceNoteID: source))]
         XCTAssertTrue(try offer(rows).omissions.isEmpty)
-        let result = try XCTUnwrap(Offer(chapterID: "c1", starterID: "a1", onlyCurrentAccount: history, photos: [photo], candidates: rows))
+        let result = try XCTUnwrap(Offer(chapterID: "c1", starterID: "a1", onlyCurrentAccount: history,
+                                            photos: [photo], notePhotos: [:], candidates: rows))
         XCTAssertTrue(result.photos.flatMap(\.words).isEmpty && result.chapter.isEmpty)
         XCTAssertEqual(result.omissions.map(\.id), rows.map(\.id))
         XCTAssertEqual(result.omissions.map(\.reason), Array(repeating: reason, count: rows.count))
@@ -179,8 +190,8 @@ final class FriendChapterWordsTests: XCTestCase {
     }
 
     func testEmptyIsNotFailedRead() throws {
-        XCTAssertNil(Offer(chapterID: "c1", starterID: "a1", onlyCurrentAccount: .yes, photos: [], candidates: nil))
-        XCTAssertNil(Offer(chapterID: "c1", starterID: "", onlyCurrentAccount: .yes, photos: [], candidates: []))
+        XCTAssertNil(Offer(chapterID: "c1", starterID: "a1", onlyCurrentAccount: .yes, photos: [], notePhotos: [:], candidates: nil))
+        XCTAssertNil(Offer(chapterID: "c1", starterID: "", onlyCurrentAccount: .yes, photos: [], notePhotos: [:], candidates: []))
         let result = try offer([], photos: [])
         XCTAssertTrue(result.photos.isEmpty && result.chapter.isEmpty && result.omissions.isEmpty)
     }
