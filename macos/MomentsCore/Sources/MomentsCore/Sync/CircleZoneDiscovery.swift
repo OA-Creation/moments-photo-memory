@@ -78,7 +78,7 @@ public enum CircleZoneDiscovery {
         guard !trimmed.isEmpty, trimmed == suffix else { return nil }
         guard !suffix.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
         guard !reservedCircleIDs.contains(suffix), !suffix.hasPrefix(zonePrefix) else { return nil }
-        guard ChapterFriendsZone.classify(suffix) == nil else { return nil }
+        guard FriendChapterZone.classify(suffix) == nil else { return nil }
         return suffix
     }
 
@@ -88,7 +88,7 @@ public enum CircleZoneDiscovery {
         if zoneName == SyncStateStore.defaultZoneName {
             return .partnerShared(zoneName: zoneName)
         }
-        switch ChapterFriendsZone.classify(zoneName) {
+        switch FriendChapterZone.classify(zoneName) {
         case .current: return .friendChapter(zoneName: zoneName)
         case .unsupportedVersion: return .unsupportedFriendChapter(zoneName: zoneName)
         case nil: break

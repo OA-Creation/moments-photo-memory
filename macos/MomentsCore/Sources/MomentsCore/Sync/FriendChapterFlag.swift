@@ -1,8 +1,8 @@
 // high-risk: sharing: off-by-default switch for chapters shared with friends
 import Foundation
 
-public enum ChapterFriendsFlag {
-    public static let defaultsKey = "MomentsChapterFriends"
+public enum FriendChapterFlag {
+    public static let defaultsKey = "MomentsFriendChapter"
     public static let launchArgumentKey = "-\(defaultsKey)"
     public static let defaultEnabled = false
 

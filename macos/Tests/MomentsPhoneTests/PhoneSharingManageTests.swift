@@ -488,6 +488,30 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertTrue(status.canStartSharing)
     }
 
+    /// A friend chapter's link can't be opened yet: the phone must say so, not
+    /// go on to wait for the first chapters as after a link that worked.
+    func testAFriendChapterLinkIsNotReportedAsAccepted() async throws {
+        let zone = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "zone-friend"))
+        for role in [nil, SyncStateStore.Role.participant] {
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let store = try SyncStateStore(folder: makeTempDir("friend-link"))
+            let settings = SyncStateStore.Settings(role: role, zoneOwnerName: role == nil ? nil : "zone-partner")
+            let sharing = SharingController(phonePushOnly: true)
+            sharing.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+            let route = await sharing.routeAndAccept(
+                SharingController.IncomingInvitation(zoneName: zone.zoneName, zoneOwnerName: zone.zoneOwnerName),
+                acceptCloudShare: { XCTFail("a friend link must not join") },
+                refreshAccountAfterAccept: { XCTFail("nothing to look up") },
+                rebuildAndSync: { _ in XCTFail("nothing to sync") }
+            )
+            guard case .failed(let reason) = PhoneSession.outcome(of: route, sharing: sharing) else {
+                return XCTFail("a refused friend link was reported as accepted")
+            }
+            XCTAssertEqual(reason, "This invitation link can't be opened by Moments.")
+            XCTAssertEqual(store.loadSettings().role, role)
+        }
+    }
+
     func testJoiningPhoneNeverPreparesAnInvitation() async {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
         status.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])

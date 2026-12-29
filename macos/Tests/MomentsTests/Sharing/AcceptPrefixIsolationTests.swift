@@ -778,8 +778,8 @@ final class AcceptPrefixIsolationTests: XCTestCase {
     func testFriendRefusalMatchesUnknownAndPreservesPairOnRetryWithEitherFlag() async throws {
         let future = friendZone.replacingOccurrences(of: "-v1-", with: "-v2-")
         for enabled in [false, true] {
-            try await ChapterFriendsFlag.$testOverride.withValue(enabled) {
-                XCTAssertEqual(ChapterFriendsFlag.isEnabled, enabled)
+            try await FriendChapterFlag.$testOverride.withValue(enabled) {
+                XCTAssertEqual(FriendChapterFlag.isEnabled, enabled)
                 for circles in [false, true] {
                     let (controller, store) = try inviting(role: .participant, name: UUID().uuidString)
                     controller.testFetchOwnerShareOverride = { _ in XCTFail(); return nil }

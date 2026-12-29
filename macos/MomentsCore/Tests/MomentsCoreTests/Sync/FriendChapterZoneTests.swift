@@ -3,32 +3,32 @@ import Foundation
 import XCTest
 @testable import MomentsCore
 
-final class ChapterFriendsZoneTests: XCTestCase {
+final class FriendChapterZoneTests: XCTestCase {
     private let uuid = "01234567-89AB-4CDE-8012-3456789ABCDE"
     private var current: String { "moments-friends-v1-" + uuid }
     private var future: String { "moments-friends-v2-" + uuid }
 
     func testFlagDefaultsOffAndLastValidLaunchArgumentWins() throws {
         let defaults = try XCTUnwrap(temporaryDefaults(UUID().uuidString))
-        let key = "-MomentsChapterFriends"
-        XCTAssertEqual(ChapterFriendsFlag.defaultsKey, "MomentsChapterFriends")
-        XCTAssertFalse(ChapterFriendsFlag.isEnabled(in: defaults))
-        ChapterFriendsFlag.setEnabled(true, in: defaults)
-        XCTAssertTrue(ChapterFriendsFlag.isEnabled(in: defaults))
-        XCTAssertFalse(ChapterFriendsFlag.isEnabled(in: defaults, launchArguments: [key, "NO"]))
-        XCTAssertTrue(ChapterFriendsFlag.isEnabled(in: defaults, launchArguments: [key, "?", key]))
-        ChapterFriendsFlag.setEnabled(false, in: defaults)
+        let key = "-MomentsFriendChapter"
+        XCTAssertEqual(FriendChapterFlag.defaultsKey, "MomentsFriendChapter")
+        XCTAssertFalse(FriendChapterFlag.isEnabled(in: defaults))
+        FriendChapterFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(FriendChapterFlag.isEnabled(in: defaults))
+        XCTAssertFalse(FriendChapterFlag.isEnabled(in: defaults, launchArguments: [key, "NO"]))
+        XCTAssertTrue(FriendChapterFlag.isEnabled(in: defaults, launchArguments: [key, "?", key]))
+        FriendChapterFlag.setEnabled(false, in: defaults)
         let arguments = ["-MomentsVoiceMemories", "NO", key, "0", key, "YES", key, "?"]
-        XCTAssertTrue(ChapterFriendsFlag.isEnabled(in: defaults, launchArguments: arguments))
-        defaults.set("on", forKey: ChapterFriendsFlag.defaultsKey)
-        XCTAssertTrue(ChapterFriendsFlag.isEnabled(in: defaults))
-        ChapterFriendsFlag.setEnabled(nil, in: defaults)
-        XCTAssertFalse(ChapterFriendsFlag.isEnabled(in: defaults))
+        XCTAssertTrue(FriendChapterFlag.isEnabled(in: defaults, launchArguments: arguments))
+        defaults.set("on", forKey: FriendChapterFlag.defaultsKey)
+        XCTAssertTrue(FriendChapterFlag.isEnabled(in: defaults))
+        FriendChapterFlag.setEnabled(nil, in: defaults)
+        XCTAssertFalse(FriendChapterFlag.isEnabled(in: defaults))
     }
 
     func testFreshZonesAreDistinctPrivateAndRoundTrip() throws {
-        let first = try XCTUnwrap(ChapterFriendsZone(zoneOwnerName: "01"))
-        let second = try XCTUnwrap(ChapterFriendsZone(zoneOwnerName: "01"))
+        let first = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "01"))
+        let second = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "01"))
         XCTAssertNotEqual(first.zoneName, second.zoneName)
         for zone in [first, second] {
             XCTAssertEqual(zone.database, .privateDatabase)
@@ -36,22 +36,22 @@ final class ChapterFriendsZoneTests: XCTestCase {
             let suffix = String(zone.zoneName.suffix(36))
             let identifier = try XCTUnwrap(UUID(uuidString: suffix))
             XCTAssertEqual(zone.zoneName, "moments-friends-v1-" + identifier.uuidString)
-            XCTAssertEqual(ChapterFriendsZone(zoneName: zone.zoneName, zoneOwnerName: "01", database: .privateDatabase), zone)
+            XCTAssertEqual(FriendChapterZone(zoneName: zone.zoneName, zoneOwnerName: "01", database: .privateDatabase), zone)
         }
     }
 
     func testIdentityIncludesOwnerAndDatabaseAndNeverGuessesOwner() throws {
-        let first = try XCTUnwrap(ChapterFriendsZone(zoneName: current, zoneOwnerName: "01", database: .sharedDatabase))
-        let other = try XCTUnwrap(ChapterFriendsZone(zoneName: current, zoneOwnerName: "02", database: .sharedDatabase))
-        let owned = try XCTUnwrap(ChapterFriendsZone(zoneName: current, zoneOwnerName: "01", database: .privateDatabase))
+        let first = try XCTUnwrap(FriendChapterZone(zoneName: current, zoneOwnerName: "01", database: .sharedDatabase))
+        let other = try XCTUnwrap(FriendChapterZone(zoneName: current, zoneOwnerName: "02", database: .sharedDatabase))
+        let owned = try XCTUnwrap(FriendChapterZone(zoneName: current, zoneOwnerName: "01", database: .privateDatabase))
         XCTAssertEqual(Set([first, other, owned]).count, 3)
         XCTAssertEqual(first.zoneName, current)
         XCTAssertEqual(first.zoneOwnerName, "01")
         XCTAssertEqual(first.database, .sharedDatabase)
         for missing in ["", " \t\n"] {
-            XCTAssertNil(ChapterFriendsZone(zoneOwnerName: missing))
+            XCTAssertNil(FriendChapterZone(zoneOwnerName: missing))
             for database in SyncDatabaseScope.allCases {
-                XCTAssertNil(ChapterFriendsZone(zoneName: current, zoneOwnerName: missing, database: database))
+                XCTAssertNil(FriendChapterZone(zoneName: current, zoneOwnerName: missing, database: database))
             }
         }
     }
@@ -59,7 +59,7 @@ final class ChapterFriendsZoneTests: XCTestCase {
     func testOnlyCanonicalNamesRouteAndOtherVersionsCannotOpen() {
         XCTAssertEqual(CircleZoneDiscovery.routeInvitation(zoneName: current), .friendChapter(zoneName: current))
         for name in [future, "moments-friends-v12-" + uuid] {
-            XCTAssertNil(ChapterFriendsZone(zoneName: name, zoneOwnerName: "01", database: .sharedDatabase))
+            XCTAssertNil(FriendChapterZone(zoneName: name, zoneOwnerName: "01", database: .sharedDatabase))
             XCTAssertEqual(CircleZoneDiscovery.routeInvitation(zoneName: name), .unsupportedFriendChapter(zoneName: name))
         }
         let prefix = "moments-friends-v1-"
@@ -72,7 +72,7 @@ final class ChapterFriendsZoneTests: XCTestCase {
             "moments-friends-v2-", future + "0", "moments-friends-vX-" + uuid,
             prefix + uuid.replacingOccurrences(of: "-", with: ""), prefix + uuid + "\0"
         ] {
-            XCTAssertNil(ChapterFriendsZone(zoneName: name, zoneOwnerName: "01", database: .privateDatabase), name)
+            XCTAssertNil(FriendChapterZone(zoneName: name, zoneOwnerName: "01", database: .privateDatabase), name)
             XCTAssertEqual(CircleZoneDiscovery.routeInvitation(zoneName: name), .unknown(zoneName: name), name)
         }
     }

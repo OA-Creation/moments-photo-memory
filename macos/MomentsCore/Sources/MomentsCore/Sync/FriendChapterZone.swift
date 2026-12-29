@@ -1,7 +1,7 @@
 // high-risk: sharing: identifies a friend chapter by its full zone and database
 import Foundation
 
-public struct ChapterFriendsZone: Hashable, Sendable {
+public struct FriendChapterZone: Hashable, Sendable {
     private static let prefix = "moments-friends-v"
     private static let version = "1"
 
