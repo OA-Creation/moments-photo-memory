@@ -35,7 +35,8 @@ public struct FriendChapterWords: Equatable, Sendable {
     public enum State: Sendable { case clear, pendingDeletion, unresolved, unread }
     /// Whose wording a text has: a photo memory, or a chapter or day text whose source names a note.
     /// Generated: PhotoNote.undoRecord lists the memory, and its text equals writtenText or that is nil.
-    /// Personal needs proof. A missing record is none: an Undo clears it and it never reaches the
+    /// Personal needs proof: the memory's text equals PhotoNote.text (the words as typed) of this person's
+    /// note on that photo, or this person has no note there. A missing record is none: an Undo clears it and it never reaches the
     /// person's other devices. Nor is a later updatedAt, or `kept:` in a source: an Undo that could
     /// not take a line back writes that over AI wording. Pass nil if in doubt.
     public enum Writing: Equatable, Sendable { case personal, generated }
