@@ -29,7 +29,7 @@ struct SharingLabGateProbe {
     /// Gates as an earlier read or save returned them, by the script's label:
     /// system fields only, archived, as a device keeps a tag on disk.
     private static var held: [String: Data] = [:]
-    private static var zones: [String: CKRecordZone.ID] = [:]
+    static var zones: [String: CKRecordZone.ID] = [:]
     private static var me: String?
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
@@ -268,7 +268,7 @@ struct SharingLabGateProbe {
 
     nonisolated static var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
 
-    nonisolated private static func code(_ error: Error) -> Int { (error as? CKError)?.errorCode ?? -1 }
+    nonisolated static func code(_ error: Error) -> Int { (error as? CKError)?.errorCode ?? -1 }
 
     /// One atomic request. `force` ignores the tags, as the check of the
     /// check: that is what an iCloud without the rule would look like.
@@ -345,12 +345,17 @@ struct SharingLabGateProbe {
 
     /// The gate with the tag held under `label`, never a newer one.
     private static func gate(held label: String, value: String) throws -> CKRecord {
+        let record = try record(held: label)
+        record["name"] = value
+        return record
+    }
+
+    private static func record(held label: String) throws -> CKRecord {
         guard let data = held[label] else { throw SharingLabError.notFound("a gate held as \(label)") }
         let coder = try NSKeyedUnarchiver(forReadingFrom: data)
         coder.requiresSecureCoding = true
         defer { coder.finishDecoding() }
         guard let record = CKRecord(coder: coder) else { throw SharingLabError.notFound("a gate in what was held") }
-        record["name"] = value
         return record
     }
 
@@ -393,14 +398,21 @@ struct SharingLabGateProbe {
     /// any other word is a label of a held gate. `gate` left out: no gate in
     /// it. `at` is the moment to start, for two apps at once. `keep` holds
     /// the tag iCloud answered with. `thenRead` reads at once afterwards.
+    /// `edit` changes a word held under that label to `editText`.
     private func save(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let (database, zoneID) = try place(command, in: cloud)
         let force = command.args["force"] == "true"
         let deleting = (command.args["delete"] ?? "").split(separator: ",").map { (name: Substring) -> CKRecord.ID in
             CKRecord.ID(recordName: String(name), zoneID: zoneID)
         }
-        let content = try Self.content(command, in: zoneID)
+        var content = try Self.content(command, in: zoneID)
         defer { Self.removeFile(command) }
+        if let label = command.args["edit"] {
+            // Other words in a record that was read before, with its tag from then.
+            let word = try Self.record(held: label)
+            word["text"] = try command.argument("editText")
+            content.append(word)
+        }
         let tag = command.args["tag"] ?? ""
         let value = command.args["value"] ?? ""
         if let at = command.args["at"].flatMap({ Int($0) }) { await Self.wait(until: at) }

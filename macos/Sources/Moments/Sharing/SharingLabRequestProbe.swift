@@ -1,0 +1,282 @@
+// high-risk: sharing: the sharing lab's own requests to join a made-up chapter, to learn who can read what and when
+#if DEBUG
+import CloudKit
+import Foundation
+import MomentsCore
+
+/// Asks iCloud what a link does for somebody nobody invited, when the share
+/// lets people ask for access (macOS 26): what opening it shows, whether the
+/// request reaches the owner, and what can be read before and after the
+/// owner's answer. Like `SharingLabGateProbe` it only sends and reports, with
+/// none of the app's sharing code; `scripts/sharing_lab.py`
+/// (`FriendMoreScenario`) judges. Never an account, a name or an address:
+/// only whether there is one.
+@MainActor
+struct SharingLabRequestProbe {
+    static let operations: Set<String> = [
+        "askChapter", "askOpen", "askAccess", "askRequest", "askList", "askAnswer", "askStop",
+    ]
+
+    /// The app's own iCloud container; nil while signed out.
+    let cloud: () -> CKContainer?
+
+    func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        guard let cloud = cloud() else { throw SharingLabError.refused("iCloud is not ready") }
+        guard #available(macOS 26.0, *) else { throw SharingLabError.refused("asking for access needs macOS 26") }
+        switch command.op {
+        case "askChapter": return try await makeChapter(command, in: cloud)
+        case "askOpen": return try await open(command, in: cloud)
+        case "askAccess": return try await access(command, in: cloud)
+        case "askRequest": return try await request(command, in: cloud)
+        case "askList": return Self.describe(try await share(command, in: cloud))
+        case "askAnswer": return try await answer(command, in: cloud)
+        case "askStop":
+            _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: try ownZone(command))
+            return [:]
+        default: throw SharingLabError.unknownOperation(command.op)
+        }
+    }
+
+    // MARK: The owner
+
+    /// A chapter with one word in it, shared with nobody. `requests` says
+    /// whether the share lets people ask.
+    @available(macOS 26.0, *)
+    private func makeChapter(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let database = cloud.privateCloudDatabase
+        let zone = CKRecordZone(zoneName: SharingLabGateProbe.zonePrefix + UUID().uuidString.lowercased())
+        let made = try await database.modifyRecordZones(saving: [zone], deleting: [])
+        if case .failure(let error)? = made.saveResults[zone.zoneID] { throw error }
+        let share = CKShare(recordZoneID: zone.zoneID)
+        share.publicPermission = .none
+        share.allowsAccessRequests = try command.argument("requests") == "true"
+        share[CKShare.SystemFieldKey.title] = "Synthetic chapter" as NSString
+        let word = CKRecord(recordType: "Memory", recordID: CKRecord.ID(recordName: try command.argument("word"), zoneID: zone.zoneID))
+        word["text"] = "Synthetic words"
+        let saved = try await save([share, word], in: cloud)
+        guard let share = saved[CKRecordNameZoneWideShare] as? CKShare, let url = share.url else {
+            throw SharingLabError.notFound("the share's link")
+        }
+        SharingLabGateProbe.zones[zone.zoneID.zoneName] = zone.zoneID
+        var out = Self.describe(share)
+        out["chapter"] = .string(zone.zoneID.zoneName)
+        out["url"] = .string(url.absoluteString)
+        return out
+    }
+
+    private func save(_ records: [CKRecord], in cloud: CKContainer) async throws -> [String: CKRecord] {
+        let answer = try await cloud.privateCloudDatabase.modifyRecords(saving: records, deleting: [])
+        var out: [String: CKRecord] = [:]
+        for (id, result) in answer.saveResults { out[id.recordName] = try result.get() }
+        return out
+    }
+
+    private func ownZone(_ command: SharingLabCommand) throws -> CKRecordZone.ID {
+        let chapter = try command.argument("chapter")
+        guard chapter.hasPrefix(SharingLabGateProbe.zonePrefix) else { throw SharingLabError.refused("not a chapter of this probe") }
+        return CKRecordZone.ID(zoneName: chapter, ownerName: CKCurrentUserDefaultName)
+    }
+
+    private func share(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> CKShare {
+        let id = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: try ownZone(command))
+        guard let share = try await cloud.privateCloudDatabase.record(for: id) as? CKShare else {
+            throw SharingLabError.notFound("the chapter's share")
+        }
+        return share
+    }
+
+    /// Who asks and who is in, by the name of their gate.
+    @available(macOS 26.0, *)
+    private static func describe(_ share: CKShare) -> [String: SharingLabValue] {
+        let chapter = share.recordID.zoneID.zoneName
+        func gate(_ identity: CKUserIdentity) -> SharingLabValue {
+            .optional(identity.userRecordID.map { (id: CKRecord.ID) -> String in
+                SharingLabGateProbe.gateName(chapter: chapter, user: id.recordName)
+            })
+        }
+        let requesters: [SharingLabValue] = share.requesters.map { (person: CKShare.AccessRequester) -> SharingLabValue in
+            .object([
+                "gate": gate(person.userIdentity),
+                "hasName": .bool(person.userIdentity.nameComponents != nil),
+                "hasEmail": .bool(person.participantLookupInfo.emailAddress != nil),
+                "hasPhone": .bool(person.participantLookupInfo.phoneNumber != nil),
+            ])
+        }
+        let others = share.participants.filter { (person: CKShare.Participant) -> Bool in person.role != .owner }
+        let members: [SharingLabValue] = others.map { (person: CKShare.Participant) -> SharingLabValue in
+            .object([
+                "gate": gate(person.userIdentity),
+                "status": .int(person.acceptanceStatus.rawValue),
+                "permission": .int(person.permission.rawValue),
+            ])
+        }
+        return ["requesters": .array(requesters), "members": .array(members),
+                "requestsAllowed": .bool(share.allowsAccessRequests), "isPrivate": .bool(share.publicPermission == .none),
+                "tag": .optional(share.recordChangeTag)]
+    }
+
+    /// `approve` or `deny` the one person who asked, whose gate the command
+    /// names (`untold` when iCloud gives no ID); anybody else is left alone.
+    @available(macOS 26.0, *)
+    private func answer(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let share = try await share(command, in: cloud)
+        let wanted = try command.argument("gate")
+        let chapter = share.recordID.zoneID.zoneName
+        let told = share.requesters.first?.userIdentity.userRecordID.map { (id: CKRecord.ID) -> String in
+            SharingLabGateProbe.gateName(chapter: chapter, user: id.recordName)
+        }
+        guard share.requesters.count == 1, let person = share.requesters.first, (told ?? "untold") == wanted else {
+            throw SharingLabError.refused("the one who asks is not the one the command names")
+        }
+        switch try command.argument("answer") {
+        case "approve":
+            let participant = try await Self.participant(for: person.participantLookupInfo, in: cloud)
+            participant.permission = .readWrite
+            share.addParticipant(participant)
+        case "deny":
+            share.denyRequesters([person])
+        case let other:
+            throw SharingLabError.refused("answer is approve or deny, not \(other)")
+        }
+        guard let saved = try await save([share], in: cloud)[CKRecordNameZoneWideShare] as? CKShare else {
+            throw SharingLabError.notFound("the saved share")
+        }
+        return Self.describe(saved)
+    }
+
+    private final class Found: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<CKShare.Participant, Error>?
+        func note(_ new: Result<CKShare.Participant, Error>) { lock.withLock { result = new } }
+        var value: Result<CKShare.Participant, Error>? { lock.withLock { result } }
+    }
+
+    nonisolated private static func participant(for info: CKUserIdentity.LookupInfo, in cloud: CKContainer) async throws -> CKShare.Participant {
+        let found = Found()
+        let operation = CKFetchShareParticipantsOperation(userIdentityLookupInfos: [info])
+        operation.qualityOfService = .userInitiated
+        operation.perShareParticipantResultBlock = { (_: CKUserIdentity.LookupInfo, result: Result<CKShare.Participant, Error>) in
+            found.note(result)
+        }
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Participant, Error>) in
+            operation.fetchShareParticipantsResultBlock = { (whole: Result<Void, Error>) in
+                switch (found.value, whole) {
+                case (.success(let person)?, _): continuation.resume(returning: person)
+                case (.failure(let error)?, _), (nil, .failure(let error)): continuation.resume(throwing: error)
+                case (nil, .success): continuation.resume(throwing: SharingLabError.notFound("the person who asked"))
+                }
+            }
+            cloud.add(operation)
+        }
+    }
+
+    // MARK: The person with the link
+
+    private func link(_ command: SharingLabCommand) throws -> URL {
+        guard let url = URL(string: try command.argument("url")) else { throw SharingLabError.refused("not a link") }
+        return url
+    }
+
+    /// Opens the link in code: what iCloud tells about the share, and, with
+    /// `accept`, whether it lets this account in. `lookedAt` and `accepted`
+    /// are 0 or the error's code.
+    private func open(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let url = try link(command)
+        let metadata: CKShare.Metadata
+        do {
+            metadata = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
+                cloud.fetchShareMetadata(with: url) { metadata, error in
+                    if let metadata {
+                        continuation.resume(returning: metadata)
+                    } else {
+                        continuation.resume(throwing: error ?? SharingLabError.notFound("the share"))
+                    }
+                }
+            }
+        } catch {
+            return ["lookedAt": .int(SharingLabGateProbe.code(error))]
+        }
+        let zoneID = metadata.share.recordID.zoneID
+        guard zoneID.zoneName.hasPrefix(SharingLabGateProbe.zonePrefix) else {
+            throw SharingLabError.refused("not a chapter of this probe")
+        }
+        // Kept, so that `askAccess` can also try a zone that is not listed.
+        SharingLabGateProbe.zones[zoneID.zoneName] = zoneID
+        var out: [String: SharingLabValue] = [
+            "lookedAt": .int(0),
+            "status": .int(metadata.participantStatus.rawValue),
+            "permission": .int(metadata.participantPermission.rawValue),
+            "titleShown": .bool(metadata.share[CKShare.SystemFieldKey.title] != nil),
+            "ownerNameShown": .bool(metadata.ownerIdentity.nameComponents != nil),
+        ]
+        guard command.args["accept"] == "true" else { return out }
+        do {
+            _ = try await cloud.accept(metadata)
+            out["accepted"] = .int(0)
+        } catch {
+            out["accepted"] = .int(SharingLabGateProbe.code(error))
+        }
+        return out
+    }
+
+    /// Whether this account can read the chapter: is its zone among the
+    /// shared ones, and what does a read of it give. `readCode` is 0, an
+    /// error's code, or missing when there was no zone to try.
+    private func access(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let chapter = try command.argument("chapter")
+        let database = cloud.sharedCloudDatabase
+        let listed = try await database.allRecordZones().map { (zone: CKRecordZone) -> CKRecordZone.ID in zone.zoneID }
+            .first { (id: CKRecordZone.ID) -> Bool in id.zoneName == chapter }
+        var out: [String: SharingLabValue] = ["listed": .bool(listed != nil)]
+        guard let zoneID = listed ?? SharingLabGateProbe.zones[chapter] else { return out }
+        do {
+            var names: [String] = []
+            var token: CKServerChangeToken?
+            while true {
+                let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token)
+                for (id, result) in page.modificationResultsByID where (try? result.get()) != nil { names.append(id.recordName) }
+                token = page.changeToken
+                if !page.moreComing { break }
+            }
+            out["readCode"] = .int(0)
+            out["records"] = .array(names.sorted().map { (name: String) -> SharingLabValue in .string(name) })
+            // For `gateSave` and `gateRead` once this account is in.
+            SharingLabGateProbe.zones[chapter] = zoneID
+        } catch {
+            out["readCode"] = .int(SharingLabGateProbe.code(error))
+        }
+        return out
+    }
+
+    /// Asks the owner for access, with nothing but the link.
+    @available(macOS 26.0, *)
+    private func request(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let operation = CKShareRequestAccessOperation(shareURLs: [try link(command)])
+        operation.qualityOfService = .userInitiated
+        let one = Codes()
+        operation.perShareAccessRequestResultBlock = { (_: URL, result: Result<Void, any Error>) in
+            one.note(result)
+        }
+        let whole = await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            operation.shareAccessRequestResultBlock = { (result: Result<Void, any Error>) in
+                continuation.resume(returning: Codes.code(result))
+            }
+            cloud.add(operation)
+        }
+        return ["whole": .int(whole), "share": one.value.map { (code: Int) -> SharingLabValue in .int(code) } ?? .null]
+    }
+
+    private final class Codes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var code: Int?
+        func note(_ result: Result<Void, any Error>) { lock.withLock { code = Self.code(result) } }
+        var value: Int? { lock.withLock { code } }
+        static func code(_ result: Result<Void, any Error>) -> Int {
+            switch result {
+            case .success: return 0
+            case .failure(let error): return SharingLabGateProbe.code(error)
+            }
+        }
+    }
+}
+#endif

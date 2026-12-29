@@ -231,6 +231,9 @@ python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports f
 `run --scenario friend-gate` measures what iCloud does when several people write in one zone, in a made-up zone (`moments-chapter-gate-*`) and with none of the app's sharing code (`SharingLabGateProbe`: `gateChapter`, `gateInvite`, `gateJoin`, `gateLeave`, `gateMe`, `gateRead`, `gateSave`, `gateRace`).
 Is a save with an old tag refused, also for the gate record alone; can a request still land once the gate changed; does a read begun after a gate save show everything that landed before.
 The first note of its summary says which facts hold; `rounds.json` holds iCloud's answers round by round, with what counted of each read.
+`run --scenario friend-delete` asks, with the same commands, whether anything sent with an old tag brings a deleted word or gate back: an edit, alone or beside a current gate, an edit at the same moment as the deletion, and a creation sent twice.
+`run --scenario friend-link` (macOS 26) asks what a link does for somebody nobody invited when the share lets people ask to join (`SharingLabRequestProbe`: `askChapter`, `askOpen`, `askAccess`, `askRequest`, `askList`, `askAnswer`, `askStop`): what is told and can be read before the owner answers, after a no, after a yes and after the end.
+It opens the link in code; what a tap in a chat app does, only a person can show.
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 

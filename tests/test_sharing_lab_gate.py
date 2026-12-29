@@ -348,5 +348,287 @@ class FriendGateTests(unittest.TestCase):
         self.assertFalse(lab.judge_tries([same, {'saved': {'g': 0}, 'readTag': '6'}], 'g'))
 
 
+class FriendDeleteTests(unittest.TestCase):
+    """friend-delete against the same made-up iCloud."""
+
+    def run_with(self, *faults, broken=None):
+        cloud = FakeICloud(faults)
+        cloud.late = False
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if seconds >= lab.FriendGateScenario.late_wait:
+                cloud.late = True
+        scenario = lab.FriendDeleteScenario(DeleteApp('owner', cloud), DeleteApp('partner', cloud), 'partner@example.invalid',
+                                            run_id='test', clock=lambda: now[0], sleep=sleep)
+        if broken:
+            broken(scenario)
+        report = scenario.run()
+        self.last = scenario
+        return report, {s.name: s for s in report.steps}, report.notes[0]
+
+    def expect(self, fault, verdict, step, words):
+        _, steps, said = self.run_with(*([fault] if isinstance(fault, str) else fault))
+        self.assertTrue(said.startswith(f'FACTS {verdict}:'), f'{fault}: {said}')
+        self.assertEqual(steps[step].status, 'failed', f'{fault}: {step} {steps[step].detail}')
+        self.assertIn(words, steps[step].detail, fault)
+
+    def test_an_icloud_that_keeps_its_rules_passes(self):
+        for fault in ((), ('unknown-item',)):
+            report, steps, verdict = self.run_with(*fault)
+            self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+            self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
+            self.assertIn('comes back: True', steps['replay'].detail)
+
+    def test_each_broken_rule_shows(self):
+        self.expect('revives', 'NOT ALL HOLD', 'old-edit', 'is there')
+        self.expect('revives', 'NOT ALL HOLD', 'race', 'the deleted word is there')
+        self.expect('revives-quietly', 'NOT ALL HOLD', 'old-edit', 'is there')
+        self.expect('gate-lands-alone', 'NOT ALL HOLD', 'old-edit', 'the gate is not what it was')
+        self.expect('gate-revives', 'NOT ALL HOLD', 'old-gate', 'is there')
+        self.expect('tag-of-first-life', 'NOT ALL HOLD', 'old-gate', 'an old tag was accepted')
+        self.expect('ignores-gate-of-new-word', 'NOT ALL HOLD', 'replay', 'is there')
+        self.expect(('back-later', 'lands-late'), 'NOT ALL HOLD', 'late', 'appeared later')
+
+    def test_what_proves_nothing_is_not_green(self):
+        self.expect('edits-busy', 'NOT ALL CLEAR', 'old-edit', 'clear rounds')
+        self.expect('one-order', 'NOT ALL CLEAR', 'race', 'too few')
+        self.expect('edits-lost', 'NOT ALL CLEAR', 'controls', 'was not saved')
+        self.expect('delete-fails', 'NOT ALL CLEAR', 'controls', 'could not delete')
+
+    def test_a_broken_round_leaves_the_gate_usable(self):
+        def broken(scenario):
+            make, count = scenario.both, [0]
+
+            def sometimes():
+                if any(step.name == 'old-gate' for step in scenario.report.steps):
+                    count[0] += 1
+                    if count[0] == 2:
+                        raise lab.LabError('owner gateRead: no answer within 180 s')
+                return make()
+            scenario.both = sometimes
+        _, steps, verdict = self.run_with(broken=broken)
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict + steps['old-gate'].detail)
+        self.assertIn('3 clear of 4', steps['old-gate'].detail)
+
+    def test_the_judge(self):
+        def judge(saved, *there, whole=2, gate='v'):
+            read = {'records': [{'name': 'g', 'text': gate}, *({'name': n, 'text': 'x'} for n in there)]}
+            return lab.judge_revived({'saved': saved, 'whole': whole}, [read], deleted='w', refuser='w', gate='g', before='v')
+        for code in (11, 14):
+            self.assertEqual((judge({'w': code, 'g': 22}).faults, judge({'w': code, 'g': 22}).unclear), ([], ''))
+            self.assertEqual(judge({}, whole=code).unclear, '')
+        for saved in ({'w': 22, 'g': 14}, {'w': 14, 'g': 14}, {'w': 7}, {'w': None}, {}):
+            self.assertTrue(judge(saved).unclear, saved)
+        self.assertTrue(judge({'w': 0, 'g': 0}, whole=0).faults)
+        self.assertTrue(judge({'w': 11, 'g': 22}, 'w').faults)
+        self.assertTrue(judge({'w': 11, 'g': 22}, gate='other').faults)
+        self.assertTrue(lab.judge_revived({'saved': {'w': 11}, 'whole': 2}, [{'failed': 4}], deleted='w', refuser='w').unclear)
+
+
+class DeleteApp(FakeApp):
+    """Edits of a held word; a deleted record's tag is known to nobody."""
+
+    def save_now(self, args):
+        faults, cloud = self.cloud.faults, self.cloud
+        if 'delete-fails' in faults and 'delete' in args:
+            return {'request': {'saved': {}, 'deleted': {args['delete']: 4}, 'whole': 4}, 'tries': [{}]}
+        saves = self.content(args)
+        word = args.get('edit') and self.held['name of word']
+        if word:
+            saves.append((word, args['editText'], self.held[args['edit']]))
+        gate, gone = args.get('gate'), word and word not in cloud.records
+        if gate:
+            tag = self.tag(args) if args['tag'] != 'fresh' or gate in cloud.records else None
+            if 'tag-of-first-life' in faults and args['tag'] == 'old' and gate in cloud.records and cloud.first.get(gate, -1) > (tag or 0):
+                tag = cloud.records[gate]['tag']
+            saves.append((gate, args['value'], tag))
+        refused = None
+        if word and 'edits-lost' in faults or gone and 'edits-busy' in faults:
+            refused = {'saved': {name: 7 for name, _, _ in saves}, 'deleted': {}, 'whole': 7}
+        if gone and 'revives-quietly' in faults:
+            cloud.commit(self.name, saves, force=True)
+            refused = {'saved': {name: 14 if name == word else 22 for name, _, _ in saves}, 'whole': 2}
+        if gone and gate and 'gate-lands-alone' in faults:
+            cloud.commit(self.name, saves[-1:])
+            refused = {'saved': {word: 14, gate: 22}, 'whole': 2}
+        if gone and 'back-later' in faults:
+            cloud.asleep.append((self.name, [(word, 'late', None)]))
+        if refused:
+            return {'request': refused, 'tries': [refused]}
+        force = (gone and 'revives' in faults or gate and gate not in cloud.records and 'gate-revives' in faults
+                 or 'word' in args and gate and args['tag'] == 'old' and 'ignores-gate-of-new-word' in faults)
+        there = set(cloud.records)
+        request = cloud.commit(self.name, saves, [n for n in args.get('delete', '').split(',') if n], force=force)
+        if gate and gate not in there and gate in cloud.records:
+            cloud.first[gate] = cloud.records[gate]['tag']
+        if 'unknown-item' in faults:
+            request['saved'] = {name: 11 if code == 14 and name not in cloud.records else code
+                                for name, code in request['saved'].items()}
+        for name in request['deleted']:
+            request['deleted'][name] = 0
+        seen = {'readText': None}
+        if args.get('tag') == 'fresh' and gate:
+            seen = {'readText': cloud.fresh_text, 'readTag': str(self.held.get('fresh'))}
+        return {'request': request, 'tries': [{**request, **seen}]}
+
+    def save(self, args):
+        cloud = self.cloud
+        cloud.__dict__.setdefault('first', {})
+        cloud.fresh_text = cloud.records.get(args.get('gate'), {}).get('text')
+        if 'at' not in args:
+            return self.save_now(args)
+        # The deletion travels longer, so that the order has to be looked for.
+        args = {**args, 'at': 0 if 'one-order' in cloud.faults and 'edit' in args else int(args['at'])}
+        cloud.waiting[self.name] = mine = (args['at'] + (700 if 'delete' in args else 300), self.name)
+        cloud.lock.notify_all()
+        assert cloud.lock.wait_for(lambda: len(cloud.waiting) == 2, timeout=5), 'only one app came'
+        assert cloud.lock.wait_for(lambda: mine == min(cloud.waiting.values()) or cloud.done == 1, timeout=5)
+        answer = self.save_now(args)
+        answer['request'] |= {'started': args['at'], 'ended': mine[0] + 50}
+        cloud.done += 1
+        if cloud.done == 2:
+            cloud.waiting, cloud.done = {}, 0
+        cloud.lock.notify_all()
+        return answer
+
+    def send(self, op, **args):
+        if op == 'gateRead' and args.get('hold') == 'word':
+            self.held['name of word'] = args['gate']
+        return super().send(op, **args)
+
+
+class LinkCloud:
+    """Shares whose link may let people ask. Seconds are the scenario's."""
+
+    def __init__(self, faults):
+        self.faults, self.now, self.shares, self.number = set(faults), 0.0, {}, 0
+
+
+class LinkApp:
+    def __init__(self, name, cloud):
+        self.name, self.cloud, self.transcript = name, cloud, []
+
+    def reads(self, share):
+        faults = self.cloud.faults
+        if self.name == 'owner':
+            return not share['ended']
+        if share['ended']:
+            return 'reads-after-end' in faults
+        return (share['member'] == 'in' or 'early' in faults and share['member'] == 'approved'
+                or 'reads-while-waiting' in faults and share['asked'] is not None
+                or 'reads-after-refusal' in faults and share['refused']
+                or 'public' in faults)
+
+    def describe(self, share):
+        asked = share['asked'] is not None and self.cloud.now >= share['asked'] and 'never-arrives' not in self.cloud.faults
+        return {'requesters': [{'gate': None if 'untold' in self.cloud.faults else 'gate-of-partner', 'hasName': True,
+                                'hasEmail': False, 'hasPhone': False}] if asked else [],
+                'members': [{'gate': 'gate-of-partner', 'status': 2, 'permission': 3}] if share['member'] else [],
+                'requestsAllowed': share['requests'], 'isPrivate': True, 'tag': str(share['asked'])}
+
+    def send(self, op, **args):
+        cloud = self.cloud
+        faults, share = cloud.faults, cloud.shares.get(args.get('chapter'))
+        if op == 'ping':
+            return {'phase': 'notShared', 'environment': 'development'}
+        if op in ('wipeCloud', 'sync'):
+            return {}
+        if op == 'snapshot':
+            return {'phase': 'notShared', 'trips': []}
+        if op == 'gateMe':
+            return {'gate': f'gate-of-{self.name}'}
+        if op == 'askChapter':
+            if 'old-macos' in faults:
+                raise lab.LabError('owner askChapter: asking for access needs macOS 26')
+            cloud.number += 1
+            chapter = f'{CHAPTER}-{cloud.number}'
+            share = cloud.shares[chapter] = {'requests': args['requests'] == 'true', 'asked': None, 'member': None, 'refused': False,
+                                             'ended': False, 'records': [args['word']]}
+            return self.describe(share) | {'chapter': chapter, 'url': f'https://example.invalid/{cloud.number}'}
+        if op == 'askList':
+            return self.describe(share)
+        if op == 'askStop':
+            share['ended'], share['member'] = True, None
+            return {}
+        if op == 'gateRead':
+            return {'records': [{'name': n, 'text': 'x'} for n in share['records']]}
+        if op == 'askAccess':
+            if 'offline-reads' in faults:
+                return {'listed': False, 'readCode': 4}
+            if self.reads(share):
+                return {'listed': True, 'readCode': 0, 'records': list(share['records'])}
+            return {'listed': False}
+        if op == 'askOpen':
+            if share['member'] and not share['ended'] and 'approved-stays-out' not in faults:
+                share['member'] = 'in'
+                return {'lookedAt': 0, 'accepted': 0, 'titleShown': True}
+            if 'opens-for-all' in faults and share['member'] is None:
+                return {'lookedAt': 0, 'accepted': 0}
+            return {'lookedAt': 4 if 'offline-links' in faults else 11}
+        if op == 'askRequest':
+            if 'not-taken' in faults:
+                return {'whole': 15, 'share': 15}
+            if share['requests'] and not share['ended'] or 'asks-anyway' in faults:
+                share['asked'] = cloud.now + 20
+            return {'whole': 0, 'share': 0}
+        if op == 'askAnswer':
+            assert args['gate'] == ('untold' if 'untold' in faults else 'gate-of-partner')
+            share['asked'] = None
+            share['refused'] = args['answer'] == 'deny'
+            share['member'] = 'approved' if args['answer'] == 'approve' else None
+            return self.describe(share)
+        if op == 'gateLeave':
+            share['member'] = None if 'leaves-badly' not in faults else 'approved'
+            return {}
+        assert op == 'gateSave', op
+        share['records'].append(args['word'])
+        return {'request': {'saved': {args['word']: 0}, 'deleted': {}, 'whole': 0}, 'tries': [{}]}
+
+
+class FriendLinkTests(unittest.TestCase):
+    def run_with(self, *faults):
+        cloud = LinkCloud(faults)
+
+        def sleep(seconds):
+            cloud.now += seconds
+        scenario = lab.FriendLinkScenario(LinkApp('owner', cloud), LinkApp('partner', cloud), 'partner@example.invalid',
+                                          run_id='test', clock=lambda: cloud.now, sleep=sleep)
+        report = scenario.run()
+        return report, {s.name: s for s in report.steps}, report.notes[0]
+
+    def test_a_link_that_keeps_strangers_out_passes(self):
+        for faults in ((), ('untold',), ('early',)):
+            report, steps, verdict = self.run_with(*faults)
+            self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+            self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
+            self.assertIn(f'before opening the link again: {"early" in faults}', steps['approve'].detail)
+            self.assertIn('without a new yes: False', steps['leave'].detail)
+        _, steps, _ = self.run_with('leaves-badly')
+        self.assertIn('without a new yes: True', steps['leave'].detail)
+
+    def test_each_broken_rule_shows(self):
+        for fault, step, words in (('public', 'uninvited', 'can be read'),
+                                   ('opens-for-all', 'uninvited', 'let in somebody'),
+                                   ('reads-while-waiting', 'ask', 'can be read'),
+                                   ('reads-after-refusal', 'refuse', 'can be read'),
+                                   ('not-taken', 'ask', 'was not taken'),
+                                   ('asks-anyway', 'closed', 'a request arrived'),
+                                   ('approved-stays-out', 'approve', 'cannot read'),
+                                   ('reads-after-end', 'stop', 'can still be read')):
+            _, steps, verdict = self.run_with(fault)
+            self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), f'{fault}: {verdict}')
+            self.assertEqual(steps[step].status, 'failed', f'{fault}: {steps[step].detail}')
+            self.assertIn(words, steps[step].detail, fault)
+
+    def test_what_proves_nothing_is_not_green(self):
+        for fault, step in (('offline-links', 'uninvited'), ('offline-reads', 'uninvited'), ('never-arrives', 'ask'),
+                            ('old-macos', 'chapter')):
+            _, steps, verdict = self.run_with(fault)
+            self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), f'{fault}: {verdict}')
+            self.assertEqual(steps[step].status, 'failed', fault)
+
+
 if __name__ == '__main__':
     unittest.main()
