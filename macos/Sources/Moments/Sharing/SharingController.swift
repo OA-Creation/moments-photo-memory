@@ -295,6 +295,9 @@ final class SharingController {
         var selected: ScopeInputs?
         var version: UInt64 = 0
         var undelivered = 0
+        /// Lists of shared trips an engine stored that ``phoneRemovalIDs``
+        /// does not follow yet.
+        var unreadLists = 0
     }
     @ObservationIgnored private let ownerScopeClock = OSAllocatedUnfairLock(initialState: ScopeClock())
 
@@ -1826,16 +1829,15 @@ final class SharingController {
     func setTrip(_ tripID: String, shared: Bool) {
         guard settings.role == .owner, let store = settingsStore else { return }
         // Commit the explicit choice before exposing it or updating the
-        // settings cache. A restart between writes replays the ledger.
-        if phonePushOnly, !recordOwnerSharingScope(tripIDs: [tripID], shared: shared) { return }
+        // settings cache. A restart between writes replays the ledger, and a
+        // choice it does not have would be taken back the next time it is read.
+        guard recordOwnerSharingScope(tripIDs: [tripID], shared: shared) else { return }
         settings.scope = shared ? settings.scope.adding(tripID: tripID) : settings.scope.removing(tripID: tripID)
         if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
         try? store.saveSettings(settings)
         if phonePushOnly {
             if shared { pendingPhoneShareTrips.insert(tripID) }
             else { pendingPhoneShareTrips.remove(tripID) }
-        } else {
-            recordOwnerSharingScope(tripIDs: [tripID], shared: shared)
         }
         scheduleSync(after: 0)
     }
@@ -1866,6 +1868,7 @@ final class SharingController {
             noteFailure(error)
             return false
         }
+        OwnerSharingScopeLedger.noteWrite()
         if phonePushOnly {
             publishPhoneRemovals(ledger)
             let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
@@ -1907,6 +1910,7 @@ final class SharingController {
                 ledger = OwnerSharingScopeLedger.merge(missingSeed, ledger)
                 if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: .now)) == true {
                     _ = ctx.saveOrReport()
+                    OwnerSharingScopeLedger.noteWrite()
                     if phonePushOnly {
                         let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
                         pendingPhoneDeleted.remove(key); pendingPhoneSaved.insert(key)
@@ -1949,7 +1953,7 @@ final class SharingController {
             if latestStamp < trip.updatedAt { latestStamp = trip.updatedAt }
         }
         guard adoptedAny else { return false }
-        if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: latestStamp)) == true { _ = ctx.saveOrReport() }
+        if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: latestStamp)) == true { _ = ctx.saveOrReport(); OwnerSharingScopeLedger.noteWrite() }
         let updatedScope = ledger.applied(to: settings.scope)
         if updatedScope != settings.scope {
             settings.scope = updatedScope
@@ -2282,6 +2286,7 @@ final class SharingController {
             let ctx = ModelContext(container)
             if (try? CrossDeviceSyncKeys.clearOwnerSharingScope(in: ctx)) == true {
                 _ = ctx.saveOrReport()
+                OwnerSharingScopeLedger.noteWrite()
                 if phonePushOnly, !removingReceived {
                     let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
                     pendingPhoneSaved.remove(key); pendingPhoneDeleted.insert(key)
@@ -4113,21 +4118,22 @@ final class SharingController {
         if !isSharedDB {
             if phonePushOnly, settings.role == .owner {
                 let removals = phoneRemovalIDs
-                await eng.setPhoneRemovalIDs { removals.withLock { $0 } }
+                let clock = ownerScopeClock
+                await eng.setPhoneRemovalIDs({ removals.withLock { $0 } }, areCurrent: { clock.withLock { $0.unreadLists == 0 } })
             }
             await eng.setOwnerSharedTripsFetchedHandler { [weak self] trips in
                 Task { @MainActor [weak self] in _ = self?.adoptRemoteOwnerSharedTrips(trips) }
             }
             let clock = ownerScopeClock
             await eng.setOwnerSharingScopeChangedHandler { [weak self] in
-                clock.withLock { $0.version &+= 1; $0.undelivered += 1 }
+                clock.withLock { $0.version &+= 1; $0.undelivered += 1; $0.unreadLists += 1 }
                 Task { @MainActor [weak self] in
-                    let changed = self?.reloadOwnerSharingScopeFromStore() == true
-                    clock.withLock { $0.undelivered -= 1 }
-                    guard let self else { return }
-                    if changed || (!self.phonePushOnly && self.settings.role == .owner) {
-                        self.scheduleSync(after: 0)
-                    }
+                    self?.reloadOwnerSharingScopeFromStore()
+                    clock.withLock { $0.undelivered -= 1; $0.unreadLists -= 1 }
+                    // Also when nothing changed: a send in between may have
+                    // left saves out until now.
+                    guard let self, self.settings.role == .owner else { return }
+                    self.scheduleSync(after: 0)
                 }
             }
         }

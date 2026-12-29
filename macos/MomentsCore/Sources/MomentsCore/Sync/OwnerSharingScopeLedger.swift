@@ -24,6 +24,25 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
     public var sharedTripIDs: Set<String> { Set(entries.compactMap { $0.value.shared ? $0.key : nil }) }
     public var sharingScope: SharingScope { .selectedTrips(sharedTripIDs) }
 
+    /// How often this app wrote the list into the library by itself, not
+    /// from a zone. Whoever does so calls ``noteWrite()`` right after the
+    /// save: a sync in between already reads the new list.
+    static var writes: Int { writeCount.lock.withLock { writeCount.value } }
+    public static func noteWrite() { writeCount.lock.withLock { writeCount.value += 1 } }
+    private final class WriteCount: @unchecked Sendable {
+        let lock = NSLock()
+        var value = 0
+    }
+    private static let writeCount = WriteCount()
+
+    /// Whether a device that knows only `older` would still take a trip for
+    /// shared that no longer is.
+    func ends(sharingIn older: OwnerSharingScopeLedger?) -> Bool {
+        guard let older else { return entries.contains { !$0.value.shared } }
+        if !older.sharedTripIDs.isSubset(of: sharedTripIDs) { return true }
+        return entries.contains { !$0.value.shared && older.entries[$0.key] == nil }
+    }
+
     public mutating func record(tripID: String, shared: Bool, at updatedAt: Date) {
         if let existing = entries[tripID] {
             if existing.updatedAt < updatedAt {

@@ -415,7 +415,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Primary zone ID (`.partnerShared` when registered, otherwise the first zone).
     let zoneID: CKRecordZone.ID
     private let context: ModelContext
-    private let store: SwiftDataSyncStore
+    let store: SwiftDataSyncStore
     private let accounts: SyncAccountMap
     private let previews: SharedPreviewFiles
     private let voiceAudioRoot: URL?
@@ -1726,6 +1726,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         do {
             var allSaved = saved
             var allDeleted = deleted
+            if phoneSlots.contains(where: { $0.coordinator.owesTheSharingList }) { allSaved.insert(SyncCoordinator.sharingListKey) }
             var needsCatchUp = phoneSlots.contains { !$0.didPhoneLaunchCatchUp && !isOwnerSharedSlotAwaitingInitialFetch($0) }
             if !localChanges.isEmpty {
                 if localChanges.isKnown {
@@ -1846,20 +1847,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } catch {
             noteLocalFailure(error, slot: sharedSlot); mirrorPendingIntoEngine()
             return []
-        }
-    }
-
-    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> PhoneSyncWriter.RemovalScope) {
-        guard !forgotten, scope == .privateDatabase, let sharedSlot, let writer = sharedSlot.phoneWriter,
-              writer.rule.libraryWritePolicy.isOwner else { return }
-        // A private database normally starts complete. The phone must first
-        // see the other chapters before deciding which references can go.
-        sharedSlot.coordinator.zoneIsComplete = false
-        writer.ownerRemovalScope = provider
-        writer.refreshRemovals()
-        // The engine may fetch or read before the first catch-up.
-        if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {
-            writer.noteWordsWrittenBefore(localRecords: records)
         }
     }
 

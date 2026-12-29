@@ -562,6 +562,7 @@ public final class SyncCoordinator {
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
         self.hasDroppedTrips = droppedKeys.contains { $0.type == .trip }
         self.droppedTripSinceScope = hasDroppedTrips
+        _ = otherDevicesStillShare
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
@@ -3256,16 +3257,61 @@ public final class SyncCoordinator {
         ownerShare && (ownerSaveKeys == nil || ownerScopeIsCurrent?() == false)
     }
 
+    /// The owner stopped sharing a trip, and this person's other devices may
+    /// not know: this device's list of shared trips is not in the own zone
+    /// yet. What could go into the shared zone waits, as they would pass it on.
+    ///
+    /// Asked for every batch, so the answer is kept while nothing it rests on
+    /// changed: the app's writes of the list (``OwnerSharingScopeLedger/noteWrite()``),
+    /// this coordinator's own (``store(_:)``) and the own zone's version. While
+    /// the list waits to be sent, and after a start, the library is read.
+    private var otherDevicesStillShare: Bool {
+        guard space == .own else { return false }
+        // Before the library: a write in between is then seen the next time.
+        let writes = OwnerSharingScopeLedger.writes
+        let waits = pending.pending(Self.sharingListKey) != nil
+        func sent() -> String? { state.base(for: Self.sharingListKey)?.string("memberPersonIDs") }
+        if !waits, let known = knownSharingList, known.writes == writes, !known.exists || known.sent == sent() { return known.isAhead }
+        guard let list = SyncMerger.decodeOwnerSharingScope(liveRow(Self.sharingListKey)?.string("memberPersonIDs")) else {
+            // Without a list the own zone's version does not matter, and
+            // asking for it would load it from the disk at every start.
+            knownSharingList = waits ? nil : (writes, false, nil, false)
+            return false
+        }
+        let there = sent(), isAhead = list.ends(sharingIn: SyncMerger.decodeOwnerSharingScope(there))
+        knownSharingList = waits ? nil : (writes, true, there, isAhead)
+        return isAhead
+    }
+    private var knownSharingList: (writes: Int, exists: Bool, sent: String?, isAhead: Bool)?
+
+    /// The owner's iPhone may not know that a trip is no longer shared: it
+    /// has a new list it does not follow yet, or has not read the own zone to
+    /// its end in this pass, and what it did read may be newer than its list.
+    private var mayMissAnEndedTrip: Bool {
+        guard space == .shared, let isCurrent = removalWriter?.removalsAreCurrent else { return false }
+        return !isCurrent() || (ownZoneUnreadInPass?() == true && ownZone?.isMissing() == false)
+    }
+
+    /// The other devices wait for a list that is not on its way: iCloud
+    /// refused it for good. Each pass queues it again.
+    public var owesTheSharingList: Bool {
+        otherDevicesStillShare && !pending.hasPendingSave(Self.sharingListKey)
+    }
+
+    public static let sharingListKey = SyncRecordKey(.peopleGroup, SyncMerger.ownerSharingScopeRecordID)
+
     private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
         let waiting = awaitingOwnerScope
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
         let unsaved = unsavedExitMerges
+        let sharedWaits = otherDevicesStillShare || mayMissAnEndedTrip
         // What waits for the own zone is left out by the callers, one by one
         // until their batch is full: telling reads the library.
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !isHeld($0))
+                || (sharedWaits && $0.type.spaces.contains(.shared))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
                 || unfinishedWords?.holds($0, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
@@ -3741,14 +3787,15 @@ public final class SyncCoordinator {
     }
 
     /// The version `server` was made from, when it is this zone's first copy
-    /// of a text about a day, a place or a chapter: it has all the words here
-    /// and is no older than they are. Nil when that is not certain. (A merge
+    /// of a text about a day, a place or a chapter: it begins with all the
+    /// words here ("fine" inside "not fine" is another text) and is no older
+    /// than they are. Nil when that is not certain. (A merge
     /// or split gives a text a later time but no words, so a time alone never
     /// says whose words are newer; the other zone's copy of these words may
     /// still have theirs.)
     private func versionBehind(_ server: SyncRecord, here mine: SyncRecord) -> SyncRecord? {
         guard SourceNotes.isText(mine.type), accounts.canEdit(mine),
-              let words = mine.string("text"), server.string("text")?.contains(words) == true else { return nil }
+              let words = mine.string("text"), server.string("text")?.hasPrefix(words) == true else { return nil }
         let other = space == .shared ? ownZone?.version(mine.key) ?? ownZoneVersion?(mine.key) : sharedZoneVersion?(mine.key)
         let version = other.flatMap { $0.string("text") == words ? $0 : nil } ?? mine
         return Self.changedLater(version, than: server) ? nil : version
@@ -4446,6 +4493,7 @@ public final class SyncCoordinator {
     private func storeIfPossible(_ record: SyncRecord) -> Bool { local.applyCheckingPresence(namingAll(record)) }
 
     private func namingAll(_ record: SyncRecord) -> SyncRecord {
+        if record.key == Self.sharingListKey { knownSharingList = nil }
         guard SourceNotes.isText(record.type), let mine = local.record(for: record.key), accounts.canEdit(mine) else { return record }
         return SourceNotes.keeping(mine, in: record)
     }
