@@ -443,6 +443,31 @@ class FriendDeleteTests(unittest.TestCase):
         self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict + steps['old-gate'].detail)
         self.assertIn('3 clear of 4', steps['old-gate'].detail)
 
+    def test_a_word_brought_back_on_purpose_is_no_fault(self):
+        def broken(scenario):
+            remove, step = scenario.remove, scenario.step_replay
+
+            def replay():
+                calls = []
+
+                def removing(device, name):
+                    calls.append(name)
+                    if calls.count(name) == 2:
+                        raise lab.LabError('UNCLEAR: owner could not delete: 7')
+                    remove(device, name)
+                scenario.remove = removing
+                return step()
+            scenario.step_replay = replay
+        _, steps, verdict = self.run_with(broken=broken)
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        self.assertEqual(steps['late'].status, 'passed', steps['late'].detail)
+
+    def test_a_failed_read_hides_no_changed_gate(self):
+        wrong = {'records': [{'name': 'g', 'text': 'late'}]}
+        for reads in ([wrong, {'failed': 4}], [{'failed': 4}, wrong]):
+            out = lab.judge_stale({'saved': {'g': 14}, 'whole': 2}, reads, gate='g', content=None, current='new')
+            self.assertTrue(out.faults and out.unclear)
+
     def test_the_judge(self):
         def judge(saved, *there, whole=2, gate='v'):
             read = {'records': [{'name': 'g', 'text': gate}, *({'name': n, 'text': 'x'} for n in there)]}
@@ -606,6 +631,13 @@ class LinkApp:
             if 'account-away' in faults or 'busy-once-closed' in faults and not share['requests']:
                 return {'whole': 36 if 'account-away' in faults else 7, 'share': None}
             cloud.asks = getattr(cloud, 'asks', 0) + 1
+            if 'answer-lost' in faults and share['requests']:
+                # It landed, nobody was told, and a second one is refused.
+                again, share['asked'] = share['asked'] is not None, cloud.now + 20
+                return {'whole': 2, 'share': 15} if again else {'whole': 4, 'share': None}
+            if 'told-no-but-landed' in faults and share['requests']:
+                share['asked'] = cloud.now
+                return {'whole': 15, 'share': 15}
             if 'refused-once' in faults and cloud.asks == 1:
                 return {'whole': 15, 'share': 15}
             if share['requests'] and not share['ended'] or 'asks-anyway' in faults:
@@ -638,7 +670,7 @@ class FriendLinkTests(unittest.TestCase):
         return report, {s.name: s for s in report.steps}, report.notes[0]
 
     def test_a_link_that_keeps_strangers_out_passes(self):
-        for faults in ((), ('untold',), ('early',), ('refused-once',)):
+        for faults in ((), ('untold',), ('early',), ('refused-once',), ('told-no-but-landed',)):
             report, steps, verdict = self.run_with(*faults)
             self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
             self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
@@ -672,7 +704,7 @@ class FriendLinkTests(unittest.TestCase):
 
     def test_what_proves_nothing_is_not_green(self):
         for fault, step in (('offline-links', 'uninvited'), ('approved-stays-out', 'approve'), ('approved-stays-out', 'stop'),
-                            ('account-away', 'ask'), ('busy-once-closed', 'closed'), ('never-arrives', 'closed'), ('offline-reads', 'uninvited'), ('never-arrives', 'ask'),
+                            ('account-away', 'ask'), ('answer-lost', 'ask'), ('busy-once-closed', 'closed'), ('never-arrives', 'closed'), ('offline-reads', 'uninvited'), ('never-arrives', 'ask'),
                             ('old-macos', 'chapter')):
             _, steps, verdict = self.run_with(fault)
             self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), f'{fault}: {verdict}')

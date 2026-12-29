@@ -1567,7 +1567,7 @@ def judge_stale(request: dict, reads: list[dict], *, gate: str, content: str | N
         out.unclear = said
     if not all(read_worked(read) for read in reads):
         out.unclear = out.unclear or "a read failed"
-        return out
+    reads = [read for read in reads if read_worked(read)]  # What the others show still counts.
     if content and any(gate_text(read, content) is not None for read in reads):
         out.faults.append("the content of the late request is there")
     if any(gate_text(read, gate) != current for read in reads):
@@ -2427,6 +2427,7 @@ class FriendDeleteScenario(FriendGateScenario):
         # Not a rule, a warning for a design: nothing but the gate's tag stops it.
         word = self.make_word(self.partner)
         self.remove(self.owner, word)
+        self.ledger.pop(word)  # Brought back on purpose: no fault if it stays.
         code = self.save(self.partner, word=word).get("saved", {}).get(word)
         back = gate_text(self.read(self.owner), word) is not None
         self.remove(self.owner, word)
@@ -2530,21 +2531,22 @@ class FriendLinkScenario(FriendGateScenario):
         return answer
 
     def taken(self) -> bool:
-        """Sends the request; False when iCloud plainly refuses it, twice.
-        Any other error says nothing about the rule."""
-        refusals = 0
-        for attempt in range(4):
+        """Sends the request; False when iCloud plainly refuses it every time,
+        as long as `join` waits for a new invitation. After any other error an
+        earlier sending may have landed, so a refusal then proves nothing."""
+        seen = []
+        for attempt in range(6):
             if attempt:
-                self.sleep(self.retry_floor)
+                self.sleep(max(5.0, self.retry_floor))
             answer = self.request()
             codes = {code for code in (answer.get("whole"), answer.get("share")) if code is not None}
             if codes == {0}:
                 return True
-            # 2 is the whole request's word for "see the share's own code".
-            refusals = refusals + 1 if codes - {2} and codes - {2} <= ASK_DEFINITE else 0
-            if refusals == 2:
-                return False
-        raise LabError(f"UNCLEAR: the request to join got no plain answer: {sorted(codes)}")
+            seen.append(sorted(codes))
+        # 2 is the whole request's word for "see the share's own code".
+        if all(set(codes) - {2} and set(codes) - {2} <= ASK_DEFINITE for codes in seen):
+            return False
+        raise LabError(f"UNCLEAR: the request to join got no plain answer: {seen}")
 
     def let_in(self) -> str:
         """The person who asks is approved and reads the word."""
@@ -2576,7 +2578,8 @@ class FriendLinkScenario(FriendGateScenario):
     def ask_anew(self) -> None:
         """A new chapter that somebody asks to join."""
         self.make(requests=True)
-        self.waiting = self.arrives(self.request_wait) if self.taken() else None
+        self.taken()  # Whatever the answer, the owner's list decides.
+        self.waiting = self.arrives(self.request_wait)
 
     def arrives(self, limit: float) -> dict | None:
         """The share once somebody asks; None when nobody did within `limit`."""
@@ -2620,10 +2623,11 @@ class FriendLinkScenario(FriendGateScenario):
         return self.outside("never invited")
 
     def step_ask(self) -> str:
-        if not self.taken():
-            self.faults.append("iCloud refuses the request to join, twice")
-            raise LabError("no request")
+        taken = self.taken()
         share = self.arrives(self.request_wait)
+        if share is None and not taken:
+            self.faults.append("iCloud refuses the request to join, every time")
+            raise LabError("no request")
         if share is None:
             raise LabError(f"UNCLEAR: iCloud took the request, but the owner's share shows nobody after {self.request_wait:.0f} s "
                            "(if a second run says the same, take it as: requests do not arrive)")
@@ -2649,7 +2653,7 @@ class FriendLinkScenario(FriendGateScenario):
         if self.outcome.get("refuse") == "unclear":
             raise LabError("UNCLEAR: nobody was refused")
         taken = self.taken()
-        self.waiting = self.arrives(self.request_wait) if taken else None
+        self.waiting = self.arrives(self.request_wait)
         return f"iCloud takes it: {taken}, the owner sees it: {self.waiting is not None}"
 
     def step_approve(self) -> str:
