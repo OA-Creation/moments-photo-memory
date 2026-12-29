@@ -176,6 +176,9 @@ extension CloudSyncEngine.ZoneSlot {
     func noteReadSinceStart() -> Bool {
         guard !wasReadSinceStart, coordinator.zoneIsComplete else { return false }
         wasReadSinceStart = true
+        #if os(macOS)
+        if kind == .own { Task { @MainActor in SharingController.current?.nameChaptersOfOldWords() } }
+        #endif
         return true
     }
 }

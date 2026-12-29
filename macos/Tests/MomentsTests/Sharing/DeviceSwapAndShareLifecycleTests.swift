@@ -363,7 +363,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         // Made from this person's note on the partner's photo: rewritten since, or as AI wrote it.
         let ownNoteThere = PhotoNote(id: "pnote-own-there", mediaID: partnerPhoto.id, authorAccountID: MomentsAccount.localID, text: "Own note there", status: .done)
         let ownRewritten = CollectionMemory(id: "cm-own-rewritten", scope: .day, scopeKey: "2026-04-01", text: "In my words", authorAccountID: MomentsAccount.localID, createdAt: t0, sourceNoteID: ownNoteThere.id)
-        ownRewritten.rewrite("In my own words", now: t0.addingTimeInterval(60))
+        ownRewritten.rewrite("In my own words", inChapter: ownTrip.id, now: t0.addingTimeInterval(60))
         let ownAsWritten = CollectionMemory(id: "cm-own-as-written", scope: .day, scopeKey: "2026-04-01", text: "As written", authorAccountID: MomentsAccount.localID, createdAt: t0, sourceNoteID: ownNoteThere.id)
         let ownPlaceNote = PlaceNote(id: "placenote-own", placeName: "My Home Cafe", text: "Own place note", authorAccountID: MomentsAccount.localID)
         let ownGroupItem = UserGroupItem(id: "ugi-own", groupID: "g-1", mediaID: ownPhoto.id, addedBy: MomentsAccount.localID)

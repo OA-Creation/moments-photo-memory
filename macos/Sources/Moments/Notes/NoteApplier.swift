@@ -236,7 +236,7 @@ public enum NoteApplier {
                 guard let placeNote = placeNotes.first(where: { $0.id == change.recordID }) else { continue }
                 guard change.writtenText == nil || placeNote.text == change.writtenText else {
                     // Another note's words came after these: both stay.
-                    placeNote.sourceNoteID = SourceNotes.kept(SourceNotes.ids(placeNote.sourceNoteID) + [note.id])
+                    placeNote.sourceNoteID = SourceNotes.adding([note.id], to: placeNote.sourceNoteID)
                     continue
                 }
                 if change.created {
@@ -244,8 +244,10 @@ public enum NoteApplier {
                 } else {
                     placeNote.text = change.previousText ?? ""
                     placeNote.updatedAt = now
-                    let left = SourceNotes.ids(placeNote.sourceNoteID).filter { $0 != note.id }
-                    placeNote.sourceNoteID = SourceNotes.kept(left)
+                    // With words of other notes in it, it goes on naming all:
+                    // another device may have added to this note's words.
+                    let isOnlyThisNotes = SourceNotes.ids(placeNote.sourceNoteID) == [note.id]
+                    placeNote.sourceNoteID = isOnlyThisNotes ? nil : SourceNotes.withoutMark(placeNote.sourceNoteID)
                 }
             }
         }
@@ -298,8 +300,39 @@ public enum NoteApplier {
             guard let sources = places[text.id] else { continue }
             let known = Set(SourceNotes.ids(text.sourceNoteID))
             guard !sources.isSubset(of: known) else { continue }
-            let all = known.union(sources)
-            text.sourceNoteID = all.count == 1 ? all.first : SourceNotes.kept(all)
+            text.sourceNoteID = known.isEmpty && sources.count == 1 ? sources.first : SourceNotes.adding(sources.sorted(), to: text.sourceNoteID)
+        }
+    }
+
+    /// Names the chapters of this person's words about a day that name no
+    /// source: up to 1.2.2 typed ones did not say in which chapter they were
+    /// written. Every chapter with a photo of that day may be it, so later
+    /// changes reach the partner only while all of them are shared; with a
+    /// photo in no chapter only the writer has them. So it is for a place
+    /// description whose source is lost. Words about a day without a photo
+    /// wait. The Mac does it, once it read this person's own zone to the end:
+    /// before that a private chapter of the day could be missing here.
+    static func nameChapters(context: ModelContext) throws {
+        for place in try context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { $0.sourceNoteID == nil })) {
+            if AuthorNames.isLocal(place.authorAccountID) { place.sourceNoteID = SourceNotes.unknown }
+        }
+        let day: String = NoteMemoryScope.day.rawValue
+        let lines: [CollectionMemory] = try context.fetch(
+            FetchDescriptor<CollectionMemory>(predicate: #Predicate { $0.sourceNoteID == nil && $0.scopeRaw == day })
+        ).filter { AuthorNames.isLocal($0.authorAccountID) }
+        guard !lines.isEmpty else { return }
+        // A day is what the chapter page shows it as, and what the sharing
+        // rules go by; they differ for a photo whose date was corrected.
+        let corrected: [MediaItem] = try context.fetch(
+            FetchDescriptor<MediaItem>(predicate: #Predicate { $0.userCorrectedCaptureDateUTC != nil })
+        )
+        for (key, texts) in Dictionary(grouping: lines, by: \.scopeKey) {
+            var photos: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.localDayKey == key }))
+            photos += corrected.filter { PhotoNoteDay.key(for: $0) == key }
+            guard !photos.isEmpty else { continue }
+            let chapters: [String?] = photos.map(\.tripID)
+            let source: String = chapters.contains(nil) ? SourceNotes.unknown : SourceNotes.chapters(Set(chapters.compactMap { $0 }))
+            for text in texts { text.sourceNoteID = source }
         }
     }
 

@@ -2477,16 +2477,22 @@ final class PhoneActions {
         context.hasChanges ? [:] : recentDayMemories()
     }
 
-    /// What an editor of this day's words opens on.
+    /// What an editor of this day's words opens on: words typed in no
+    /// chapter. Others belong to their chapter or photo, whoever sees it.
     func editedDayMemory(for dayKey: String) -> EditedCollectionMemory {
-        let shown: CollectionMemory? = ownDayMemories(for: dayKey).first
-        return EditedCollectionMemory(id: shown?.id, sourceNoteID: shown?.sourceNoteID)
+        let typed: CollectionMemory? = typedDayMemory(for: dayKey)
+        return EditedCollectionMemory(id: typed?.id, sourceNoteID: typed?.sourceNoteID)
+    }
+
+    func typedDayMemory(for dayKey: String) -> CollectionMemory? {
+        ownDayMemories(for: dayKey).first { (row: CollectionMemory) -> Bool in CollectionMemory.isTyped(row.sourceNoteID, inChapter: nil) }
     }
 
     /// Creates, updates, or deletes the user's day-level memory in SwiftData as
     /// `CollectionMemory(scope: .day, scopeKey: dayKey)` so words never stay
     /// only on this phone. Only the text the editor was opened on changes:
-    /// another of the day may be shared when this one is not.
+    /// another of the day may be shared when this one is not. New words here
+    /// are in no chapter, so they stay with the writer.
     @discardableResult
     func saveRecentDayMemory(_ text: String, for dayKey: String, edited: EditedCollectionMemory? = nil) -> Bool {
         let trimmedKey: String = dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2504,7 +2510,8 @@ final class PhoneActions {
             context.delete(existing)
         } else if let existing {
             if existing.text != trimmed {
-                existing.rewrite(trimmed)
+                existing.rewrite(trimmed, inChapter: nil)
+                existing.sourceNoteID = existing.sourceNoteID ?? CollectionMemory.typedSource(inChapter: nil)
                 savedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
             }
         } else {
@@ -2514,7 +2521,7 @@ final class PhoneActions {
                 scopeKey: trimmedKey,
                 text: trimmed,
                 authorAccountID: MomentsAccount.localID,
-                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited.sourceNoteID))
+                sourceNoteID: edited.source(inChapter: nil)
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

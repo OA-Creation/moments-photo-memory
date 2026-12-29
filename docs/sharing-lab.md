@@ -53,8 +53,8 @@ The app's lab commands:
   `real` ends the switch and runs a full account check as on `CKAccountChanged`.
 - `resetLocalShareSettings`: optional `removeReceived` (`true` or `false`, default `false`).
   Stops and forgets local sync state and sharing settings without touching iCloud, removes previously received shared records when `removeReceived` is `true`, and runs a fresh account check so the app infers its sharing role from iCloud as a second device would.
-- `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
-  It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
+- `pretendNewerFormat`: `format` (default one above the current format, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
+  It writes its device entry and records in that format to the development zone, so the other Mac, still on the current format, stops syncing and shows "Update Moments to keep syncing".
   Debug builds only; starting the app again ends it.
 - `stampUnknownField`: writes a string field outside `SyncSchema` (`field`, default `labUnknownField`, and `value`) straight onto a synced trip's CloudKit record (`trip`) in the development environment, and answers its new server `changeTag`.
 - `readUnknownField`: reads that unknown string field (`field`, default `labUnknownField`) straight from the synced trip's CloudKit record (`trip`), along with its `overrideName` and server `changeTag`.
@@ -72,6 +72,13 @@ The app's lab commands:
 - `sendDailyMoment`: enqueues a synthetic gradient photo on `DailySendQueue` (`id`, `target` `couple` or `circle:<id>`, optional `remark`, `place`, `undoAfterMs` to undo inside the 5-second window, or `commitNow` to dispatch immediately).
 - `seedDailyReply` and `seedDailyReaction`: insert synthetic `DailyReply` (`moment`, `text`, optional `id`) and `DailyReaction` (`moment`, `liked`) rows.
 - `promoteDailyMoment`: calls `DailyPromotionService.promote` (`moment`, `chapterName` or `trip`, `allowOthers`) to keep a daily photo in a local chapter.
+- `chapterZones`, `chapterTamper`, `chapterLeftovers` and `chapterPlant` (`SharingLabChapterProbe`): the lab's own look at chapters shared with friends (`moments-chapter-*`), which uses none of the app's sharing code.
+  `chapterZones` reads every such zone this account can open, record by record: type, record name, field names, the texts of `name`, `text` and `mediaID`, what to know its picture by, and how many others are in it, never an account or a coordinate.
+  `chapterTamper` changes (`text`) or deletes (`delete` `true`) one record (`chapter`, `record`) in a chapter somebody else shared, as iCloud lets every member do.
+  `chapterLeftovers` searches by content for `texts` and `pictures` (as `chapterZones` gave them) everywhere the app keeps things: its library folder with the backups, its caches, films, preferences, the widgets' folder and the temporary folder (without other programs' `com.apple.*` there).
+  A picture is also found when it was scaled or encoded again, by the colours of the lab's gradients; one cropped to a small part is not.
+  It counts apart raw bytes in a database file (a freed page may keep them, so they don't show whether a row is left), copies in CloudKit's own cache, where `chapterZones` itself downloads pictures too, and files it could not read.
+  `chapterPlant` (`kind` `picture`, `text` or `remove`) leaves such a file on purpose, so that a scenario can see its own check go red.
 - `setPersonBinding` and `inspectOwnZoneBinding`: write a `PersonRecipientBinding` (`person`, `target`, `autoSend`) to `LocalDecision` and inspect CloudKit wire storage in `moments-own` (`OwnPeopleGroup`, keyed `ok-*` name, zero plaintext fields, zero copies in `moments-shared` or `moments-circle-*`).
 - `phoneCreatePrivateChapter`, `phoneAddMediaToTrip`, `phoneRenameTrip` and `phoneLocalDeleteMedia` (require `-MomentsPhonePushOnly`): create chapters with rendered `SharedPreviewFiles` previews and explicit `notePhoneSave` wiring, add photos to an existing chapter, rename a chapter (refusing partner renames of a shared chapter's real title per Q3), and locally delete a photo to verify the `PhoneWriteRule` delete guard.
   Snapshots report only redacted daily-circle metadata and never expose remark text, reply text, member names, or sealed time-capsule text.

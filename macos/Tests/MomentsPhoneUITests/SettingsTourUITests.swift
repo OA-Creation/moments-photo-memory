@@ -80,8 +80,12 @@ final class SettingsTourUITests: PhoneTourCase {
         }
         openSharingManageInTour(mode: "invitationCard") {
             shot("10", "共享 · 邀请卡片", when: "sharing.card.send", else: "没打开邀请卡片")
+            find("sharing.card.style.receipt")?.tap()
+            let chosen: Bool = find("sharing.card.style.receipt")?.isSelected == true
+            if chosen { shot("11", "共享 · 换一张邀请卡片") } else { missing("11", "共享 · 换一张邀请卡片", "点小票那张没有选中") }
         } onMissing: {
             missing("10", "共享 · 邀请卡片", $0)
+            missing("11", "共享 · 换一张邀请卡片", $0)
         }
         finish()
     }

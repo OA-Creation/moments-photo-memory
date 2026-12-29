@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -216,6 +217,43 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(trip.endDate, day(13, hour: 23))
     }
 
+    /// The chapters the words about a day belong to now.
+    private func chapters(_ memory: CollectionMemory) -> [String] { SourceNotes.trips(memory.sourceNoteID) }
+
+    func testWordsTypedAboutADayFollowASplitAndADelete() throws {
+        let context = try makeContext()
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        context.insert(trip)
+        photo("a", on: day(10), trip: trip, in: context)
+        photo("b", on: day(11), trip: trip, in: context)
+        let words: [CollectionMemory] = ["2026-08-10", "2026-08-11"].map { (key: String) -> CollectionMemory in
+            CollectionMemory(scope: .day, scopeKey: key, text: "Rain", sourceNoteID: SourceNotes.chapters(["t"]))
+        }
+        for memory in words { context.insert(memory) }
+        try context.save()
+        XCTAssertEqual(TripRegrouping.rememberedTripIDs(context: context), ["t"], "Regrouping leaves their chapter alone")
+
+        let splitting = session(context)
+        let part = try XCTUnwrap(TripEdits.split(trip, at: "2026-08-11", session: splitting))
+        XCTAssertEqual(words.map(chapters), [["t"], [part.id]])
+        TripEdits.undo(splitting.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(chapters), [["t"], ["t"]])
+
+        // Changed in the new part before Undo: the new words stay with the writer.
+        let again = session(context)
+        let second = try XCTUnwrap(TripEdits.split(trip, at: "2026-08-11", session: again))
+        words[1].rewrite("Rain, secret", inChapter: second.id)
+        TripEdits.undo(again.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(chapters), [["t"], ["t", second.id].sorted()])
+        words[1].sourceNoteID = SourceNotes.chapters(["t"])
+
+        let deleting = session(context)
+        TripEdits.delete(trip, session: deleting)
+        XCTAssertEqual(words.map { SourceNotes.ids($0.sourceNoteID) }, [["deleted"], ["deleted"]])
+        TripEdits.undo(deleting.undo, context: context, defaults: defaults)
+        XCTAssertEqual(words.map(chapters), [["t"], ["t"]])
+    }
+
     func testSplitOnTheFirstDayDoesNothing() throws {
         let context = try makeContext()
         let trip = Trip(id: "t", name: "t")
@@ -236,10 +274,13 @@ final class TripEditsTests: XCTestCase {
         photo("b", on: day(15), trip: other, in: context)
         let memory = CollectionMemory(scope: .trip, scopeKey: "o", text: "Tram 28")
         context.insert(memory)
+        let day15 = CollectionMemory(scope: .day, scopeKey: "2026-05-15", text: "Rain", sourceNoteID: SourceNotes.chapters(["o"]))
+        context.insert(day15)
         try context.save()
 
         let edit = session(context)
         TripEdits.merge(other, into: trip, session: edit)
+        XCTAssertEqual(day15.sourceNoteID, "kept:2*trip:o>trip:t", "Words about a day follow the chapter they were typed in")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map(\.id), ["t"])
         XCTAssertEqual(try tripID(of: "b", in: context), "t")
         XCTAssertEqual(try relatedTripID(of: "b", in: context), "t", "Deleting the merged trip kept the photo's new trip")
@@ -251,6 +292,7 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(restored.effectiveName, "Lisbon")
         XCTAssertEqual(try tripID(of: "b", in: context), "o")
         XCTAssertEqual(memory.scopeKey, "o")
+        XCTAssertEqual(day15.sourceNoteID, "kept:3*trip:o", "Back in its chapter, and a copy from before the Undo does not undo it")
         XCTAssertEqual(trip.endDate, day(11))
     }
 

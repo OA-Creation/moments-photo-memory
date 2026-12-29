@@ -59,9 +59,7 @@ final class VoiceMemorySyncTests: XCTestCase {
 
     // MARK: - 1. Schema, format, upload rank, and encryption contract
 
-    func testVoiceMemorySchemaContractFormatOneAndNoLocalState() {
-        XCTAssertEqual(SyncFormat.current, 1)
-        XCTAssertEqual(SyncFormat.oldestWritable, 1)
+    func testVoiceMemorySchemaContractAndNoLocalState() {
         XCTAssertEqual(SyncRecordType.voiceMemory.rawValue, "VoiceMemory")
         XCTAssertEqual(SyncRecordType.voiceMemory.spaces, [.shared, .own])
         XCTAssertEqual(SyncRecordType.voiceMemory.uploadRank, 3)

@@ -270,7 +270,7 @@ final class RecentFeedOnThisDayP7Tests: XCTestCase {
         let dayRev = mergedDay.keptRevisions[0]
         XCTAssertEqual(dayRev.string("memoryID"), "cm-1")
         XCTAssertEqual(dayRev.string("text"), "Mac edited day note")
-        XCTAssertEqual(dayRev.string("reason"), "conflict:CollectionMemory")
+        XCTAssertEqual(dayRev.string("reason"), "conflict:CollectionMemory:")
         XCTAssertTrue(SyncMerger.isConflictReason(dayRev.string("reason")))
         XCTAssertEqual(SyncMerger.targetType(ofRevisionReason: dayRev.string("reason")), .collectionMemory)
 

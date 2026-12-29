@@ -185,9 +185,9 @@ final class SyncResilienceW1Tests: XCTestCase {
         XCTAssertEqual(rescuedByTarget["mem1"]?.0, "unsynced offline memory words")
         XCTAssertEqual(rescuedByTarget["mem1"]?.1, SyncMerger.deleteConflictReason)
         XCTAssertEqual(rescuedByTarget["pn1"]?.0, "unsynced offline place note")
-        XCTAssertEqual(rescuedByTarget["pn1"]?.1, "deleteConflict:PlaceNote")
+        XCTAssertEqual(rescuedByTarget["pn1"]?.1, "deleteConflict:PlaceNote:")
         XCTAssertEqual(rescuedByTarget["cm1"]?.0, "unsynced offline trip note")
-        XCTAssertEqual(rescuedByTarget["cm1"]?.1, "deleteConflict:CollectionMemory")
+        XCTAssertEqual(rescuedByTarget["cm1"]?.1, "deleteConflict:CollectionMemory:")
         XCTAssertEqual(rescuedByTarget["c1"]?.0, "unsynced offline comment")
         XCTAssertEqual(rescuedByTarget["c1"]?.1, "deleteConflict:Comment")
     }

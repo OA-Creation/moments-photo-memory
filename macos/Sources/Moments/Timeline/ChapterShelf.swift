@@ -998,13 +998,16 @@ final class ChapterShelf {
     /// Creates, updates, or deletes the local user's `CollectionMemory` for a
     /// whole day (`.day`, `yyyy-MM-dd`) or whole chapter (`.trip`, `chapterID`).
     /// `edited` is what the editor was opened on: that text changes, not
-    /// another of theirs, which may be shared when this one is not.
+    /// another of theirs, which may be shared when this one is not. New words
+    /// about a day are for whoever may see `chapterID`, whose page they were
+    /// typed in.
     @discardableResult
     func saveCollectionMemory(
         scope: NoteMemoryScope,
         scopeKey: String,
         text: String,
         edited: EditedCollectionMemory? = nil,
+        chapterID: String? = nil,
         now: Date = .now
     ) -> Bool {
         let key = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1034,7 +1037,7 @@ final class ChapterShelf {
             }
         } else if let existingOwn {
             guard existingOwn.text != trimmed else { return true }
-            existingOwn.rewrite(trimmed, now: now)
+            existingOwn.rewrite(trimmed, inChapter: chapterID, now: now)
             savedKeys.insert(SyncRecordKey(.collectionMemory, existingOwn.id))
         } else {
             let created = CollectionMemory(
@@ -1044,7 +1047,9 @@ final class ChapterShelf {
                 text: trimmed,
                 authorAccountID: MomentsAccount.localID,
                 createdAt: now,
-                sourceNoteID: SourceNotes.kept(SourceNotes.ids(edited?.sourceNoteID))
+                sourceNoteID: scope == .day
+                    ? (edited ?? EditedCollectionMemory()).source(inChapter: chapterID)
+                    : SourceNotes.withoutMark(edited?.sourceNoteID)
             )
             context.insert(created)
             savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))

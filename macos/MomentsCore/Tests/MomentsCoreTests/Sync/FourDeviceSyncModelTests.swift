@@ -43,10 +43,16 @@ final class ZoneLink {
         server: InMemorySyncServer,
         database: SyncDatabaseScope,
         isOwnZone: Bool,
+        restoredAt: Date? = nil,
         transport: ((SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
         let folder: URL = SyncFixtures.temporaryFolder()
+        if let restoredAt {
+            let mark = "{\"restoredAt\":\(restoredAt.timeIntervalSince1970),\"forgotten\":true}"
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(mark.utf8).write(to: folder.appendingPathComponent("restored-from-backup.json"))
+        }
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
         let library = ZoneSharedLocalStore(library: local)
@@ -82,7 +88,19 @@ final class ModelDevice {
     private var sharedWriter: PhoneSyncWriter?
     private var ownWriter: PhoneSyncWriter?
     /// On the owner's Mac: the trips he shares.
-    var sharedTrips: Set<String> = []
+    var sharedTrips: Set<String> = [] {
+        didSet { if hasSharingList { noteSharing() } }
+    }
+    /// The owner's devices tell each other through the own zone which trips
+    /// are shared (``OwnerSharingScopeLedger``), as the app does.
+    private let hasSharingList: Bool
+    static let sharingListKey = SyncRecordKey(.peopleGroup, SyncMerger.ownerSharingScopeRecordID)
+    /// On the owner's iPhone: whether it acts on a list as soon as it is
+    /// stored. The app does so on another thread, a moment later.
+    var actsOnSharingList = true
+    private var actedOn = PhoneSyncWriter.RemovalScope()
+    /// While catching up after a restore: the zones read to their end since.
+    private var readSinceRestore = Set<Bool>()
 
     init(
         kind: Kind,
@@ -90,6 +108,8 @@ final class ModelDevice {
         sharedZone: InMemorySyncServer,
         ownZone: InMemorySyncServer,
         records: [SyncRecord] = [],
+        restoredAt: Date? = nil,
+        hasSharingList: Bool = false,
         transport: ((InMemorySyncServer) -> (SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
@@ -98,16 +118,17 @@ final class ModelDevice {
         let local = InMemorySyncLocalStore(records)
         self.kind = kind
         self.isOwner = isOwner
+        self.hasSharingList = hasSharingList && isOwner
         self.local = local
         // The shared zone is in his private database and her shared one.
         self.shared = try ZoneLink(
             local: local, account: account, partner: partner, server: sharedZone,
-            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, transport: transport?(sharedZone), receive: receive
+            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, restoredAt: restoredAt, transport: transport?(sharedZone), receive: receive
         )
         // Each person's own zone is in their own private database.
         self.own = try ZoneLink(
             local: local, account: account, partner: partner, server: ownZone,
-            database: .privateDatabase, isOwnZone: true, transport: transport?(ownZone), receive: receive
+            database: .privateDatabase, isOwnZone: true, restoredAt: restoredAt, transport: transport?(ownZone), receive: receive
         )
         let shared: ZoneLink = self.shared
         let own: ZoneLink = self.own
@@ -121,7 +142,16 @@ final class ModelDevice {
             }
         }
         if kind == .phone {
-            sharedWriter = PhoneSyncWriter(coordinator: shared.coordinator, zone: .shared)
+            sharedWriter = PhoneSyncWriter(
+                coordinator: shared.coordinator, zone: .shared,
+                libraryWritePolicy: self.hasSharingList
+                    ? .stage3(isOwner: { true }, ownerSharedTripIDs: { [unowned self] in self.sharingList?.sharedTripIDs ?? [] }) : .disabled
+            )
+            if self.hasSharingList {
+                shared.coordinator.zoneIsComplete = false
+                sharedWriter?.ownerRemovalScope = { [unowned self] in self.actedOn }
+                sharedWriter?.removalsAreCurrent = { [unowned self] in self.actedOn == self.endedTrips }
+            }
             ownWriter = PhoneSyncWriter(
                 coordinator: own.coordinator,
                 zone: .own(belongs: { [unowned self] (record: SyncRecord) -> Bool in
@@ -133,6 +163,40 @@ final class ModelDevice {
     }
 
     var links: [ZoneLink] { [shared, own] }
+
+    var sharingList: OwnerSharingScopeLedger? {
+        SyncMerger.decodeOwnerSharingScope(local.record(for: Self.sharingListKey)?.string("memberPersonIDs"))
+    }
+
+    /// Whether the own zone has this device's list of shared trips.
+    var ownZoneHasSharingList: Bool {
+        sharingList == SyncMerger.decodeOwnerSharingScope(own.coordinator.state.base(for: Self.sharingListKey)?.string("memberPersonIDs"))
+    }
+
+    /// Writes the owner's new choice into the list, each time a second later.
+    private func noteSharing() {
+        var list = sharingList ?? OwnerSharingScopeLedger(shareEpoch: 1)
+        guard list.sharedTripIDs != sharedTrips else { return }
+        let now = (list.entries.values.map(\.updatedAt).max() ?? SyncFixtures.at(0)).addingTimeInterval(1)
+        list.record(tripIDs: list.sharedTripIDs.subtracting(sharedTrips), shared: false, at: now)
+        list.record(tripIDs: sharedTrips.subtracting(list.sharedTripIDs), shared: true, at: now)
+        var row = local.record(for: Self.sharingListKey) ?? SyncRecord(type: .peopleGroup, id: Self.sharingListKey.id, fields: ["name": .string("list")])
+        row["memberPersonIDs"] = SyncMerger.encodeOwnerSharingScope(list).map { .string($0) }
+        row["updatedAt"] = .date(now)
+        if kind == .mac { macEdit(row) } else { phoneWrite(row) }
+        OwnerSharingScopeLedger.noteWrite()
+        if kind == .phone { actOnSharingList() }
+    }
+
+    private var endedTrips: PhoneSyncWriter.RemovalScope {
+        sharingList.map { list in .init(epoch: list.shareEpoch, ids: Set(list.entries.filter { !$0.value.shared }.keys)) } ?? .init()
+    }
+
+    /// The iPhone's controller hands the ended trips to the sync.
+    func actOnSharingList() {
+        actedOn = endedTrips
+        sharedWriter?.refreshRemovals(force: false)
+    }
 
     // MARK: The Mac
 
@@ -152,11 +216,16 @@ final class ModelDevice {
     /// back from that zone (``ZoneSharedLocalStore``).
     func fetch(_ link: ZoneLink) {
         link.driver.fetch()
+        if link.coordinator.state.isCatchingUpAfterRestore { readSinceRestore.insert(link.isOwnZone) }
         let isMac: Bool = kind == .mac
         link.coordinator.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
         link.library.settleDropped { [unowned link] (record: SyncRecord) -> Bool in
             isMac && !link.isOwnZone && ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: link.coordinator.isInZone)
         }
+        guard hasSharingList else { return }
+        if !link.isOwnZone { link.coordinator.zoneIsComplete = true }
+        if kind == .phone, link.isOwnZone, actsOnSharingList { actOnSharingList() }
+        if kind == .mac, link.isOwnZone, let list = sharingList, list.sharedTripIDs != sharedTrips { sharedTrips = list.sharedTripIDs }
     }
 
     /// The same, one zone at a time: the zones are fetched separately (on
@@ -171,9 +240,17 @@ final class ModelDevice {
         for step in ownFirst ? steps.reversed() : steps { step() }
     }
 
+    /// The first pass after the whole zone was read ends the catch-up.
+    private func finishCatchingUp(_ link: ZoneLink, keys: Set<SyncRecordKey>) {
+        guard readSinceRestore.remove(link.isOwnZone) != nil else { return }
+        link.coordinator.zoneIsComplete = true
+        _ = try? link.coordinator.finishCatchingUpAfterRestore(localRecords: Array(local.records.values), sharedKeys: keys)
+    }
+
     /// The shared zone's part of ``macSync()``, without fetching.
     func syncSharedZone(sending: Bool = true) {
         precondition(kind == .mac)
+        finishCatchingUp(shared, keys: sharedScope())
         let keys: Set<SyncRecordKey> = sharedScope()
         shared.library.release(outside: keys)
         // A scope update uploads what enters the scope without asking the
@@ -191,6 +268,7 @@ final class ModelDevice {
     /// ``FourDeviceSyncModelTests/testTheOwnZoneMustReconcileOnlyItsOwnView()``).
     func syncOwnZone() {
         precondition(kind == .mac)
+        finishCatchingUp(own, keys: ownZoneScope().includedKeys(records: Array(local.records.values)))
         let scope: Set<SyncRecordKey> = ownZoneScope().includedKeys(records: Array(local.records.values))
         own.library.release(outside: scope)
         let keys: Set<SyncRecordKey> = scope.subtracting(own.library.heldKeys)

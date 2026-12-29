@@ -236,7 +236,7 @@ private struct RecentPageContent: View {
             todayClockTick &+= 1
         }
         .sheet(item: $writingDayGroup) { (group: RecentDayGroup) in
-            let syncedDay: String = actions.recentDayMemories()[group.dayKey] ?? ""
+            let syncedDay: String = actions.typedDayMemory(for: group.dayKey)?.text ?? ""
             let initialDayText: String = syncedDay.isEmpty
                 ? dayMemoryStore.dayMemory(for: group.dayKey)
                 : syncedDay

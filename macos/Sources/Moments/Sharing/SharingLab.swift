@@ -222,6 +222,11 @@ final class SharingLabRemote {
     }
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        if SharingLabChapterProbe.operations.contains(command.op) {
+            try requireDevelopment()
+            let sharing = self.sharing
+            return try await SharingLabChapterProbe.live(library: requireLibrary(), cloud: { sharing.labCloud }).perform(command)
+        }
         switch command.op {
         case "ping":
             return status()
@@ -389,7 +394,7 @@ final class SharingLabRemote {
             return status()
         case "pretendNewerFormat":
             try requireDevelopment()
-            let formatText = (try? command.argument("format")) ?? "2"
+            let formatText = (try? command.argument("format")) ?? "\(SyncFormat.current + 1)"
             guard let format = Int(formatText), format >= SyncFormat.current else {
                 throw SharingLabError.refused("format must be an integer >= \(SyncFormat.current), not \(formatText)")
             }

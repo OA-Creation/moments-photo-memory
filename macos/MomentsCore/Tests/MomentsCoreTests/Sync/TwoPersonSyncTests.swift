@@ -1287,6 +1287,7 @@ final class TwoPersonSyncTests: XCTestCase {
     func testADayMemoryWaitsForTheSharedSetToBeRecomputed() {
         let day = SyncRecord(type: .collectionMemory, id: "cm-day", fields: [
             "scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "text": .string("a whole day"),
+            "sourceNoteID": .reference(SourceNotes.chapters(["t1"])),
             "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(SyncFixtures.t0),
             "updatedAt": .date(SyncFixtures.at(1))
         ])

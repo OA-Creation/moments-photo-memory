@@ -307,7 +307,7 @@ final class CrossDeviceEvolutionP7Tests: XCTestCase {
         XCTAssertTrue(ConflictRevisionStore.hasConflictRevisions(forRecordID: "pn-1", in: macCtx))
         let dayConflict = try XCTUnwrap(ConflictRevisionStore.conflictRevisions(forRecordID: "cm-day-1", in: macCtx).first)
         XCTAssertEqual(dayConflict.text, "iPhone concurrent day edit")
-        XCTAssertEqual(dayConflict.reason, "conflict:CollectionMemory")
+        XCTAssertEqual(dayConflict.reason, "conflict:CollectionMemory:", "It named no chapter")
 
         let noteConflict = try XCTUnwrap(ConflictRevisionStore.conflictRevisions(forRecordID: "pn-1", in: macCtx).first)
         XCTAssertEqual(noteConflict.text, "iPhone concurrent photo note")
@@ -321,7 +321,7 @@ final class CrossDeviceEvolutionP7Tests: XCTestCase {
 
         XCTAssertEqual(dayMemory.text, "iPhone concurrent day edit")
         XCTAssertEqual(dayBackup?.text, "Mac concurrent day edit")
-        XCTAssertEqual(dayBackup?.reason, "restore:CollectionMemory")
+        XCTAssertEqual(dayBackup?.reason, "restore:CollectionMemory:")
         XCTAssertEqual(ConflictRevisionStore.revisions(for: dayMemory, in: macCtx).count, 2)
 
         XCTAssertEqual(photoNote.text, "iPhone concurrent photo note")

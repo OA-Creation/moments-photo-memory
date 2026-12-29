@@ -290,8 +290,9 @@ enum PhoneRuleFixtures {
         collectionMemory(id, scope: "trip", key: trip, author: author)
     }
 
-    static func dayNote(_ id: String, day: String, author: String = SyncAccountMap.localAlias) -> SyncRecord {
-        collectionMemory(id, scope: "day", key: day, author: author)
+    /// Words about a day, typed in the page of `trip`.
+    static func dayNote(_ id: String, day: String, trip: String = "t1", author: String = SyncAccountMap.localAlias) -> SyncRecord {
+        collectionMemory(id, scope: "day", key: day, source: SourceNotes.chapters([trip]), author: author)
     }
 
     static func collectionMemory(_ id: String, scope: String, key: String, source: String? = nil, author: String = SyncAccountMap.localAlias) -> SyncRecord {
@@ -321,14 +322,17 @@ enum PhoneRuleFixtures {
         return record
     }
 
-    static func revision(_ id: String, of memory: String, by editor: String) -> SyncRecord {
+    /// An earlier version of a memory, or of another text (`type`) that came from `source`.
+    static func revision(
+        _ id: String, of memory: String, by editor: String, type: SyncRecordType = .memory, source: String? = nil
+    ) -> SyncRecord {
         SyncRecord(type: .memoryRevision, id: id, fields: [
             "memoryID": .reference(memory),
             "text": .string("earlier synthetic words"),
             "editedBy": .string(editor),
             "editedAt": .date(SyncFixtures.t0),
             "baseRevision": .int(1),
-            "reason": .string("conflict")
+            "reason": .string(SyncMerger.conflictReason(for: type, source: source))
         ])
     }
 
@@ -359,10 +363,10 @@ enum PhoneRuleFixtures {
         chapterNote("cn1", trip: "t1"),
         chapterNote("cn2", trip: "t2"),
         dayNote("dn1", day: "2023-11-14"),
-        dayNote("dn2", day: "2023-12-01"),
+        dayNote("dn2", day: "2023-12-01", trip: "t2"),
         collectionMemory("from-note", scope: "event", key: "e1", source: "pn1"),
         revision("r1", of: "mem1", by: SyncAccountMap.localAlias),
         revision("r2", of: "mem2", by: SyncAccountMap.localAlias),
-        revision("r3", of: "cn1", by: SyncAccountMap.localAlias)
+        revision("r3", of: "cn1", by: SyncAccountMap.localAlias, type: .collectionMemory)
     ]
 }
