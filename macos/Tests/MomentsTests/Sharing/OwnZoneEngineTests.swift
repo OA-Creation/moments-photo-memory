@@ -700,14 +700,14 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.reconcile(sharingScope: nil)
         await engine.testNoteSavedZones([ownZoneID])
 
-        // Simulate an existing format-2 record fetched when listing the zone WITHOUT
+        // Simulate an existing record in a newer format fetched when listing the zone WITHOUT
         // pre-running fetchFinished, so `!slot.fetchedSinceStart` stays true and the
         // `needsUpdate != true` guards in `completeDirectReadTokenListing` are exercised.
         var futureRecord = SyncRecord(type: .trip, id: "t-future")
         futureRecord["name"] = .string("Future Trip")
         futureRecord["updatedAt"] = .date(t0)
         futureRecord[SyncSchema.idField] = .string("t-future")
-        futureRecord[SyncSchema.formatField] = .int(2)
+        futureRecord[SyncSchema.formatField] = .int(SyncFormat.current + 1)
         let futureCK = try XCTUnwrap(
             CloudKitRecordCoding.ckRecord(
                 from: futureRecord,
@@ -972,7 +972,7 @@ final class OwnZoneEngineTests: XCTestCase {
         futureRecord["name"] = .string("Future Start")
         futureRecord["updatedAt"] = .date(t0)
         futureRecord[SyncSchema.idField] = .string("t-future-start")
-        futureRecord[SyncSchema.formatField] = .int(2)
+        futureRecord[SyncSchema.formatField] = .int(SyncFormat.current + 1)
         let futureCK = try XCTUnwrap(
             CloudKitRecordCoding.ckRecord(
                 from: futureRecord,
@@ -2419,7 +2419,7 @@ final class OwnZoneEngineTests: XCTestCase {
         futureRecord["name"] = .string("Multi Future")
         futureRecord["updatedAt"] = .date(t0)
         futureRecord[SyncSchema.idField] = .string("t-multi-future")
-        futureRecord[SyncSchema.formatField] = .int(2)
+        futureRecord[SyncSchema.formatField] = .int(SyncFormat.current + 1)
         let futureCK = try XCTUnwrap(
             CloudKitRecordCoding.ckRecord(
                 from: futureRecord,

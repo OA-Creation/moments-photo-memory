@@ -593,6 +593,27 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertNil(old.sourceNoteID, "Named for all chapters of the day, not for this one alone")
     }
 
+    /// Taking back an earlier version takes back the chapters its words came
+    /// from, and what it replaces keeps its own.
+    func testWordsTakenBackNameTheirChaptersAgain() throws {
+        let context = try makeContext()
+        let line = CollectionMemory(id: "line", scope: .day, scopeKey: "2026-01-01", text: "Open", sourceNoteID: SourceNotes.chapters(["shared"]))
+        context.insert(line)
+        let named = MemoryRevision(
+            id: "named", memoryID: "line", text: "Secret", baseRevision: 0,
+            reason: SyncMerger.conflictReason(for: .collectionMemory, source: SourceNotes.chapters(["private"]))
+        )
+        let old = MemoryRevision(id: "old", memoryID: "line", text: "Older", baseRevision: 0, reason: "conflict:CollectionMemory")
+        for revision in [named, old] { context.insert(revision) }
+        try context.save()
+        let kept = ConflictRevisionStore.restore(named, into: line, in: context)
+        XCTAssertEqual(line.text, "Secret")
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared")
+        XCTAssertEqual(SyncMerger.source(ofRevisionReason: kept?.reason), "kept:trip:shared")
+        ConflictRevisionStore.restore(old, into: line, in: context)
+        XCTAssertEqual(line.sourceNoteID, "kept:trip:private,trip:shared,unknown", "Nobody knows where it was written")
+    }
+
     /// Up to 1.2.2 words typed about a day did not say in which chapter.
     func testOldWordsAboutADayGetTheirChaptersNamed() throws {
         let context = try makeContext()

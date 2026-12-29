@@ -106,9 +106,9 @@ enum TripEdits {
         /// Each moved photo and the trip it was in.
         fileprivate(set) var items: [String: String?] = [:]
         fileprivate(set) var memoryKeys: [String: String] = [:]
-        /// Words about a day that named a chapter merged, split or deleted,
-        /// as they were, and their source.
-        fileprivate(set) var memorySources: [String: (text: String, source: String?)] = [:]
+        /// The sources of words about a day that named a chapter merged, split
+        /// or deleted, as they were.
+        fileprivate(set) var memorySources: [String: String] = [:]
         fileprivate(set) var newLocks: Set<String> = []
         /// Chapters that are not trips; `nil` for one the change created.
         fileprivate(set) var groups: [String: GroupState?] = [:]
@@ -261,7 +261,7 @@ enum TripEdits {
 
         private func moveSource(of memory: CollectionMemory, from old: String, to new: String?) {
             guard let moved = SourceNotes.moved(memory.sourceNoteID, from: old, to: new) else { return }
-            if undo.memorySources[memory.id] == nil { undo.memorySources[memory.id] = (memory.text, memory.sourceNoteID) }
+            if undo.memorySources[memory.id] == nil { undo.memorySources[memory.id] = memory.sourceNoteID }
             memory.sourceNoteID = moved
             memory.updatedAt = now
         }
@@ -467,13 +467,9 @@ enum TripEdits {
                 let key = undo.memoryKeys[memory.id], source = undo.memorySources[memory.id]
                 guard key != nil || source != nil else { continue }
                 if let key { memory.scopeKey = key }
-                if let source {
-                    // Changed since: the new words may be about the chapter
-                    // that goes now, so they wait for that one too.
-                    memory.sourceNoteID = memory.text == source.text
-                        ? source.source
-                        : SourceNotes.kept(SourceNotes.ids(source.source) + SourceNotes.ids(memory.sourceNoteID))
-                }
+                // Words written since may be about the chapter that goes now,
+                // so they wait for that one too.
+                if let source { memory.sourceNoteID = SourceNotes.restored(source, over: memory.sourceNoteID) }
                 memory.updatedAt = now
             }
         }

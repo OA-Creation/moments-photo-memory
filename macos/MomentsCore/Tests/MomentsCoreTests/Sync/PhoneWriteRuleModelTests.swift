@@ -408,7 +408,7 @@ final class PhoneWriteRuleModelTests: XCTestCase {
     func testAPlaceNoteAndItsEarlierVersionWrittenTogetherGoUpTogether() {
         hisPhone.phoneSave(writing: [
             PhoneRuleFixtures.placeNote("pl", placeKey: "synthetic spot"),
-            PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias)
+            PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias, type: .placeNote)
         ])
         XCTAssertEqual(hisPhone.coordinator.pending.count, 2)
         settle()
@@ -445,7 +445,7 @@ final class PhoneWriteRuleModelTests: XCTestCase {
     /// first catch-up lets both out, the note before its earlier version.
     func testCatchingUpLetsAPlaceNoteAndItsEarlierVersionOutInOnePass() {
         hisPhone.local.write(PhoneRuleFixtures.placeNote("pl", placeKey: "synthetic spot"))
-        hisPhone.local.write(PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias))
+        hisPhone.local.write(PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias, type: .placeNote))
         hisPhone.writer!.catchUp(localRecords: Array(hisPhone.local.records.values))
         XCTAssertEqual(hisPhone.coordinator.pending.count, 2)
         settle()

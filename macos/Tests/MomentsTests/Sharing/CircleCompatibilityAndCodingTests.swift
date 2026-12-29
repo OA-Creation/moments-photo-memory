@@ -173,20 +173,20 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             deviceID: "synthetic-102-device"
         )
 
-        let assetFile = folder.appending(path: "fmt2-preview.jpg")
-        try Data("synthetic fmt2 preview".utf8).write(to: assetFile)
+        let assetFile = folder.appending(path: "newer-preview.jpg")
+        try Data("synthetic newer preview".utf8).write(to: assetFile)
         let futureRecord = CKRecord(
             recordType: "FutureUnknownDailyCard",
-            recordID: CKRecord.ID(recordName: "FutureUnknownDailyCard-fmt2", zoneID: sharedZoneID)
+            recordID: CKRecord.ID(recordName: "FutureUnknownDailyCard-newer", zoneID: sharedZoneID)
         )
-        futureRecord["mid"] = "fmt2" as NSString
-        futureRecord["fmt"] = NSNumber(value: Int64(2))
+        futureRecord["mid"] = "newer" as NSString
+        futureRecord["fmt"] = NSNumber(value: Int64(SyncFormat.current + 1))
         futureRecord["preview"] = CKAsset(fileURL: assetFile)
 
         await engine.testApplyFetched(modifications: [futureRecord], deletions: [])
 
         let status = await engine.status(for: .shared)
-        XCTAssertTrue(status.needsUpdate, "with active SyncDeviceRegistry, fmt=2 record must trigger needsUpdate")
+        XCTAssertTrue(status.needsUpdate, "with active SyncDeviceRegistry, a record in a newer format must trigger needsUpdate")
         let previewFiles = (try? FileManager.default.contentsOfDirectory(atPath: previewsFolder.path)) ?? []
         XCTAssertTrue(previewFiles.isEmpty)
     }

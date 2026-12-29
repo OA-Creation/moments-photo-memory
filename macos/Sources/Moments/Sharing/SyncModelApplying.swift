@@ -1571,6 +1571,7 @@ enum ConflictRevisionStore {
         let backup = preserveCurrentTextIfDifferent(
             recordID: memory.id,
             recordType: .collectionMemory,
+            source: memory.sourceNoteID,
             currentText: memory.text,
             incomingText: revision.text,
             editedBy: memory.authorAccountID,
@@ -1581,6 +1582,7 @@ enum ConflictRevisionStore {
             now: now
         )
         memory.text = revision.text
+        memory.sourceNoteID = SourceNotes.including(SyncMerger.source(ofRevisionReason: revision.reason), in: memory.sourceNoteID)
         memory.updatedAt = now
         return backup
     }
@@ -1623,6 +1625,7 @@ enum ConflictRevisionStore {
         let backup = preserveCurrentTextIfDifferent(
             recordID: note.id,
             recordType: .placeNote,
+            source: note.sourceNoteID,
             currentText: note.text,
             incomingText: revision.text,
             editedBy: note.authorAccountID,
@@ -1633,6 +1636,7 @@ enum ConflictRevisionStore {
             now: now
         )
         note.text = revision.text
+        note.sourceNoteID = SourceNotes.including(SyncMerger.source(ofRevisionReason: revision.reason), in: note.sourceNoteID)
         note.updatedAt = now
         return backup
     }
@@ -1668,6 +1672,7 @@ enum ConflictRevisionStore {
     private static func preserveCurrentTextIfDifferent(
         recordID: String,
         recordType: SyncRecordType,
+        source: String? = nil,
         currentText: String,
         incomingText: String,
         editedBy: String?,
@@ -1692,7 +1697,7 @@ enum ConflictRevisionStore {
             editedBy: editedBy,
             editedAt: editedAt,
             baseRevision: baseRevision,
-            reason: SyncMerger.restoreReason(for: recordType),
+            reason: SyncMerger.restoreReason(for: recordType, source: source),
             memory: memory
         )
         context.insert(backup)

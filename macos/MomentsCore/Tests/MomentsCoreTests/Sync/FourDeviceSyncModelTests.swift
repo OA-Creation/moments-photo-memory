@@ -43,10 +43,16 @@ final class ZoneLink {
         server: InMemorySyncServer,
         database: SyncDatabaseScope,
         isOwnZone: Bool,
+        restoredAt: Date? = nil,
         transport: ((SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
         let folder: URL = SyncFixtures.temporaryFolder()
+        if let restoredAt {
+            let mark = "{\"restoredAt\":\(restoredAt.timeIntervalSince1970),\"forgotten\":true}"
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(mark.utf8).write(to: folder.appendingPathComponent("restored-from-backup.json"))
+        }
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
         let library = ZoneSharedLocalStore(library: local)
@@ -83,6 +89,8 @@ final class ModelDevice {
     private var ownWriter: PhoneSyncWriter?
     /// On the owner's Mac: the trips he shares.
     var sharedTrips: Set<String> = []
+    /// While catching up after a restore: the zones read to their end since.
+    private var readSinceRestore = Set<Bool>()
 
     init(
         kind: Kind,
@@ -90,6 +98,7 @@ final class ModelDevice {
         sharedZone: InMemorySyncServer,
         ownZone: InMemorySyncServer,
         records: [SyncRecord] = [],
+        restoredAt: Date? = nil,
         transport: ((InMemorySyncServer) -> (SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
@@ -102,12 +111,12 @@ final class ModelDevice {
         // The shared zone is in his private database and her shared one.
         self.shared = try ZoneLink(
             local: local, account: account, partner: partner, server: sharedZone,
-            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, transport: transport?(sharedZone), receive: receive
+            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, restoredAt: restoredAt, transport: transport?(sharedZone), receive: receive
         )
         // Each person's own zone is in their own private database.
         self.own = try ZoneLink(
             local: local, account: account, partner: partner, server: ownZone,
-            database: .privateDatabase, isOwnZone: true, transport: transport?(ownZone), receive: receive
+            database: .privateDatabase, isOwnZone: true, restoredAt: restoredAt, transport: transport?(ownZone), receive: receive
         )
         let shared: ZoneLink = self.shared
         let own: ZoneLink = self.own
@@ -152,6 +161,7 @@ final class ModelDevice {
     /// back from that zone (``ZoneSharedLocalStore``).
     func fetch(_ link: ZoneLink) {
         link.driver.fetch()
+        if link.coordinator.state.isCatchingUpAfterRestore { readSinceRestore.insert(link.isOwnZone) }
         let isMac: Bool = kind == .mac
         link.coordinator.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false }
         link.library.settleDropped { [unowned link] (record: SyncRecord) -> Bool in
@@ -171,9 +181,17 @@ final class ModelDevice {
         for step in ownFirst ? steps.reversed() : steps { step() }
     }
 
+    /// The first pass after the whole zone was read ends the catch-up.
+    private func finishCatchingUp(_ link: ZoneLink, keys: Set<SyncRecordKey>) {
+        guard readSinceRestore.remove(link.isOwnZone) != nil else { return }
+        link.coordinator.zoneIsComplete = true
+        _ = try? link.coordinator.finishCatchingUpAfterRestore(localRecords: Array(local.records.values), sharedKeys: keys)
+    }
+
     /// The shared zone's part of ``macSync()``, without fetching.
     func syncSharedZone(sending: Bool = true) {
         precondition(kind == .mac)
+        finishCatchingUp(shared, keys: sharedScope())
         let keys: Set<SyncRecordKey> = sharedScope()
         shared.library.release(outside: keys)
         // A scope update uploads what enters the scope without asking the
@@ -191,6 +209,7 @@ final class ModelDevice {
     /// ``FourDeviceSyncModelTests/testTheOwnZoneMustReconcileOnlyItsOwnView()``).
     func syncOwnZone() {
         precondition(kind == .mac)
+        finishCatchingUp(own, keys: ownZoneScope().includedKeys(records: Array(local.records.values)))
         let scope: Set<SyncRecordKey> = ownZoneScope().includedKeys(records: Array(local.records.values))
         own.library.release(outside: scope)
         let keys: Set<SyncRecordKey> = scope.subtracting(own.library.heldKeys)

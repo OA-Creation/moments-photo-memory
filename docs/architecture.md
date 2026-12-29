@@ -426,7 +426,8 @@ Change one only with the owner's answer.
 - A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat.current` in `MomentsCore/Sync/SyncFormat.swift`) and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged, and write unchanged every sample of a format it can still write (`SyncFormat.oldestWritable` and up).
   Once others use the app, it also ships with code that can still write the format below while a device in use reads only that one.
 - Each device lists itself in every zone it syncs. While a build can still write the format below (`SyncFormat.oldestWritable`), it moves the zone to the newer one only once every device that synced in the last 30 days reads that; otherwise it moves the zone at once (`SyncFormatGate`). A device that meets a format it cannot read stops syncing and asks to be updated.
-  Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before `SyncFormat.current` first goes above 1, ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
+  Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before a release with `SyncFormat.current` above 1 (format 2 is the first), ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
+- Format 2: what `sourceNoteID` says (`SourceNotes`, below).
 
 ## What the iPhone may write
 
@@ -437,7 +438,11 @@ Change one only with the owner's answer.
   What the zone already has of such a text stays, and later edits wait. A text without a source follows its chapter or place.
   Words typed about a day are for whoever may see the chapter they were typed in: `sourceNoteID` names it as `kept:trip:` and its ID (`SourceNotes.chapters`), and they enter the shared zone only while that chapter is shared, whatever other shared photo is of the same day, and leave it when that chapter does.
   The invited person's words are the exception: when the owner stops sharing a chapter they were typed in, the owner keeps them while another shared photo is of that day, and later edits stay with the writer.
-  Merging, splitting and deleting a chapter by hand (`TripEdits`) take the name along, and regrouping never replaces a chapter with such words.
+  Merging, splitting and deleting a chapter by hand (`TripEdits`) take the name along (`SourceNotes.moved`, Undo: `restored`), and regrouping never replaces a chapter with such words.
+  **Names only add up:** a name never leaves its text; after a merge, split or delete its entry says where the words are now and counts the change. When two copies of a text meet, in whatever order and through whichever zone, the higher count wins and equal ones keep both places (`SourceNotes`).
+  `SyncCoordinator` puts records into the library only through its `store` functions, which add the names the text has here. A zone's first copy of such a text replaces the words here silently only when it holds them all and is no older; otherwise the later text stays and the other becomes an earlier version.
+  An earlier version of such a text keeps its own names in its `reason` (`SyncMerger.conflictReason`), as its text may be deleted and come back from a poorer copy. It waits for its own chapters and its text's, and while its text is not here. One that does not say its names (up to 1.2.3) stays with the writer, and a text that takes back its words then does too.
+  So a line can wait for good for a chapter that is gone, never go out too early; its writer always has it.
   "Write about this day" goes on only with words typed in the same place (`CollectionMemory.isTyped`), else it starts a new text.
   A page shows every own text of the day; changed on another chapter's page, a text names that chapter too and later words wait for both (`SourceNotes.rewritten`).
   Typed in no chapter (the iPhone's Recent page) they are `kept:unknown` and stay with the writer; without a source they wait. `NoteApplier.nameChapters` names the chapters of those from versions up to 1.2.2, on the Mac once the own zone was read to its end: all chapters with a photo of the day, or none that is known. What the partner has of these already stays.

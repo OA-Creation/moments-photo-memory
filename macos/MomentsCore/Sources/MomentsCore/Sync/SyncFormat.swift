@@ -37,12 +37,17 @@ public enum SyncFormat {
     /// format below it while an older device is in use
     /// (``oldestWritable``), and with a fixed sample of the format below
     /// (see the sync format sample tests).
-    public static let current = 1
+    ///
+    /// 2: `sourceNoteID` of a text about a day, a place or a chapter says of
+    /// each chapter where its words are now (``SourceNotes``). A build that
+    /// reads format 1 takes `2*trip:a>trip:b` for the ID of a note, and
+    /// replaces names it should add to.
+    public static let current = 2
 
     /// The oldest format this build can still write. A device in use that
     /// reads only older formats than this is left behind: the zone moves on
     /// and that device asks to be updated.
-    public static let oldestWritable = 1
+    public static let oldestWritable = 2
 
     /// A device that synced within this time counts as in use, and the
     /// others keep writing a format it reads.

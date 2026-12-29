@@ -720,9 +720,9 @@ public final class SyncCoordinator {
             if staysWhereItIsHere(mine, server: server, sent: sent) { Self.keepPlace(of: mine, in: &result) }
             // The words that lose come first: without them, nothing changes.
             for revision in kept where local.record(for: revision.key) == nil {
-                guard local.applyCheckingPresence(revision) else { return }
+                guard storeIfPossible(revision) else { return }
             }
-            if exitVersion(result) != ours, !local.applyCheckingPresence(result) { return }
+            if exitVersion(result) != ours, !storeIfPossible(result) { return }
         }
         unsavedExitMerges[key] = theirs
     }
@@ -893,8 +893,8 @@ public final class SyncCoordinator {
         }
         // The words that lose come first: without them, nothing changes.
         let taken = merge.keptRevisions.allSatisfy {
-            local.record(for: $0.key) != nil || local.applyCheckingPresence($0)
-        } && (exitVersion(merge.merged) == exitVersion(mine) || local.applyCheckingPresence(merge.merged))
+            local.record(for: $0.key) != nil || storeIfPossible($0)
+        } && (exitVersion(merge.merged) == exitVersion(mine) || storeIfPossible(merge.merged))
         if taken {
             unsavedExitMerges[key] = exitVersion(server)
         } else if !ownerShare {
@@ -1183,7 +1183,7 @@ public final class SyncCoordinator {
                 removalWriter?.noteRemovalInput(key, record: server)
             }
             if followsMoveOnPhone(server) {
-                guard local.applyCheckingPresence(server) else { return exitReadRefused(read) }
+                guard storeIfPossible(server) else { return exitReadRefused(read) }
                 removalWriter?.noteRemovalInput(key, record: server)
                 discardPending(key)
             } else if !takeLateChange(server) {
@@ -1546,7 +1546,7 @@ public final class SyncCoordinator {
             // field made since the snapshot is kept.
             let kept = ownersChoices(live, keptFrom: base)
             guard kept != live else { continue }
-            local.apply(Self.sameApartFromStamp(kept, base) ? base : kept)
+            store(Self.sameApartFromStamp(kept, base) ? base : kept)
             putBack = true
         }
         return putBack
@@ -1567,11 +1567,11 @@ public final class SyncCoordinator {
         let kept = ownersChoices(record, keptFrom: base)
         if kept != record {
             if Self.sameApartFromStamp(kept, base) {
-                local.apply(base)
+                store(base)
                 phaseRows?[record.key] = base
                 return nil
             }
-            local.apply(kept)
+            store(kept)
             phaseRows?[record.key] = kept
         }
         // Her photo left the share with its trip: nothing to send, the scope
@@ -1654,7 +1654,7 @@ public final class SyncCoordinator {
     /// deletes one. A trip deleted or merged away there comes back.
     private func keepsTripInZone(_ key: SyncRecordKey) -> Bool {
         guard database == .sharedDatabase, key.type == .trip, let base = state.base(for: key) else { return false }
-        local.apply(base)
+        store(base)
         return true
     }
 
@@ -2058,7 +2058,7 @@ public final class SyncCoordinator {
         returning.sort { $0.type.uploadRank < $1.type.uploadRank }
         for base in returning {
             setAsideKeys.remove(base.key)
-            if local.record(for: base.key) == nil { local.apply(base) }
+            if local.record(for: base.key) == nil { store(base) }
         }
     }
 
@@ -2155,7 +2155,7 @@ public final class SyncCoordinator {
     func resolveOlderLocalCopy(_ mine: SyncRecord, against zoneBase: SyncRecord) {
         guard !isIgnored(mine.key) else { return }
         let result = SyncMerger.merge(base: nil, local: mine, server: zoneBase)
-        local.apply(result.merged)
+        store(result.merged)
         keep(result.keptRevisions)
         if result.needsUpload, pushOnly?(result.merged) ?? true {
             enqueuePendingSave(mine.key)
@@ -2458,7 +2458,7 @@ public final class SyncCoordinator {
                 if !state.hasBase(for: key) { firstSaves[key] = sent }
             } else if let server = state.base(for: key), !settleExit(server, inPassWith: usedByOthers) {
                 // A deferred destination is now known to be shared.
-                local.apply(server)
+                store(server)
                 appliedMoves.insert(key)
                 sharedKeys?.insert(key)
                 scopeKeys?.insert(key)
@@ -3074,7 +3074,7 @@ public final class SyncCoordinator {
             let isHere: (SyncRecordKey) -> Bool = { self.local.record(for: $0) != nil }
             let restsOnWhatIsHere: Bool = base.type == .memoryRevision ? up.contains(where: isHere) : !up.isEmpty && up.allSatisfy(isHere)
             if restsOnWhatIsHere {
-                local.apply(base)
+                store(base)
                 if local.record(for: base.key) != nil {
                     putBack.append(base)
                     continue
@@ -3380,12 +3380,12 @@ public final class SyncCoordinator {
                     let kept = ownersChoices(record, keptFrom: base)
                     if kept != record {
                         if Self.sameApartFromStamp(kept, base) {
-                            local.apply(base)
+                            store(base)
                             phaseRows?[change.key] = base
                             discardPending(change.key)
                             continue
                         }
-                        local.apply(kept)
+                        store(kept)
                         phaseRows?[change.key] = kept
                         record = kept
                     }
@@ -3680,12 +3680,12 @@ public final class SyncCoordinator {
             return nil
         }
         guard let mine = local.record(for: change.key) else {
-            local.apply(server)
+            store(server)
             discardPending(change.key)
             return nil
         }
         let result = merged(base: base, local: mine, server: server, sent: sent)
-        local.apply(result.merged)
+        store(result.merged)
         keep(result.keptRevisions)
         if result.needsUpload {
             enqueuePendingSave(change.key)
@@ -3708,7 +3708,7 @@ public final class SyncCoordinator {
         base: SyncRecord?, local mine: SyncRecord, server: SyncRecord, sent: SyncPendingQueue.FirstWrite? = nil,
         lastSeen: SyncRecord? = nil
     ) -> SyncMergeResult {
-        var result = SyncMerger.merge(base: base, local: mine, server: server)
+        var result = SyncMerger.merge(base: base ?? versionBehind(server, here: mine), local: mine, server: server)
         let restored = base == nil && state.isCatchingUpAfterRestore
         var kept = ownersChoices(result.merged, keptFrom: server, followingItsTrip: !restored)
         if let place = settledPlace(mine, server: server, base: base) {
@@ -3738,6 +3738,20 @@ public final class SyncCoordinator {
             result.needsUpload = Self.comparable(result.merged).digest != Self.comparable(server).digest
         }
         return result
+    }
+
+    /// The version `server` was made from, when it is this zone's first copy
+    /// of a text about a day, a place or a chapter: it has all the words here
+    /// and is no older than they are. Nil when that is not certain. (A merge
+    /// or split gives a text a later time but no words, so a time alone never
+    /// says whose words are newer; the other zone's copy of these words may
+    /// still have theirs.)
+    private func versionBehind(_ server: SyncRecord, here mine: SyncRecord) -> SyncRecord? {
+        guard SourceNotes.isText(mine.type), accounts.canEdit(mine),
+              let words = mine.string("text"), server.string("text")?.contains(words) == true else { return nil }
+        let other = space == .shared ? ownZone?.version(mine.key) ?? ownZoneVersion?(mine.key) : sharedZoneVersion?(mine.key)
+        let version = other.flatMap { $0.string("text") == words ? $0 : nil } ?? mine
+        return Self.changedLater(version, than: server) ? nil : version
     }
 
     /// The server refused the change for good (not a network or rate-limit
@@ -3810,7 +3824,7 @@ public final class SyncCoordinator {
         noteTakenOutByTheZone(left)
         if left.contains(change.key) || local.record(for: change.key) == nil {
             for revision in rescuedEdits where local.record(for: revision.key) == nil {
-                local.apply(revision)
+                store(revision)
             }
         }
     }
@@ -4046,7 +4060,7 @@ public final class SyncCoordinator {
            Self.comparable(mine).digest != Self.comparable(base).digest {
             let kept = ownersChoices(mine, keptFrom: base)
             if !Self.sameApartFromStamp(kept, base) {
-                if kept != mine { local.apply(kept) }
+                if kept != mine { store(kept) }
                 localEdit = kept
             }
         }
@@ -4115,6 +4129,15 @@ public final class SyncCoordinator {
                 editedInOwnZone = true
             }
         }
+        // Nor does a zone's first copy of a text about a day, a place or a
+        // chapter replace words it may not come from: both are kept. After a
+        // restore too: they may be only in the backup, or just read.
+        if base == nil, localEdit == nil, pending.pending(key) == nil, SourceNotes.isText(key.type),
+           let mine = local.record(for: key), accounts.canEdit(mine), mine.string("text")?.isEmpty == false,
+           mine.string("text") != server.string("text"), versionBehind(server, here: mine) == nil {
+            mergeBase = nil
+            localEdit = mine
+        }
         // Moved here before the own zone first showed the photo.
         if space == .own, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
            let mine = local.record(for: key), accounts.canEdit(mine), let was = sharedZoneVersion?(key),
@@ -4132,7 +4155,7 @@ public final class SyncCoordinator {
         if let localEdit, pushOnly?(localEdit) ?? true { enqueuePendingSave(key) }
         if let mine = localEdit ?? (pending.hasPendingSave(key) ? local.record(for: key) : nil) {
             let result = merged(base: mergeBase, local: mine, server: server, sent: sent, lastSeen: base)
-            local.apply(result.merged)
+            store(result.merged)
             if pending.hasPendingSave(key) {
                 keep(result.keptRevisions)
                 if !result.needsUpload, pending.withdrawnDeletes?.contains(key) != true { discardPending(key) }
@@ -4140,7 +4163,7 @@ public final class SyncCoordinator {
                 // The next inclusive reconciliation can reconsider both the
                 // merged row and its history. Neither is authorized here.
                 for revision in result.keptRevisions where local.record(for: revision.key) == nil {
-                    local.apply(revision)
+                    store(revision)
                 }
             }
             return result
@@ -4152,9 +4175,11 @@ public final class SyncCoordinator {
         var taken = server
         if let mine = local.record(for: key) {
             if keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
-            if accounts.canEdit(mine) { taken = SourceNotes.keeping(mine, in: taken) }
+            taken = namingAll(taken)
+            // A Mac finds the difference by itself (``reconcile(localRecords:)``).
+            if isPhoneMode, taken.string("sourceNoteID") != server.string("sourceNoteID"), pushOnly?(taken) ?? true { enqueuePendingSave(key) }
         }
-        if !local.applyCheckingPresence(taken) {
+        if !storeIfPossible(taken) {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
@@ -4209,12 +4234,12 @@ public final class SyncCoordinator {
         let left: Set<SyncRecordKey> = local.applyDeletion(key)
         var restoredKeys = Set<SyncRecordKey>()
         for record in rescued where left.contains(record.key) || local.record(for: record.key) == nil {
-            local.apply(record)
+            store(record)
             restoredKeys.insert(record.key)
         }
         if left.contains(key) || local.record(for: key) == nil {
             for revision in rescuedEdits where local.record(for: revision.key) == nil {
-                local.apply(revision)
+                store(revision)
             }
         }
         noteTakenOutByTheZone(left.subtracting(restoredKeys))
@@ -4411,9 +4436,23 @@ public final class SyncCoordinator {
         return elapsed < 0 || !(elapsed < Self.pendingThrottleInterval)
     }
 
+    // MARK: Into the library
+
+    /// The only ways a record gets into the library here. A copy of this
+    /// person's text never takes a name off it (``SourceNotes``), whatever
+    /// brought the copy.
+    private func store(_ record: SyncRecord) { local.apply(namingAll(record)) }
+
+    private func storeIfPossible(_ record: SyncRecord) -> Bool { local.applyCheckingPresence(namingAll(record)) }
+
+    private func namingAll(_ record: SyncRecord) -> SyncRecord {
+        guard SourceNotes.isText(record.type), let mine = local.record(for: record.key), accounts.canEdit(mine) else { return record }
+        return SourceNotes.keeping(mine, in: record)
+    }
+
     private func keep(_ revisions: [SyncRecord]) {
         for revision in revisions where local.record(for: revision.key) == nil {
-            local.apply(revision)
+            store(revision)
             if pushOnly?(revision) ?? true, !ownerShare || joinSharedSet(revision) {
                 enqueuePendingSave(revision.key)
             }

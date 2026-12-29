@@ -238,12 +238,16 @@ public enum SharingScopeResolver {
                 return !photoIsShared(SyncRecordKey(.mediaItem, photo))
             }
         case .memoryRevision:
-            return record.anchorKeys().contains { (key: SyncRecordKey) -> Bool in
-                guard key.type == .placeNote || key.type == .collectionMemory, let text = find(key) else { return false }
-                return waitsForItsSource(
-                    text, unsourcedWaits: unsourcedWaits, find: find, photoIsShared: photoIsShared, tripIsShared: tripIsShared
-                )
-            }
+            // An earlier version waits for its own sources and for its text's,
+            // which know what became of a chapter since. When it does not say
+            // where its words come from, or its text is not here, nobody can tell.
+            let named = SyncMerger.targetType(ofRevisionReason: record.string("reason")).flatMap { SourceNotes.isText($0) ? $0 : nil }
+            guard let type = named ?? record.anchorKeys().first(where: { SourceNotes.isText($0.type) && find($0) != nil })?.type else { return false }
+            guard let source = SyncMerger.source(ofRevisionReason: record.string("reason")),
+                  let text = record.string("memoryID").flatMap({ find(SyncRecordKey(type, $0)) }) else { return true }
+            return waitsForItsSource(
+                SourceNotes.keeping(source, in: text), unsourcedWaits: unsourcedWaits, find: find, photoIsShared: photoIsShared, tripIsShared: tripIsShared
+            )
         default:
             return false
         }
@@ -259,108 +263,5 @@ public enum SharingScopeResolver {
     /// from this device), records that joined are uploaded.
     public static func difference(old: Set<SyncRecordKey>, new: Set<SyncRecordKey>) -> (upload: [SyncRecordKey], removeFromZone: [SyncRecordKey]) {
         (new.subtracting(old).sorted(), old.subtracting(new).sorted())
-    }
-}
-
-/// What `sourceNoteID` of a text about a day, a place or a chapter holds: the
-/// photo note AI made it from, or, once that note can't take the text back
-/// (the person rewrote it, or it has words of several notes), `kept:` and the
-/// IDs of all its notes. Words typed about a day name the chapter they were
-/// typed in the same way, as `kept:trip:` and its ID. The source says who may
-/// read the text (``SharingScopeResolver/waitsForItsSource``), so it outlives
-/// the AI mark.
-public enum SourceNotes {
-    private static let prefix = "kept:"
-    private static let tripPrefix = "trip:"
-    /// In place of a chapter its owner deleted.
-    private static let deleted = "deleted"
-
-    /// For words that may come from a photo nobody can name any more: no note
-    /// has this ID, so the partner gets nothing of them.
-    public static let unknown = "kept:unknown"
-
-    /// For words typed about a day in these chapters' pages: the partner gets
-    /// them only while all of the chapters are shared.
-    public static func chapters(_ tripIDs: some Sequence<String>) -> String {
-        let ids = Array(tripIDs)
-        guard !ids.isEmpty, !ids.contains(where: { $0.isEmpty || $0.contains(",") }) else { return unknown }
-        return kept(ids.map { tripPrefix + $0 }) ?? unknown
-    }
-
-    /// `source` after the chapter `old` became part of `new`, or was deleted
-    /// (`new` is nil): then the words leave the share as it does. Nil when
-    /// the source does not name `old`.
-    public static func moved(_ source: String?, from old: String, to new: String?) -> String? {
-        let all = ids(source)
-        guard all.contains(tripPrefix + old) else { return nil }
-        return kept(all.map { $0 == tripPrefix + old ? new.map { tripPrefix + $0 } ?? deleted : $0 })
-    }
-
-    /// The source of a text about a day once its writer changed it on the
-    /// page of the chapter `tripID`, or on a page of no chapter (nil). A page
-    /// shows every text of the day, so the new words may be about another
-    /// chapter than the old ones: they wait for both. A text that never named
-    /// its source goes on waiting for all of them.
-    public static func rewritten(_ source: String?, inChapter tripID: String?) -> String? {
-        let all = ids(source)
-        return all.isEmpty ? nil : kept(all + ids(tripID.map { chapters([$0]) } ?? unknown))
-    }
-
-    /// The source of a text whose source two devices changed since `base`:
-    /// what either added, and what neither took away.
-    static func merged(_ mine: String, _ theirs: String, base: String?) -> String? {
-        let mine = Set(ids(mine)), theirs = Set(ids(theirs)), before = Set(ids(base))
-        let all = mine.union(theirs)
-        let left = all.filter { !before.contains($0) || (mine.contains($0) && theirs.contains($0)) }
-        return kept(left.isEmpty ? all : left)
-    }
-
-    /// The chapters the words were typed in.
-    public static func trips(_ source: String?) -> [String] {
-        ids(source).filter { $0.hasPrefix(tripPrefix) }.map { String($0.dropFirst(tripPrefix.count)) }
-    }
-
-    public static func ids(_ source: String?) -> [String] {
-        guard let source, !source.isEmpty else { return [] }
-        guard source.hasPrefix(prefix) else { return [source] }
-        return source.dropFirst(prefix.count).split(separator: ",").map(String.init)
-    }
-
-    /// The source without its AI mark; nil for no notes.
-    public static func kept(_ ids: some Sequence<String>) -> String? {
-        let all = Set(ids).sorted()
-        return all.isEmpty ? nil : prefix + all.joined(separator: ",")
-    }
-
-    /// The note whose Undo takes the text back.
-    public static func undoable(_ source: String?) -> String? {
-        source.flatMap { $0.hasPrefix(prefix) ? nil : $0 }
-    }
-
-    static func keys(of record: SyncRecord) -> [SyncRecordKey] {
-        ids(record.string("sourceNoteID")).filter { !$0.hasPrefix(tripPrefix) }.map { SyncRecordKey(.photoNote, $0) }
-    }
-
-    static func trips(of record: SyncRecord) -> [String] { trips(record.string("sourceNoteID")) }
-
-    /// Whether words about a day were typed only in chapters that are not
-    /// shared: they leave the zone although it has photos of that day. A
-    /// chapter that is not here, and not deleted here, says nothing: it may
-    /// not have arrived, or be the other person's, who still has it.
-    static func isOfAnotherChapter(_ record: SyncRecord, isShared: (String) -> Bool, isKnown: (String) -> Bool) -> Bool {
-        let trips = trips(of: record)
-        return (trips.contains(where: isKnown) || ids(record.string("sourceNoteID")).contains(deleted)) && !trips.contains(where: isShared)
-    }
-
-    /// `result`, with the source `other` names when `result` names none: the
-    /// zone can hold a copy from before its source was named, and up to 1.2.1
-    /// an edit on another device cleared it. Other words than AI wrote have
-    /// no mark.
-    static func keeping(_ other: SyncRecord, in result: SyncRecord) -> SyncRecord {
-        guard result.type == .placeNote || result.type == .collectionMemory, result.string("sourceNoteID") == nil,
-              let source = other.string("sourceNoteID") else { return result }
-        var named = result
-        named.setReference("sourceNoteID", other.string("text") == result.string("text") ? source : kept(ids(source)))
-        return named
     }
 }
