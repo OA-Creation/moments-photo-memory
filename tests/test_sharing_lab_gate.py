@@ -287,6 +287,18 @@ class FriendGateTests(unittest.TestCase):
         self.expect('other-id', 'ALL HOLD', 'same-id', 'another name')
         self.expect('gone-fails', 'ALL HOLD', 'gone', 'left something')
 
+    def test_a_fault_stays_when_settling_after_it_fails(self):
+        def broken(scenario):
+            scenario.stale_round = lambda *args, **kwargs: lab.GateRound(faults=['late content'], unclear='no answer')
+            scenario.step_controls = lambda: ''
+
+            def cannot(gate):
+                raise lab.LabError('UNCLEAR: no network')
+            scenario.settle = cannot
+        _, steps, verdict = self.run_with(broken=broken)
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('late content', steps['stale'].detail)
+
     def test_an_error_is_not_a_refusal(self):
         for code in (3, 4, 6, 7, 11, 20, 22, 23, 25, None):
             request = {'saved': {'g': code, 'w': 22}, 'whole': 2}

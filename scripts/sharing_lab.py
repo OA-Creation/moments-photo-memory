@@ -1909,9 +1909,10 @@ class FriendGateScenario(Scenario):
             self.sleep(min(max(float(asked.group(1)) if asked else 0.0, self.retry_floor), self.retry_ceiling))
             result, special = GateRound(unclear=str(error)), False
             self.report.rounds.append({"case": case, "round": number, **result.__dict__})
+        # First, for settling may fail and end the step.
+        self.faults += [f"{case} {number}: {fault}" for fault in result.faults]
         if result.unclear:
             self.settle(gate)
-        self.faults += [f"{case} {number}: {fault}" for fault in result.faults]
         return result, special
 
     def settle(self, gate: str) -> None:
@@ -1922,6 +1923,7 @@ class FriendGateScenario(Scenario):
             self.known.pop(gate, None)
             if gate_verdict(self.save(self.owner, gate=gate, tag="fresh", value=uuid.uuid4().hex), gate, []) == "saved":
                 return
+            self.sleep(self.retry_floor)
         raise LabError("UNCLEAR: the gate could not be changed after an unclear round")
 
     def step_stale(self) -> str:
