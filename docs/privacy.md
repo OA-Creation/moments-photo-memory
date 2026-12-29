@@ -39,7 +39,7 @@ Mac updates and slideshow music come from GitHub. GitHub sees your IP address, b
 
 ### Deleting your data
 
-You can delete photos and words in Moments. To remove your library, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. Small widget pictures and settings can stay in the Library folder on the Mac. To have diagnostics deleted, write to us.
+You can delete photos and words in Moments. To remove your library, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. Small widget pictures, a few of the words, names and places shown with them, and settings can stay in the Library folder on the Mac. To have diagnostics deleted, write to us.
 
 ### Contact
 
@@ -82,7 +82,7 @@ Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht
 
 ### Daten löschen
 
-Fotos und Worte kannst du in Moments löschen. Um deine ganze Mediathek zu entfernen, lösche Moments von allen Geräten und auf dem Mac die Ordner in Library/Application Support, deren Name mit „Moments“ beginnt, danach in den iCloud-Einstellungen, was Moments dort sichert. Kleine Widget-Bilder und Einstellungen können im Ordner Library auf dem Mac bleiben. Sollen wir eine Diagnose löschen, schreib uns.
+Fotos und Worte kannst du in Moments löschen. Um deine ganze Mediathek zu entfernen, lösche Moments von allen Geräten und auf dem Mac die Ordner in Library/Application Support, deren Name mit „Moments“ beginnt, danach in den iCloud-Einstellungen, was Moments dort sichert. Kleine Widget-Bilder, einige Worte, Namen und Orte dazu und Einstellungen können im Ordner Library auf dem Mac bleiben. Sollen wir eine Diagnose löschen, schreib uns.
 
 ### Kontakt
 
@@ -125,7 +125,7 @@ Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 
 
 ### 删除数据
 
-你可以在 Moments 里删除照片和文字。想删掉整个资料库，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。Mac 的「资源库」里可能还会留下小组件的小图和设置。想删掉发给我们的诊断信息，就写信给我们。
+你可以在 Moments 里删除照片和文字。想删掉整个资料库，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。Mac 的「资源库」里可能还会留下小组件的小图、配的少量文字、名字和地名，以及设置。想删掉发给我们的诊断信息，就写信给我们。
 
 ### 联系我们
 
