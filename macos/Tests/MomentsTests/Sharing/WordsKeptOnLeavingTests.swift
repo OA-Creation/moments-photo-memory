@@ -1,0 +1,264 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+#if os(iOS)
+@testable import MomentsPhone
+#else
+@testable import Moments
+#endif
+
+/// Leaving a share, or its end from the other side: this person's own words
+/// on the other's photos are in a text file before the photos go. Both apps.
+@MainActor
+final class WordsKeptOnLeavingTests: XCTestCase {
+    private var folder: URL!
+    private var kept: URL!
+    private var container: ModelContainer!
+    private let t0 = Date(timeIntervalSince1970: 1_767_268_800)
+    private let me = MomentsAccount.localID
+    private let partner = "partner-account"
+
+    override func setUpWithError() throws {
+        folder = URL.temporaryDirectory.appending(path: "WordsKeptOnLeavingTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        kept = folder.appending(path: "Kept", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        container = try MomentsPersistence.makeContainer(inMemory: true)
+    }
+
+    override func tearDown() {
+        container = nil
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    func testEveryOwnWordThatGoesIsInTheFileAndNothingOfTheOther() throws {
+        let photo = try addReceivedPhoto()
+        let context: ModelContext = container.mainContext
+        let sealed = Memory(id: "m-me", text: "Own sealed words", authorAccountID: me, createdAt: t0, mediaItem: photo, sealedUntilBothWritten: true)
+        let theirs = Memory(id: "m-partner", text: "SECRET memory", author: .partner, authorAccountID: partner, createdAt: t0, mediaItem: photo, sealedUntilBothWritten: true)
+        let rows: [any PersistentModel] = [
+            sealed, theirs,
+            Comment(id: "c1", memoryID: "m-partner", text: "Own reply to them", authorAccountID: me),
+            Comment(id: "c2", memoryID: "m-me", text: "Own reply to me", authorAccountID: me),
+            Comment(id: "c3", memoryID: "m-me", text: "SECRET reply", authorAccountID: partner),
+            PhotoNote(id: "n1", mediaID: photo.id, authorAccountID: me, text: "Own sealed", status: .done),
+            PhotoNote(id: "n2", mediaID: photo.id, authorAccountID: me, text: "Own rough note", status: .done),
+            PhotoNote(id: "n3", mediaID: photo.id, authorAccountID: partner, text: "SECRET note", status: .done),
+            CollectionMemory(id: "cm1", scope: .trip, scopeKey: "t-shared", text: "Own chapter line", authorAccountID: me),
+            CollectionMemory(id: "cm2", scope: .trip, scopeKey: "t-shared", text: "SECRET chapter line", authorAccountID: partner),
+            CollectionMemory(id: "cm3", scope: .photo, scopeKey: photo.id, text: "Own photo line", authorAccountID: me),
+            TimeCapsule(id: "tc1", mediaID: photo.id, authorAccountID: me, title: "Own title", text: "Own letter", unlockDayKey: "2030-01-01"),
+            TimeCapsule(id: "tc2", mediaID: photo.id, authorAccountID: partner, text: "SECRET letter", unlockDayKey: "2030-01-01"),
+            VoiceMemory(id: "v1", mediaID: photo.id, authorAccountID: me, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "Own spoken words")
+        ]
+        rows.forEach { context.insert($0) }
+        // An own photo stays with its words, which are none of the file's business.
+        let own = MediaItem(id: "p-own", captureDate: t0, width: 1, height: 1, source: .file)
+        own.ownerAccountID = me
+        context.insert(own)
+        context.insert(Memory(id: "m-own", text: "SECRET private words", authorAccountID: me, mediaItem: own))
+        try context.save()
+
+        try remove()
+
+        let text: String = try onlyFile()
+        for words in ["sealed words", "reply to them", "reply to me", "rough note", "chapter line", "photo line", "title", "letter", "spoken words"] {
+            XCTAssertTrue(text.contains("Own " + words), "\(words) is missing in:\n\(text)")
+        }
+        XCTAssertTrue(text.contains("Shared trip"))
+        XCTAssertFalse(text.contains("SECRET"), text)
+        XCTAssertEqual(text.components(separatedBy: "Own sealed").count, 2, "a note already in the memory is not repeated")
+        XCTAssertEqual(try photoIDs(), ["p-own"])
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.id), ["m-own"])
+    }
+
+    func testWithoutTheFileNothingGoes() throws {
+        try addReceivedPhoto(words: "Must survive")
+        // A file where the folder should be: it can't be made, as with no permission.
+        try Data().write(to: kept)
+
+        XCTAssertThrowsError(try remove())
+
+        XCTAssertEqual(try photoIDs(), ["p-shared"])
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text), ["Must survive"])
+
+        try FileManager.default.removeItem(at: kept)
+        try remove()
+        XCTAssertTrue(try onlyFile().contains("Must survive"))
+        XCTAssertTrue(try photoIDs().isEmpty)
+    }
+
+    func testEndingTwiceAndJoiningAgainNeverTouchTheFirstFile() throws {
+        try addReceivedPhoto(words: "First words")
+        try remove()
+        try remove()
+        let first: String = try onlyFile()
+
+        // The same photo is back after joining again: no old words with it.
+        let again: MediaItem = try addReceivedPhoto()
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<Memory>()).isEmpty)
+        container.mainContext.insert(Memory(id: "m-new", text: "Newer words", authorAccountID: me, mediaItem: again))
+        try container.mainContext.save()
+        try remove()
+
+        let texts: [String] = try files().map { try String(contentsOf: $0, encoding: .utf8) }
+        XCTAssertEqual(texts.count, 2)
+        XCTAssertTrue(texts.contains(first))
+        XCTAssertEqual(texts.filter { $0.contains("Newer words") && !$0.contains("First words") }.count, 1)
+    }
+
+    func testAShareThatEndsTakesTheLastEditsAndNotWhatWasDeleted() async throws {
+        let photo: MediaItem = try addReceivedPhoto(words: "Before the edit")
+        let deleted = Memory(id: "m-deleted", text: "Deleted words", authorAccountID: me, mediaItem: photo)
+        container.mainContext.insert(deleted)
+        // A second photo whose only memory was deleted; the AI's note stays behind.
+        let other = MediaItem(id: "p-other", captureDate: t0, width: 1, height: 1, source: .file)
+        other.sourceRaw = SyncModelCoding.sharedSourceRaw
+        other.ownerAccountID = partner
+        container.mainContext.insert(other)
+        container.mainContext.insert(PhotoNote(id: "n-old", mediaID: "p-other", authorAccountID: me, text: "Deleted words too", status: .done))
+        container.mainContext.insert(PhotoNote(id: "n-new", mediaID: "p-other", authorAccountID: me, text: "Not organized yet", status: .waiting))
+        try container.mainContext.save()
+        // Not saved yet when the end arrives.
+        try XCTUnwrap(photo.memories.first { $0.id == "m-1" }).text = "After the edit"
+        container.mainContext.delete(deleted)
+
+        let place: URL = WordsKeptOnLeaving.folder(for: container)
+        let before: Set<URL> = Set(try files(in: place))
+        let (controller, _) = try partnerController()
+        await controller.shareEnded()
+
+        let new: [URL] = try files(in: place).filter { !before.contains($0) }
+        defer { new.forEach { try? FileManager.default.removeItem(at: $0) } }
+        XCTAssertEqual(new.count, 1)
+        let text: String = try String(contentsOf: XCTUnwrap(new.first), encoding: .utf8)
+        XCTAssertTrue(text.contains("After the edit") && text.contains("Not organized yet"))
+        XCTAssertFalse(text.contains("Before the edit") || text.contains("Deleted words"), text)
+        XCTAssertTrue(try photoIDs().isEmpty)
+        XCTAssertNil(controller.testSettingsSnapshot.receivedStays)
+    }
+
+    func testWhatCouldNotGoIsTriedAgainBeforeSharingAnew() async throws {
+        try addReceivedPhoto()
+        let (controller, store) = try partnerController()
+        controller.testRemoveReceivedOverride = { throw CocoaError(.fileWriteOutOfSpace) }
+        var asked = 0
+        controller.testRoleDiscoverySnapshot = { _ in
+            asked += 1
+            throw CocoaError(.featureUnsupported)
+        }
+        await controller.shareEnded()
+        XCTAssertEqual(store.loadSettings().receivedStays, true)
+        XCTAssertNil(store.loadSettings().role)
+
+        // Heard twice, and a new share: neither forgets it.
+        await controller.shareEnded()
+        XCTAssertEqual(store.loadSettings().receivedStays, true)
+        // No syncing either: the other's chapters would enter the own zone.
+        var engineStarts = 0
+        controller.testOnRebuildEngines = { _ in engineStarts += 1 }
+        try await controller.testDiscoverRole(accountID: "me-account", store: store)
+        XCTAssertEqual(controller.phase, .notShared)
+        XCTAssertFalse(controller.scheduleSync())
+        do {
+            try await controller.testDiscoverRole(accountID: "me-account", store: store, rebuildWhenNone: false)
+            XCTFail("a share must not be taken up while the old photos are here")
+        } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace) }
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(engineStarts, 0)
+        XCTAssertEqual(try photoIDs(), ["p-shared"])
+
+        #if os(iOS)
+        await controller.appBecameActive()
+        XCTAssertEqual(try photoIDs(), ["p-shared"])
+        controller.testRemoveReceivedOverride = nil
+        await controller.appBecameActive()
+        XCTAssertTrue(try photoIDs().isEmpty, "coming back to the app tries again")
+        #endif
+        controller.testRemoveReceivedOverride = nil
+        try? await controller.testDiscoverRole(accountID: "me-account", store: store, rebuildWhenNone: false)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(engineStarts, 1, "syncing goes on once they are gone")
+        XCTAssertTrue(try photoIDs().isEmpty)
+        XCTAssertNil(store.loadSettings().receivedStays)
+    }
+
+    func testJoiningAnewWaitsWhileTheOldPhotosCannotGo() async throws {
+        try addReceivedPhoto()
+        let (controller, store) = try partnerController()
+        controller.testRemoveReceivedOverride = { throw CocoaError(.fileWriteOutOfSpace) }
+        do {
+            try await controller.resetStaleParticipantStateIfNeeded(store: store, newZoneOwnerName: "someone-new", newSharingSince: t0)
+            XCTFail("the old photos must not mix with a new share")
+        } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace) }
+        XCTAssertEqual(store.loadSettings().receivedStays, true)
+        XCTAssertEqual(controller.phase, .notShared)
+    }
+
+    func testTheFileLiesWhereTheDialogSays() throws {
+        let library = try MomentsPersistence.makeContainer(url: folder.appending(path: "Library/Moments.store"))
+        let place: String = WordsKeptOnLeaving.folder(for: library).standardizedFileURL.path(percentEncoded: false)
+        #if os(iOS)
+        XCTAssertEqual(place, URL.documentsDirectory.standardizedFileURL.path(percentEncoded: false))
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIFileSharingEnabled") as? Bool, true)
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, true)
+        // The library itself is never in the folder that Files shows.
+        let store: String = MomentsPersistence.defaultStoreFolder().path(percentEncoded: false)
+        XCTAssertFalse(store.hasPrefix(place), store)
+        #else
+        XCTAssertTrue(place.hasSuffix("/Library/Backups/"), place)
+        #endif
+    }
+
+    // MARK: Helpers
+
+    @discardableResult
+    private func addReceivedPhoto(words: String? = nil) throws -> MediaItem {
+        let context: ModelContext = container.mainContext
+        let trip = Trip(id: "t-shared", name: "Shared trip", startDate: t0, endDate: t0)
+        let photo = MediaItem(id: "p-shared", captureDate: t0, width: 1, height: 1, source: .file, tripID: trip.id, trip: trip, localDayKey: "2026-01-01")
+        photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+        photo.ownerAccountID = partner
+        context.insert(trip)
+        context.insert(photo)
+        if let words {
+            context.insert(Memory(id: "m-1", text: words, authorAccountID: me, createdAt: t0, mediaItem: photo))
+        }
+        try context.save()
+        return photo
+    }
+
+    private func partnerController() throws -> (SharingController, SyncStateStore) {
+        let store = try SyncStateStore(folder: folder.appending(path: "Account", directoryHint: .isDirectory))
+        let settings = SyncStateStore.Settings(partnerAccountID: partner, role: .participant, zoneOwnerName: partner, sharingSince: t0.addingTimeInterval(-60))
+        try store.saveSettings(settings)
+        #if os(iOS)
+        let controller = SharingController(phonePushOnly: true)
+        #else
+        let controller = SharingController()
+        #endif
+        controller.testConfigureLifecycleState(container: container, settingsStore: store, settings: settings, phase: .shared(isOwner: false))
+        return (controller, store)
+    }
+
+    private func remove() throws {
+        try SharingController.removeReceivedRecords(in: container, previews: nil, voiceAudioRoot: nil, removeThumbnails: false, keptWordsFolder: kept)
+    }
+
+    private func photoIDs() throws -> [String] {
+        try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).map(\.id)
+    }
+
+    private func files(in folder: URL? = nil) throws -> [URL] {
+        let folder: URL = folder ?? kept
+        guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    }
+
+    private func onlyFile() throws -> String {
+        let all: [URL] = try files()
+        XCTAssertEqual(all.count, 1)
+        return try String(contentsOf: XCTUnwrap(all.first), encoding: .utf8)
+    }
+}

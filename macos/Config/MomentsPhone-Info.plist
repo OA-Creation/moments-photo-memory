@@ -30,6 +30,14 @@
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
 	</array>
+	<!-- The app's Documents folder shows in Files, for the text file with the
+	     person's own words when a share ends (WordsKeptOnLeaving.swift).
+	     Whatever is written there is visible to the person, so nothing else
+	     may be (tests/test_phone_documents.py). -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>

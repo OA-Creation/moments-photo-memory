@@ -208,6 +208,7 @@ Sharing/SyncSaveFilter.swift
 Sharing/UnsentReplyNotice.swift
 Sharing/WidgetSnapshotCoordinator.swift
 Sharing/WidgetSnapshotWriter.swift
+Sharing/WordsKeptOnLeaving.swift
 Sharing/ZoneDirectRead.swift
 
 # Stacks

@@ -500,7 +500,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         )
 
         // Re-opening the exact same active share link must NOT wipe state or received records.
-        await controller.resetStaleParticipantStateIfNeeded(
+        try await controller.resetStaleParticipantStateIfNeeded(
             store: settingsStore,
             newZoneOwnerName: "owner-1",
             newSharingSince: t0
@@ -509,7 +509,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).count, 2)
 
         // Accepting a recreated share from the same owner (newer creationDate) MUST wipe stale state & received records.
-        await controller.resetStaleParticipantStateIfNeeded(
+        try await controller.resetStaleParticipantStateIfNeeded(
             store: settingsStore,
             newZoneOwnerName: "owner-1",
             newSharingSince: t0.addingTimeInterval(3600)
@@ -603,7 +603,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         controller4.testConfigureLifecycleState(
             container: container4, settingsStore: store4, settings: participantSettings, phase: .shared(isOwner: false)
         )
-        await controller4.resetStaleParticipantStateIfNeeded(
+        try await controller4.resetStaleParticipantStateIfNeeded(
             store: store4,
             newZoneOwnerName: "owner-2",
             newSharingSince: t0.addingTimeInterval(3600)

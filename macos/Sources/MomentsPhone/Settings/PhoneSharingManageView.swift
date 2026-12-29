@@ -136,7 +136,7 @@ struct PhoneSharingManageView: View {
             if unsentBeforeLeaving > 0 {
                 Text("Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave.")
             } else {
-                Text("The shared chapters disappear from this iPhone. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation.", tableName: "Settings")
+                Text("The shared chapters disappear from this iPhone. What you wrote has already been synced and stays with your partner. Here it is saved as a text file, in the Moments folder of the Files app. To join again, ask for a new invitation.", tableName: "Settings")
             }
         }
     }
