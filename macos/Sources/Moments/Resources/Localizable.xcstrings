@@ -26172,24 +26172,24 @@
         }
       }
     },
-    "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation." : {
+    "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. Here it is saved as a text file, in the backup folder. To join again, ask for a new invitation." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die gemeinsamen Kapitel verschwinden von diesem Mac. Was du geschrieben hast, ist bereits synchronisiert und bleibt bei deinem Partner. Um wieder beizutreten, bitte um eine neue Einladung."
+            "value" : "Die gemeinsamen Kapitel verschwinden von diesem Mac. Was du geschrieben hast, ist bereits synchronisiert und bleibt bei deinem Partner. Hier wird es als Textdatei gesichert, im Sicherungsordner. Um wieder beizutreten, bitte um eine neue Einladung."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."
+            "value" : "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. Here it is saved as a text file, in the backup folder. To join again, ask for a new invitation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "结伴的篇章会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
+            "value" : "结伴的篇章会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留；你这边会存成一个文字文件，放在备份文件夹里。要再加入，需要对方重新邀请。"
           }
         }
       }

@@ -238,7 +238,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
 | `macos/Sources/Moments/Recent` | Mac Recent page (`MacRecentView.swift`, centralised landing/single-person rules in `MacRecentPolicy`), light daily feed (`MacDailyFeedModel.swift`, `MacDailyFeedView.swift`, `MacDailyCirclesSheet.swift`, `MacDailyPromoteSheet.swift`), the unsent Daily replies both apps keep (`DailyReplyDraft.swift`), and shared `OnThisDayCard.swift` / `OnThisDayEngine` driven by `TodayCardPolicy` |
-| `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
+| `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics, the privacy policy both apps show (`PrivacyPolicy.swift`, the same words as `docs/privacy.md`) |
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
@@ -335,7 +335,7 @@ screens from here together with the shared app files listed in
 ## What each flow sends off the device
 
 These are the owner's decisions, flow by flow; `.claude/rules/outgoing.md` holds the short form and `AGENTS.md` (Privacy) the rules that hold for all of them.
-Change one only with the owner's answer.
+Change one only with the owner's answer, and keep the privacy policy true to it (`docs/privacy.md` and `macos/Sources/Moments/Settings/PrivacyPolicy.swift`).
 
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
   Requests to an AI service go through `DirectSession`: a redirect to another address is a failed connection and nothing is sent there.
@@ -414,6 +414,11 @@ Change one only with the owner's answer.
   What the owner of the share wrote on that photo stays in the library of each of the owner's devices that had it, without the photo and unseen, and in the shared zone, and is on the photo again when it returns (`SyncCoordinator.leaveInTheZone`).
   The partner's words on the owner's photos stay in the same way, on the partner's devices and in the shared zone, so the partner's other devices follow a deletion there of words that lost their photo as one made by hand (`SyncCoordinator.lostTheirPhoto`).
   If the photo is deleted for good, they stay unseen until the zone goes.
+  When the share itself ends, by leaving or from the owner's side, the partner's devices remove what it brought, the partner's own words on it included.
+  Each device first saves those own words in a text file (`WordsKeptOnLeaving`): on the Mac in the library's `Backups` folder, on the iPhone in the app's Documents folder, which Files shows and nothing else may use.
+  If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again when the app comes to the front and before this device takes up or starts another share.
+  Until then the device syncs nothing, as the other person's chapters would count as its person's own.
+  The file never syncs and is never read back; after joining again the zone's own copies return.
   Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
   The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
   Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.

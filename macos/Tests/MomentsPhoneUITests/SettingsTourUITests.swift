@@ -15,6 +15,13 @@ final class SettingsTourUITests: PhoneTourCase {
             } else {
                 missing("02", "发送诊断", "设置里没有发送诊断按钮")
             }
+            if let privacy = scrollToFind("settings.privacy", swipeUp: true) {
+                privacy.tap()
+                shot("12", "隐私说明", when: "privacy.page", else: "点隐私说明没打开那一页")
+                app.navigationBars.firstMatch.buttons.firstMatch.tap()
+            } else {
+                missing("12", "隐私说明", "设置里没有隐私说明")
+            }
             if let aiModel = scrollToFind("settings.ai-model", swipeUp: false) {
                 aiModel.tap()
                 shot("03", "AI 模型", when: "settings.ai-model-sheet", else: "点模型行没打开 AI 模型页")
@@ -27,6 +34,7 @@ final class SettingsTourUITests: PhoneTourCase {
             missing("01", "设置", "工具栏没有设置按钮")
             missing("02", "发送诊断", "工具栏没有设置按钮")
             missing("03", "AI 模型", "工具栏没有设置按钮")
+            missing("12", "隐私说明", "工具栏没有设置按钮")
         }
 
         // S6-iOS: People auto-send bindings table (partner/other groups + local-only note).
