@@ -236,6 +236,10 @@ The first note of its summary says which facts hold; `rounds.json` holds iCloud'
 It opens the link in code; `run --scenario friend-tap` hands it to macOS in the partner's session instead (the helper's `openlink`, `open <link>`) and says whether Moments gets it, for somebody invited and for somebody who may only ask, and which programs show a new window.
 Before that the helper takes other copies of Moments off that test user's own list of apps, watches that none starts, and puts them back after the last link; if macOS would still choose another copy it opens nothing.
 What a tap inside a chat app or on an iPhone does, only a person can show.
+Three more (`scripts/sharing_lab_friend_cases.py`), with the same probes:
+`friend-leave`: after an approved requester leaves in the app, what the link says before it is accepted again and what stands in the starter's list, the return, and uploads held across it (`gateLeaveWhile`);
+`friend-approve`: approving and removing together with a change of the person's record in one request, with either half old and with both current (`askHold`, `askTouch`, `askMixed`), and a removed person with the old link;
+`friend-caption`: a word posted under a photo while the photo is deleted.
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 

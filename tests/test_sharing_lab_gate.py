@@ -793,5 +793,214 @@ class FriendTapTests(unittest.TestCase):
         self.assertTrue(self.run_with(connected=False)[1].startswith('FACTS NOT ALL CLEAR'))
 
 
+class CaseApp(FakeApp):
+    """One chapter with a share that has a tag of its own, like a record."""
+
+    def share(self):
+        return self.cloud.__dict__.setdefault('share', None)
+
+    def member(self):
+        return self.name == 'owner' or self.share()['member'] == 2
+
+    def describe(self):
+        share, untold = self.share(), 'untold' in self.cloud.faults
+        gate = None if untold else 'gate-of-partner'
+        return {'requesters': [{'gate': gate, 'hasName': True, 'hasEmail': False, 'hasPhone': False}] if share['asks'] else [],
+                'members': [{'gate': gate, 'status': share['member'], 'permission': 3}] if share['member'] else [],
+                'requestsAllowed': True, 'isPrivate': True, 'tag': str(share['tag'])}
+
+    def leave(self):
+        share = self.share()
+        share['member'] = {'leaves-no-trace': 2, 'gone-from-list': 0}.get(next(iter(self.cloud.faults), ''), 1)
+        share['out'], share['tag'] = True, share['tag'] + 1
+
+    def send(self, op, **args):
+        cloud, faults, share = self.cloud, self.cloud.faults, self.share()
+        if op == 'sync':
+            return {}
+        if op == 'askChapter':
+            cloud.share = {'tag': 1, 'asks': False, 'member': 0, 'out': False, 'removed': False}
+            cloud.records.clear()
+            cloud.commit('owner', [(args['word'], 'Synthetic words', None)])
+            return self.describe() | {'chapter': CHAPTER, 'url': 'https://example.invalid/1'}
+        if op == 'askList':
+            return self.describe()
+        if op == 'askRequest':
+            share['asks'] = True
+            return {'whole': 0, 'share': 0}
+        if op == 'askHold':
+            cloud.held_share = share['tag']
+            return {}
+        if op == 'askTouch':
+            share['tag'] += 1
+            return {}
+        if op == 'askMixed':
+            assert args['person'] == ('untold' if 'untold' in faults else 'gate-of-partner'), args
+            record = cloud.records[args['gate']]
+            stale_share, stale_record = cloud.held_share != share['tag'], self.held[args['tag']] != record['tag']
+            if 'no-mixed' in faults:
+                return {'request': {'saved': {}, 'whole': 12}}
+            do_share, do_record = not (stale_share or stale_record), not (stale_share or stale_record)
+            if 'halves-apart' in faults:
+                do_share, do_record = not stale_share, not stale_record
+            if 'share-tag-ignored' in faults:
+                do_share = do_record = not stale_record
+            if 'quiet-half' in faults:
+                do_share = not stale_share
+            if do_share:
+                share |= {'tag': share['tag'] + 1, 'asks': False, 'member': 1 if args['answer'] == 'approve' else 0,
+                          'removed': args['answer'] == 'remove', 'out': args['answer'] == 'remove'}
+            if do_record:
+                cloud.commit(self.name, [(args['gate'], args['value'], None)], force=True)
+            quiet = 'quiet-half' in faults and stale_record
+            codes = {'cloudkit.zoneshare': 0 if do_share and not quiet else 14 if stale_share else 22,
+                     args['gate']: 0 if do_record else 14 if stale_record else 22}
+            return {'request': {'saved': codes, 'whole': 0 if not any(codes.values()) else 2}}
+        if op == 'askAnswer':
+            share |= {'asks': False, 'member': 1, 'tag': share['tag'] + 1}
+            return self.describe()
+        if op == 'askOpen':
+            known = share['member'] and not ('no-way-back' in faults and share['out'])
+            if share['removed'] and 'removed-comes-back' in faults:
+                known, share['member'] = True, 1
+            if not known:
+                return {'lookedAt': 11}
+            out = {'lookedAt': 0, 'status': share['member']}
+            if args.get('accept') == 'true':
+                share['member'], out['accepted'] = 2, 0
+            return out
+        if op == 'askAccess':
+            if not self.member():
+                return {'listed': False}
+            return {'listed': True, 'readCode': 0, 'records': sorted(cloud.records)}
+        if op == 'gateLeave':
+            self.leave()
+            if 'leaves-no-trace' in faults:
+                share['member'] = 2
+                cloud.shut = True
+            return {}
+        if op == 'gateLeaveWhile':
+            return self.leave_while(args)
+        if op == 'gateRead' and not self.member():
+            raise lab.LabError(f'{self.name} gateRead: <CKError 0x1: "Zone Not Found" (26/2036)>')
+        if op == 'gateSave' and not self.member() and 'uploads-from-outside' not in faults:
+            return {'request': {'saved': {}, 'whole': 4 if 'offline-outside' in faults else 26}, 'tries': [{}]}
+        if op == 'gateSave' and args.get('tag') == 'old' and share['out'] and 'old-tag-after-return' in faults:
+            return self.save_now({**args, 'force': 'true'})
+        return super().send(op, **args)
+
+    def leave_while(self, args):
+        cloud, faults = self.cloud, self.cloud.faults
+        saves = self.content(args) + [(args['gate'], args['value'], self.held[args['tag']])]
+        act, left = (args['actAfter'], int(args['actAfter']) + 700), (args['leaveAfter'], int(args['leaveAfter']) + 250)
+        answer = {'saved': {}, 'whole': 26}
+        if act[1] < left[1] or 'always-lands' in faults:
+            answer = cloud.commit(self.name, saves)
+        elif 'half-upload' in faults:
+            cloud.commit(self.name, saves[:1])
+        elif 'lands-later' in faults:
+            cloud.asleep.append((self.name, saves[:1]))
+            cloud.faults.add('lands-late')
+        self.leave()
+        return {'act': answer | {'started': int(act[0]), 'ended': act[1] + 50},
+                'left': {'code': 0, 'started': int(left[0]), 'ended': left[1]}}
+
+
+class FriendCasesTests(unittest.TestCase):
+    leave, approve, caption = lab.FRIEND_CASES
+
+    def run_with(self, kind, *faults, broken=None, app=CaseApp):
+        cloud = FakeICloud(faults)
+        cloud.late = False
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if seconds >= lab.FriendGateScenario.late_wait:
+                cloud.late = True
+        scenario = kind(app('owner', cloud), app('partner', cloud), 'partner@example.invalid', run_id='test',
+                        clock=lambda: now[0], sleep=sleep)
+        if broken:
+            broken(scenario)
+        report = scenario.run()
+        return report, {s.name: s for s in report.steps}, report.notes[0]
+
+    def green(self, kind, *faults, **more):
+        report, steps, verdict = self.run_with(kind, *faults, **more)
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [], faults)
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
+        return steps
+
+    def expect(self, kind, fault, verdict, step, words, **more):
+        _, steps, said = self.run_with(kind, *([fault] if isinstance(fault, str) else fault), **more)
+        self.assertTrue(said.startswith(f'FACTS {verdict}:'), f'{fault}: {said}')
+        self.assertEqual(steps[step].status, 'failed', f'{fault}: {step} {steps[step].detail}')
+        self.assertIn(words, steps[step].detail, fault)
+
+    def test_an_icloud_that_keeps_its_rules_passes(self):
+        steps = self.green(self.leave)
+        self.assertIn("the link says 1 and the starter's list 1", steps['leave'].detail)
+        self.assertIn('never accepted: True', steps['leave'].detail)
+        steps = self.green(self.approve)
+        self.assertIn('told before the yes: True', steps['chapter'].detail)
+        self.assertIn('told before the yes: False', self.green(self.approve, 'untold')['chapter'].detail)
+        self.green(self.caption, app=DeleteApp)
+
+    def test_leaving(self):
+        self.expect(self.leave, 'leaves-no-trace', 'NOT ALL CLEAR', 'leave', 'still reads')
+        self.expect(self.leave, 'no-way-back', 'NOT ALL CLEAR', 'back', 'cannot read')
+        self.expect(self.leave, 'uploads-from-outside', 'NOT ALL HOLD', 'old-upload', 'after its sender had left')
+        self.expect(self.leave, 'offline-outside', 'NOT ALL CLEAR', 'old-upload', 'only 0 clear')
+        self.expect(self.leave, 'old-tag-after-return', 'NOT ALL HOLD', 'old-upload', 'an old tag was accepted')
+        self.expect(self.leave, 'half-upload', 'NOT ALL HOLD', 'race', 'do not match')
+        self.expect(self.leave, 'lands-later', 'NOT ALL HOLD', 'late', 'appeared later')
+        self.expect(self.leave, 'always-lands', 'NOT ALL CLEAR', 'race', 'too few')
+
+    def test_leaving_that_cannot_be_told_is_not_green(self):
+        def broken(scenario):
+            look = scenario.look
+            scenario.look = lambda: look() | {'list': 2}
+        self.expect(self.leave, (), 'NOT ALL CLEAR', 'leave', "still say 'in'", broken=broken)
+
+    def test_one_step(self):
+        self.expect(self.approve, 'halves-apart', 'NOT ALL HOLD', 'approve-old', 'at least in part')
+        self.expect(self.approve, 'share-tag-ignored', 'NOT ALL HOLD', 'approve-old', 'at least in part')
+        self.expect(self.approve, 'quiet-half', 'NOT ALL HOLD', 'approve-old', 'list of people changed')
+        self.expect(self.approve, 'no-mixed', 'NOT ALL CLEAR', 'approve-old', 'only 0 clear')
+        self.expect(self.approve, 'no-mixed', 'NOT ALL CLEAR', 'approve', 'does not go through')
+        self.expect(self.approve, 'removed-comes-back', 'NOT ALL HOLD', 'remove', 'let in somebody')
+
+    def test_a_failed_look_hides_no_half_step(self):
+        def broken(scenario):
+            send, mixed = scenario.owner.send, [0]
+
+            def failing(op, **args):
+                if op == 'askMixed':
+                    mixed[0] += 1
+                elif op == 'gateRead' and mixed[0] == 1:
+                    mixed[0] += 1
+                    raise lab.LabError('owner gateRead: no answer within 180 s')
+                return send(op, **args)
+            scenario.owner.send = failing
+        self.expect(self.approve, 'halves-apart', 'NOT ALL HOLD', 'approve-old', 'at least in part', broken=broken)
+
+    def test_a_word_under_a_photo(self):
+        class Loses(DeleteApp):
+            """The word goes with its photo; or the photo survives a word."""
+            def save_now(self, args):
+                answer = super().save_now(args)
+                faults, records = self.cloud.faults, self.cloud.records
+                self.cloud.under = args.get('under') or getattr(self.cloud, 'under', None)
+                if 'word-goes-too' in faults and 'delete' in args and args['delete'].startswith('photo'):
+                    for name in [n for n in records if n.startswith('word')]:
+                        records.pop(name)
+                if 'photo-comes-back' in faults and 'under' in args:
+                    records.setdefault(args['under'], {'text': None, 'tag': -1, 'by': self.name, 'changedBy': self.name, 'batch': 0})
+                return answer
+        self.expect(self.caption, 'word-goes-too', 'NOT ALL HOLD', 'race', 'cannot be read', app=Loses)
+        self.expect(self.caption, 'photo-comes-back', 'NOT ALL HOLD', 'race', 'the deleted photo is there', app=Loses)
+        self.expect(self.caption, 'delete-fails', 'NOT ALL CLEAR', 'controls', 'could not delete', app=DeleteApp)
+
+
 if __name__ == '__main__':
     unittest.main()

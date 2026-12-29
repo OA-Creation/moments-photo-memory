@@ -1,0 +1,475 @@
+"""More questions to iCloud for chapters with friends (docs/sharing-lab.md):
+leaving and returning (`friend-leave`), approving and removing together with
+the person's record (`friend-approve`), and writing under a photo that is
+being taken out (`friend-caption`). In a file of its own because of its
+size; `sharing_lab.py` calls `friend_cases` with itself.
+"""
+from __future__ import annotations
+
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+SHARE = "cloudkit.zoneshare"
+IN = 2  # CKShare.ParticipantAcceptanceStatus.accepted (1 is pending, 3 removed)
+
+
+def friend_cases(lab) -> tuple[type, ...]:
+    LabError, GateRound = lab.LabError, lab.GateRound
+    STALE, REST = lab.STALE_TAG, lab.IN_FAILED_BATCH
+
+    def judge_mixed(request: dict, *, gate: str, stale: str, text: str | None, before: str, members: int, were: int):
+        """The share and a person's record in one request, `stale` ("share" or
+        "record") with an old tag: neither may change, for that reason."""
+        out = GateRound(first="change")
+        said = request.get("saved", {})
+        refuser, other = (SHARE, gate) if stale == "share" else (gate, SHARE)
+        if 0 in said.values():
+            out.faults.append(f"a request with an old {stale} was accepted, at least in part")
+        elif said.get(refuser) != STALE:
+            out.unclear = f"request {request.get('whole')}, {stale} {said.get(refuser)}"
+        elif said.get(other) not in (REST, None):
+            out.unclear = f"refused for the other half too ({said.get(other)})"
+        if text != before:
+            out.faults.append("the person's record changed all the same")
+        if members != were:
+            out.faults.append("the list of people changed all the same")
+        return out
+
+    def judge_out(request: dict, read: dict, *, gate: str, content: str, before: str):
+        """An upload sent by somebody who has left. Only the owner can look."""
+        out = GateRound(first="change", lands=False)
+        said = request.get("saved", {})
+        codes = {request.get("whole"), *said.values()}
+        if 0 in said.values() or 0 in codes:
+            out.faults.append("an upload was accepted after its sender had left")
+        elif not codes - {2, REST} or not codes - {2, REST} <= lab.ASK_REFUSED:
+            out.unclear = f"upload while out: {sorted(str(code) for code in codes)}"
+        if not lab.read_worked(read):
+            out.unclear = out.unclear or "the read failed"
+            return out
+        if lab.gate_text(read, content) is not None:
+            out.faults.append("the upload of somebody who had left is there")
+        if lab.gate_text(read, gate) != before:
+            out.faults.append("somebody who had left changed the record")
+        return out
+
+    def judge_leave_race(answer: dict, read: dict, *, gate: str, content: str, value: str, before: str):
+        """An upload under way while its sender leaves, and the owner's read
+        begun after both were answered: all of it or nothing, and no change
+        later (`step_late`)."""
+        out, act = GateRound(), answer["act"]
+        said = lab.gate_verdict(act, gate, [content])
+        if said == "half":
+            out.faults.append("a part of the upload was saved")
+        if not lab.read_worked(read):
+            out.unclear = "the read failed"
+            return out
+        there, text = lab.gate_text(read, content) is not None, lab.gate_text(read, gate)
+        out.first = "act" if there else "change"
+        if there != (text == value) or text not in (value, before):
+            out.faults.append("the upload and the record with it do not match")
+        if said == "saved" and not there:
+            out.faults.append("the upload was saved and cannot be read")
+        codes = {act.get("whole"), *act.get("saved", {}).values()} - {2, REST}
+        if there or said == "saved":
+            out.lands = True
+        elif codes and codes <= lab.ASK_REFUSED:
+            out.lands = False
+        else:
+            out.unclear = f"upload: {said}"
+        if answer["left"].get("code") != 0:
+            out.unclear = out.unclear or f"leaving: {answer['left'].get('code')}"
+        return out
+
+    def judge_caption(post: dict, delete: dict, reads: list[dict], *, gate: str, word: str, photo: str):
+        """A word posted under a photo while the photo is deleted: the two
+        have nothing to do with each other, so both must happen."""
+        out = GateRound()
+        if delete.get("deleted", {}).get(photo) != 0:
+            out.unclear = f"delete {delete.get('whole')}"
+        said = lab.gate_verdict(post, gate, [word])
+        worked = [read for read in reads if lab.read_worked(read)]
+        if len(worked) < len(reads) or not reads:
+            out.unclear = out.unclear or "a read failed"
+        there = [lab.gate_text(read, word) is not None for read in worked]
+        if not out.unclear and any(lab.gate_text(read, photo) is not None for read in worked):
+            out.faults.append("the deleted photo is there")
+        if said == "half":
+            out.faults.append("a part of the post was saved")
+        if said == "saved" and not all(there):
+            out.faults.append("the word was saved and cannot be read")
+        elif said == "refused" and there and not any(there):
+            # Refused although it landed: CloudKit sent it twice.
+            out.faults.append("the word was refused for an old tag that was current")
+        elif said == "refused" and any(there) and not all(there):
+            out.faults.append("only one of the two reads the word")
+        elif said not in ("saved", "refused"):
+            out.unclear = out.unclear or f"post {said}"
+        out.lands = True if there and all(there) else None
+        out.first = "act" if post.get("ended", 0) <= delete.get("ended", 0) else "change"
+        return out
+
+    class Cases(lab.FriendLinkScenario, lab.FriendDeleteScenario):
+        """One chapter whose starter made the person's writing record."""
+
+        beside = ()
+
+        def record(self) -> None:
+            """As a starter's app would: made with the approval, for the ID
+            of the person who asked."""
+            self.gates[self.partner] = self.person
+            value = uuid.uuid4().hex
+            said = lab.gate_verdict(self.save(self.owner, gate=self.person, tag="new", value=value), self.person, [])
+            if said != "saved":
+                raise LabError(f"UNCLEAR: the person's record could not be made: {said}")
+
+        def members(self) -> list[dict]:
+            return [one for one in self.ask(self.owner, "askList")["members"] if one["status"] != 3]
+
+        def owner_read(self) -> dict:
+            try:
+                return self.read(self.owner)
+            except (LabError, OSError) as error:
+                return {"failed": str(error)}
+
+        def step_late(self) -> str:
+            """The starter looks once more; the other may be out by now."""
+            self.sleep(self.late_wait)
+            read = self.read(self.owner)
+            names = {record["name"] for record in read["records"]}
+            for name, lands in sorted(self.ledger.items()):
+                if lands != (name in names):
+                    self.faults.append(f"{name} is missing" if lands else f"{name} appeared later")
+            text = f"{sum(self.ledger.values())} there, {len(self.ledger) - sum(self.ledger.values())} not"
+            return self.finish([text], [] if not all(self.ledger.values()) else ["nothing refused to look for"])
+
+    class FriendLeaveScenario(Cases):
+        """An approved requester leaves in the app: what tells the starter
+        and the person's own app, the return, and uploads held across it."""
+
+        name = "friend-leave"
+        core = ("in", "leave", "back", "old-upload", "race", "late")
+        needed = {"ready", "clean", "in"}
+        clear_rounds, each_first, most_rounds = 6, 2, 16
+
+        def steps(self):
+            return [
+                ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+                ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+                ("in", "Asked, approved, in / 申请、同意、加入", self.step_in),
+                ("leave", "After leaving, both sides can tell before the link is accepted again / 退出后，再次接受之前两边都看得出来",
+                 self.step_leave),
+                ("back", "The old link lets the same person back in / 用旧链接能回来", self.step_back),
+                ("old-upload", "An upload held across leaving never lands / 退出前留下的上传不会再成功", self.step_old_upload),
+                ("race", "Leaving while an upload is under way: all of it or nothing / 上传途中退出，要么全有要么全无", self.step_race),
+                ("late", "Nothing changes later / 之后没有变化", self.step_late),
+            ]
+
+        def look(self) -> dict:
+            """What the person's app is told by the link WITHOUT accepting,
+            and what stands in the starter's list."""
+            opened = self.ask(self.partner, "askOpen", url=self.url)
+            code = opened.get("lookedAt")
+            if code != 0 and code not in lab.ASK_REFUSED:
+                raise LabError(f"UNCLEAR: looking at the link: {code}")
+            people = self.ask(self.owner, "askList")["members"]
+            return {"link": opened.get("status") if code == 0 else f"refused {code}",
+                    "list": people[0]["status"] if people else "nobody", "told": people[0]["gate"] == self.person if people else None}
+
+        def step_in(self) -> str:
+            self.ask_anew()
+            how = self.let_in()
+            self.record()
+            deadline = self.clock() + self.access_wait
+            while True:
+                self.inside_look = self.look()
+                if self.inside_look["link"] == self.inside_look["list"] == IN:
+                    break
+                if self.clock() >= deadline:
+                    raise LabError(f"UNCLEAR: somebody who is in is not shown as in: {self.inside_look}")
+                self.sleep(5)
+            self.report.rounds.append({"case": "in", "firstStatus": self.first_status, **self.inside_look})
+            return f"{how}; before the first accept the link said {self.first_status}, now link and list say {IN}"
+
+        def leave(self) -> None:
+            self.ask(self.partner, "gateLeave")
+            if self.shut(self.access_wait)["readable"]:
+                raise LabError(f"UNCLEAR: still reads {self.access_wait:.0f} s after leaving")
+
+        def step_leave(self) -> str:
+            self.leave()
+            deadline = self.clock() + self.access_wait
+            while True:
+                seen = self.look()
+                if IN not in (seen["link"], seen["list"]) or self.clock() >= deadline:
+                    break
+                self.sleep(5)
+            self.report.rounds.append({"case": "left", **seen})
+            text = (f"after leaving the link says {seen['link']} and the starter's list {seen['list']} (its ID told: {seen['told']}); "
+                    f"the link says the same to somebody approved who never accepted: {seen['link'] == self.first_status}")
+            still = [name for name in ("link", "list") if seen[name] == IN]
+            if still:
+                raise LabError(f"UNCLEAR: {' and '.join(still)} still say 'in' {self.access_wait:.0f} s after leaving "
+                               f"(if a second run says the same, take it as: it cannot be told); {text}")
+            return text
+
+        def step_back(self) -> str:
+            text, seen = self.enter(), self.look()
+            self.report.rounds.append({"case": "back", **seen})
+            return f"{text}; then the link says {seen['link']} and the list {seen['list']}"
+
+        def again(self) -> None:
+            """In, whatever the round before did."""
+            if self.outcome.get("back") != "holds":
+                raise LabError("UNCLEAR: nobody comes back, so leaving cannot be repeated")
+            if not self.inside():
+                self.enter()
+
+        def old_upload_round(self, case: str, number: int):
+            gate = self.person
+            self.again()
+            self.hold(self.partner, gate)
+            before = self.known[gate]
+            self.leave()
+            photo = self.fresh_name("photo")
+            self.ledger[photo] = False
+            request = self.ask(self.partner, "gateSave", gate=gate, tag="old", value=uuid.uuid4().hex, photo=photo)["request"]
+            out = judge_out(request, self.owner_read(), gate=gate, content=photo, before=before)
+            self.note(case + ", while out", number, out, gate, photo, request=request)
+            if out.faults:
+                return out, False
+            # What a starter's app does with somebody who left: a new record state.
+            current, late = uuid.uuid4().hex, self.fresh_name("photo")
+            if lab.gate_verdict(self.save(self.owner, gate=gate, tag="fresh", value=current), gate, []) != "saved":
+                raise LabError("UNCLEAR: the starter could not change the record")
+            self.enter()
+            self.ledger[late] = False
+            request = self.save(self.partner, gate=gate, tag="old", value=uuid.uuid4().hex, photo=late)
+            back = lab.judge_stale(request, self.both(), gate=gate, content=late, current=current)
+            self.note(case + ", after the return", number, back, gate, late, request=request)
+            back.unclear = back.unclear or out.unclear
+            return back, False
+
+        def step_old_upload(self) -> str:
+            self.again()
+            return self.repeat_all([("an upload held across leaving", self.person, self.old_upload_round)])
+
+        def race_round_leaving(self, case: str, number: int, offset: int):
+            gate, photo, value = self.person, self.fresh_name("photo"), uuid.uuid4().hex
+            self.again()
+            self.hold(self.partner, gate)
+            before = self.known[gate]
+            answer = self.ask(self.partner, "gateLeaveWhile", gate=gate, tag="old", value=value, photo=photo,
+                              actAfter=str(max(-offset, 0)), leaveAfter=str(max(offset, 0)))
+            result = judge_leave_race(answer, self.owner_read(), gate=gate, content=photo, value=value, before=before)
+            if not result.unclear:
+                self.known[gate] = value if result.first == "act" else before
+            after = result.first == "act" and answer["act"].get("ended", 0) > answer["left"].get("ended", 0)
+            self.after_leaving += after
+            self.note(case, number, result, gate, photo, offset=offset, answer=answer)
+            self.breathe(answer["act"])
+            return result, lab.overlapped(answer["act"], answer["left"])
+
+        def step_race(self) -> str:
+            self.again()
+            self.after_leaving = 0
+            line, short = self.play("an upload while its sender leaves", self.person, 400, lambda number, offset:
+                                    self.race_round_leaving("race", number, offset))
+            line = line.replace("act first", "landed").replace("gate first", "did not")
+            return self.finish([line, f"landed with an answer later than the one to leaving: {self.after_leaving}"],
+                               [short] if short else [])
+
+    class FriendApproveScenario(Cases):
+        """The share and the person's record changed in one step: approving
+        and removing, with either half old, and then both current."""
+
+        name = "friend-approve"
+        core = ("approve-old", "approve", "remove-old", "remove", "late")
+        beside = ("ask-again",)
+        needed = {"ready", "clean", "chapter"}
+
+        def steps(self):
+            return [
+                ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+                ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+                ("chapter", "Somebody asks to join, their record exists / 有人申请加入，记录已建好", self.step_chapter),
+                ("approve-old", "Approving with one half old changes nothing / 其中一半过期时，同意不会生效", self.step_approve_old),
+                ("approve", "Approving and the record in one step / 一步完成同意和改记录", self.step_approve),
+                ("remove-old", "Removing with one half old changes nothing / 其中一半过期时，移除不会生效", self.step_remove_old),
+                ("remove", "Removed in one step; the old link lets nobody in / 一步移除，旧链接进不来", self.step_remove),
+                ("ask-again", "Whether a removed person can ask again / 被移除的人能不能再申请", self.step_ask_once_more),
+                ("late", "Nothing changes later / 之后没有变化", self.step_late),
+            ]
+
+        def step_chapter(self) -> str:
+            self.ask_anew()
+            if self.waiting is None or len(self.waiting["requesters"]) != 1:
+                raise LabError(f"UNCLEAR: not exactly one request reached the owner within {self.request_wait:.0f} s")
+            self.asker = self.waiting["requesters"][0]["gate"] or "untold"
+            if self.asker not in (self.person, "untold"):
+                self.faults.append("the owner is told another person's ID than the one who asked")
+            self.record()
+            return f"the ID of the person is told before the yes: {self.asker == self.person}"
+
+        def mixed(self, answer: str, value: str) -> dict:
+            """Uses the share held by `askHold` and the record held as "old"."""
+            who = self.asker if answer == "approve" else self.told_in
+            request = self.ask(self.owner, "askMixed", answer=answer, person=who, gate=self.person, tag="old", value=value)["request"]
+            self.breathe(request)
+            return request
+
+        def prepare(self) -> None:
+            self.hold(self.owner, self.person)
+            self.ask(self.owner, "askHold")
+
+        def old_round(self, case: str, number: int, answer: str, stale: str):
+            gate = self.person
+            were = len(self.members())
+            if were != (0 if answer == "approve" else 1):
+                raise LabError(f"UNCLEAR: {were} people in the list before the attempt")
+            self.prepare()
+            if stale == "share":
+                self.ask(self.owner, "askTouch")
+            elif lab.gate_verdict(self.save(self.owner, gate=gate, tag="fresh", value=uuid.uuid4().hex), gate, []) != "saved":
+                raise LabError("UNCLEAR: the record could not be changed first")
+            before = self.known[gate]
+            request = self.mixed(answer, uuid.uuid4().hex)
+            text, members, failed = before, were, ""
+            try:
+                text, members = lab.gate_text(self.read(self.owner), gate), len(self.members())
+            except (LabError, OSError) as error:
+                failed = str(error)  # What iCloud answered still counts.
+            result = judge_mixed(request, gate=gate, stale=stale, text=text, before=before, members=members, were=were)
+            result.unclear = result.unclear or failed
+            self.note(case, number, result, gate, None, request=request)
+            return result, False
+
+        def old_halves(self, answer: str) -> str:
+            return self.repeat_all([(f"{answer}, old {stale}", self.person, lambda case, number, s=stale:
+                                     self.old_round(case, number, answer, s)) for stale in ("share", "record")])
+
+        def in_one_step(self, answer: str) -> str:
+            """Both halves current: lands whole. The control for the refusals."""
+            seen = []
+            for _ in range(3):
+                self.prepare()
+                value = uuid.uuid4().hex
+                request = self.mixed(answer, value)
+                self.report.rounds.append({"case": f"{answer}, both current", "request": request})
+                said = lab.gate_verdict(request, self.person, [SHARE])
+                if said == "half":
+                    self.faults.append(f"{answer}: only one half of the request was accepted")
+                text = lab.gate_text(self.read(self.owner), self.person)
+                changed = len(self.members()) == (1 if answer == "approve" else 0)
+                if changed != (text == value):
+                    self.faults.append(f"{answer}: only one half of the step happened ({said})")
+                    raise LabError("half a step")
+                if changed:
+                    self.known[self.person] = value
+                    return value
+                if said == "saved":
+                    self.faults.append(f"{answer}: said to be saved, and nothing changed")
+                    raise LabError("nothing changed")
+                seen.append(said)
+                self.sleep(self.retry_floor)
+            raise LabError(f"UNCLEAR: {answer} in one step with current tags does not go through: {seen} (if a second run says the "
+                           "same, take it as: iCloud does not take the share and a record in one step)")
+
+        def step_approve_old(self) -> str:
+            text = self.old_halves("approve")
+            return f"{text}; {self.outside('after the refused approvals')}"
+
+        def step_approve(self) -> str:
+            before = self.outside("right before the yes")
+            self.in_one_step("approve")
+            text = self.enter()
+            self.told_in = self.members()[0]["gate"] or "untold"
+            if lab.gate_text(self.read(self.partner), self.person) != self.known[self.person]:
+                self.faults.append("the new member does not read its record as saved")
+            return f"{before}; {text}"
+
+        def step_remove_old(self) -> str:
+            if self.outcome.get("approve") != "holds":
+                raise LabError("UNCLEAR: nobody is in")
+            text = self.old_halves("remove")
+            if not self.inside():
+                self.faults.append("a refused removal shut the person out")
+            return text
+
+        def step_remove(self) -> str:
+            if self.outcome.get("approve") != "holds" or not self.inside():
+                raise LabError("UNCLEAR: nobody is in")
+            gate = self.person
+            self.hold(self.partner, gate, "mine")
+            self.in_one_step("remove")
+            if self.shut(self.access_wait)["readable"]:
+                self.faults.append(f"a removed person still reads {self.access_wait:.0f} s later")
+            told = self.outside("removed, with the old link")
+            photo = self.fresh_name("photo")
+            self.ledger[photo] = False
+            request = self.ask(self.partner, "gateSave", gate=gate, tag="mine", value=uuid.uuid4().hex, photo=photo)["request"]
+            result = judge_out(request, self.owner_read(), gate=gate, content=photo, before=self.known[gate])
+            self.note("an upload after the removal", 1, result, gate, photo, request=request)
+            self.faults += result.faults
+            self.sleep(self.settle_wait)
+            return self.finish([told, self.outside("later")], [result.unclear] if result.unclear else [])
+
+        def step_ask_once_more(self) -> str:
+            if self.outcome.get("remove") != "holds":
+                raise LabError("UNCLEAR: nobody was removed")
+            taken = self.taken()
+            seen = self.arrives(max(60.0, 2 * (self.longest or 0.0))) is not None
+            return f"iCloud takes the request: {taken}, the owner sees it: {seen}; {self.outside('while it waits')}"
+
+    class FriendCaptionScenario(lab.FriendDeleteScenario):
+        """A new word under a photo, posted while the photo is taken out."""
+
+        name = "friend-caption"
+        core = ("race", "late")
+
+        def steps(self):
+            kept = ("ready", "clean", "chapter", "controls")
+            return [step for step in super().steps() if step[0] in kept] + [
+                ("race", "Written under a photo while it is taken out: the word stays, the photo goes / 照片取出的同时有人在下面写字，字留下、照片没了",
+                 self.step_race),
+                ("late", "Nothing changes later / 之后没有变化", self.step_late),
+            ]
+
+        def caption_round(self, case: str, number: int, writer, offset: int):
+            taker = self.other(writer)
+            photo, word, value = self.fresh_name("photo"), self.fresh_name("word"), uuid.uuid4().hex
+            gate, theirs = self.gates[writer], self.gates[taker]
+            self.hold(taker, theirs)
+            made = self.save(taker, gate=theirs, tag="old", value=uuid.uuid4().hex, photo=photo)
+            if lab.gate_verdict(made, theirs, [photo]) != "saved":
+                raise LabError("UNCLEAR: the photo was not saved")
+            if any(lab.gate_text(read, photo) is None for read in self.both()):
+                raise LabError("UNCLEAR: not both see the photo")
+            self.hold(writer, gate)
+            start = int(time.time() * 1000) + 1500
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                posting = pool.submit(writer.send, "gateSave", chapter=self.chapter, gate=gate, tag="old", value=value,
+                                      word=word, under=photo, at=str(start + max(-offset, 0)))
+                deleting = pool.submit(taker.send, "gateSave", chapter=self.chapter, delete=photo, at=str(start + max(offset, 0)))
+                post, delete = self.reply(posting), self.reply(deleting)
+            result = judge_caption(post, delete, self.both(), gate=gate, word=word, photo=photo)
+            if delete.get("deleted", {}).get(photo) == 0:
+                self.ledger[photo] = False
+            if result.lands:
+                self.known[gate] = value
+            self.note(case, number, result, gate, word, offset=offset, post=post, delete=delete)
+            self.breathe(post, delete)
+            return result, lab.overlapped(post, delete)
+
+        def step_race(self) -> str:
+            lines, unclear = [], []
+            for writer in (self.partner, self.owner):
+                case = f"{writer.name} writes while {self.other(writer).name} takes the photo out"
+                line, short = self.play(case, self.gates[writer], 0, lambda number, offset:
+                                        self.caption_round(case, number, writer, offset))
+                lines.append(line.replace("act first", "word first").replace("gate first", "photo first"))
+                unclear += [short] if short else []
+            return self.finish(lines, unclear)
+
+    return FriendLeaveScenario, FriendApproveScenario, FriendCaptionScenario

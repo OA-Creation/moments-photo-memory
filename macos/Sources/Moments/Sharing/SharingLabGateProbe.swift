@@ -20,6 +20,7 @@ import MomentsCore
 struct SharingLabGateProbe {
     static let operations: Set<String> = [
         "gateChapter", "gateInvite", "gateJoin", "gateLeave", "gateMe", "gateRead", "gateSave", "gateRace",
+        "gateLeaveWhile",
     ]
     static let zonePrefix = SharingController.labChapterZonePrefix + "gate-"
 
@@ -46,6 +47,7 @@ struct SharingLabGateProbe {
         case "gateRead": return try await read(command, in: cloud)
         case "gateSave": return try await save(command, in: cloud)
         case "gateRace": return try await race(command, in: cloud)
+        case "gateLeaveWhile": return try await leaveWhile(command, in: cloud)
         default: throw SharingLabError.unknownOperation(command.op)
         }
     }
@@ -213,7 +215,7 @@ struct SharingLabGateProbe {
 
     /// What iCloud said, record by record: 0 saved or deleted, else the
     /// CKError's code; a record it said nothing about is missing.
-    private struct Outcome {
+    struct Outcome {
         var saved: [String: Int] = [:]
         var deleted: [String: Int] = [:]
         /// The code for the whole request; -2 when no answer came at all.
@@ -272,7 +274,7 @@ struct SharingLabGateProbe {
 
     /// One atomic request. `force` ignores the tags, as the check of the
     /// check: that is what an iCloud without the rule would look like.
-    private static func request(saving: [CKRecord], deleting: [CKRecord.ID] = [], force: Bool = false, atomic: Bool = true) -> CKModifyRecordsOperation {
+    static func request(saving: [CKRecord], deleting: [CKRecord.ID] = [], force: Bool = false, atomic: Bool = true) -> CKModifyRecordsOperation {
         let operation = CKModifyRecordsOperation(recordsToSave: saving, recordIDsToDelete: deleting)
         operation.savePolicy = force ? .allKeys : .ifServerRecordUnchanged
         operation.isAtomic = atomic
@@ -284,7 +286,7 @@ struct SharingLabGateProbe {
         return operation
     }
 
-    nonisolated private static func send(_ operation: CKModifyRecordsOperation, to database: CKDatabase) async -> Outcome {
+    nonisolated static func send(_ operation: CKModifyRecordsOperation, to database: CKDatabase) async -> Outcome {
         let collector = Collector()
         let onlyRecord: String? = {
             let names = (operation.recordsToSave ?? []).map { (record: CKRecord) -> String in record.recordID.recordName }
@@ -344,7 +346,7 @@ struct SharingLabGateProbe {
     }
 
     /// The gate with the tag held under `label`, never a newer one.
-    private static func gate(held label: String, value: String) throws -> CKRecord {
+    static func gate(held label: String, value: String) throws -> CKRecord {
         let record = try record(held: label)
         record["name"] = value
         return record
@@ -366,6 +368,7 @@ struct SharingLabGateProbe {
         if let name = command.args["word"] {
             let word = CKRecord(recordType: "Memory", recordID: CKRecord.ID(recordName: name, zoneID: zoneID))
             word["text"] = "Synthetic words " + name
+            if let photo = command.args["under"] { word["mediaID"] = photo }
             out.append(word)
         }
         if let name = command.args["photo"] {
@@ -492,6 +495,34 @@ struct SharingLabGateProbe {
         let read = await readForAnswer(command, zoneID, database, cloud)
         let acted = await acting.value
         return ["act": acted.value, "settle": settled.value, "read": read]
+    }
+
+    /// An upload with a held tag and, from the same app, leaving the share:
+    /// `actAfter` and `leaveAfter` are milliseconds from now.
+    private func leaveWhile(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let (database, zoneID) = try place(command, in: cloud)
+        guard zoneID.ownerName != CKCurrentUserDefaultName else { throw SharingLabError.refused("this account owns the chapter") }
+        guard let actAfter = Int(try command.argument("actAfter")), let leaveAfter = Int(try command.argument("leaveAfter")) else {
+            throw SharingLabError.refused("actAfter and leaveAfter are milliseconds")
+        }
+        let content = try Self.content(command, in: zoneID)
+        defer { Self.removeFile(command) }
+        let act = Self.request(saving: content + [try Self.gate(held: command.argument("tag"), value: command.argument("value"))])
+        let zero = Self.now
+        let acting = Task { () -> Outcome in
+            await Self.wait(until: zero + actAfter)
+            return await Self.send(act, to: database)
+        }
+        await Self.wait(until: zero + leaveAfter)
+        let started = Self.now
+        var code = 0
+        do {
+            _ = try await database.deleteRecord(withID: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
+        } catch {
+            code = Self.code(error)
+        }
+        let left: [String: SharingLabValue] = ["code": .int(code), "started": .int(started), "ended": .int(Self.now)]
+        return ["act": await acting.value.value, "left": .object(left)]
     }
 
     /// A read that fails is said, not thrown: the requests before it count.

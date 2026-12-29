@@ -2554,6 +2554,10 @@ class FriendLinkScenario(FriendGateScenario):
         # Closed until the very yes, or what follows proves nothing.
         before = self.outside("right before the yes")
         self.answer("approve")
+        return f"{before}; {self.enter()}"
+
+    def enter(self) -> str:
+        """Somebody approved opens the link, accepts and reads the word."""
         early = self.ask(self.partner, "askAccess")
         deadline, opened, opens = self.clock() + self.access_wait, {}, 0
         while opened.get("accepted") != 0 and (self.clock() < deadline or not opens):
@@ -2561,6 +2565,7 @@ class FriendLinkScenario(FriendGateScenario):
                 self.sleep(5)
             opens += 1
             opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
+        self.first_status = opened.get("status")  # What the link said before accepting.
         inside = self.inside()
         while not inside and self.clock() < deadline:
             self.sleep(5)
@@ -2570,7 +2575,7 @@ class FriendLinkScenario(FriendGateScenario):
             raise LabError(f"UNCLEAR: the approved person cannot read after {self.access_wait:.0f} s: opening says "
                            f"{opened.get('lookedAt')}/{opened.get('accepted')} (if a second run says the same, take it as: "
                            "an approved person does not get in)")
-        return (f"{before}; could read before opening the link again: {self.word in early.get('records', [])}; "
+        return (f"could read before opening the link again: {self.word in early.get('records', [])}; "
                 f"opened {opens} time(s)")
 
     def inside(self) -> bool:
@@ -2805,6 +2810,12 @@ class FriendTapScenario(FriendLinkScenario):
     def step_tap_closed(self) -> str:
         self.make(requests=False)
         return self.tap("no requests")[1]
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sharing_lab_friend_cases import friend_cases  # noqa: E402
+
+FRIEND_CASES = friend_cases(sys.modules[__name__])
 
 
 class OwnZoneMacIPhoneScenario:
@@ -4832,7 +4843,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       wait_timeout=args.wait, poll=step_poll)
     else:
         kind = {one.name: one for one in (InviteLinkScenario, FriendGateScenario, FriendDeleteScenario,
-                                          FriendLinkScenario, FriendTapScenario)}.get(selected_scenario, Scenario)
+                                          FriendLinkScenario, FriendTapScenario, *FRIEND_CASES)}.get(selected_scenario, Scenario)
         scenario = kind(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                         push_wait=args.push_wait, reopen=reopen,
                         # `scenario` runs against the apps already listening.
@@ -4900,7 +4911,7 @@ def main(argv: list[str] | None = None) -> int:
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
                                 DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name,
                                 InviteLinkScenario.name, FriendGateScenario.name, FriendDeleteScenario.name,
-                                FriendLinkScenario.name, FriendTapScenario.name),
+                                FriendLinkScenario.name, FriendTapScenario.name, *(one.name for one in FRIEND_CASES)),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,

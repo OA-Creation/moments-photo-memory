@@ -15,6 +15,7 @@ import MomentsCore
 struct SharingLabRequestProbe {
     static let operations: Set<String> = [
         "askChapter", "askOpen", "askAccess", "askRequest", "askList", "askAnswer", "askStop",
+        "askHold", "askTouch", "askMixed",
     ]
 
     /// The app's own iCloud container; nil while signed out.
@@ -42,6 +43,16 @@ struct SharingLabRequestProbe {
         case "askRequest": return try await request(command, in: cloud)
         case "askList": return Self.describe(try await share(command, in: cloud))
         case "askAnswer": return try await answer(command, in: cloud)
+        case "askHold":
+            Self.heldShare = try await share(command, in: cloud)
+            return [:]
+        case "askTouch":
+            // Any change of the share, so that its held copy is an old one.
+            let share = try await share(command, in: cloud)
+            share[CKShare.SystemFieldKey.title] = ("Synthetic chapter " + UUID().uuidString) as NSString
+            _ = try await save([share], in: cloud)
+            return [:]
+        case "askMixed": return try await mixed(command, in: cloud)
         case "askStop":
             _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: try ownZone(command))
             return [:]
@@ -154,6 +165,49 @@ struct SharingLabRequestProbe {
             throw SharingLabError.notFound("the saved share")
         }
         return Self.describe(saved)
+    }
+
+    /// The share as `askHold` read it, for one `askMixed`.
+    private static var heldShare: CKShare?
+
+    /// Approves or removes a person and changes that person's record, in one
+    /// atomic request, with the share and the record's tag held before.
+    /// `person` is the gate iCloud tells for them, or `untold`.
+    @available(macOS 26.0, *)
+    private func mixed(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
+        let zoneID = try ownZone(command)
+        guard let share = Self.heldShare, share.recordID.zoneID.zoneName == zoneID.zoneName else {
+            throw SharingLabError.notFound("a held share of this chapter")
+        }
+        Self.heldShare = nil
+        let wanted = try command.argument("person")
+        func told(_ identity: CKUserIdentity) -> String {
+            guard let id = identity.userRecordID else { return "untold" }
+            return SharingLabGateProbe.gateName(chapter: zoneID.zoneName, user: id.recordName)
+        }
+        let record = try SharingLabGateProbe.gate(held: command.argument("tag"), value: command.argument("value"))
+        guard record.recordID.zoneID.zoneName == zoneID.zoneName, record.recordID.recordName == (try command.argument("gate")) else {
+            throw SharingLabError.refused("the held record is not the one the command names")
+        }
+        switch try command.argument("answer") {
+        case "approve":
+            guard share.requesters.count == 1, let person = share.requesters.first, told(person.userIdentity) == wanted else {
+                throw SharingLabError.refused("the one who asks is not the one the command names")
+            }
+            let participant = try await Self.participant(for: person.participantLookupInfo, in: cloud)
+            participant.permission = .readWrite
+            share.addParticipant(participant)
+        case "remove":
+            let others = share.participants.filter { (person: CKShare.Participant) -> Bool in person.role != .owner }
+            guard others.count == 1, let person = others.first, told(person.userIdentity) == wanted else {
+                throw SharingLabError.refused("the member is not the one the command names")
+            }
+            share.removeParticipant(person)
+        case let other:
+            throw SharingLabError.refused("answer is approve or remove, not \(other)")
+        }
+        let operation = SharingLabGateProbe.request(saving: [share, record])
+        return ["request": await SharingLabGateProbe.send(operation, to: cloud.privateCloudDatabase).value]
     }
 
     private final class Found: @unchecked Sendable {
