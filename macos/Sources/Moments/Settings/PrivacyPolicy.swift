@@ -12,9 +12,9 @@ enum PrivacyPolicy {
         var id: String { title }
     }
 
-    /// Who answers for Moments and where to write. Empty until the owner has
-    /// decided on both; the check stays red until then.
-    static let contact = ""
+    /// Who answers for Moments and where to write, as the owner decided
+    /// (2026-12-29). This address is for the policy and TestFlight only.
+    static let contact = "OA\n2788725821@qq.com"
 
     static var parts: [Part] {
         [

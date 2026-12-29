@@ -43,6 +43,9 @@ You can delete photos and words in Moments. To remove your library, delete Momen
 
 ### Contact
 
+OA
+2788725821@qq.com
+
 ## Datenschutzerklärung
 
 ### Deine Fotos und Worte
@@ -83,6 +86,9 @@ Fotos und Worte kannst du in Moments löschen. Um deine ganze Mediathek zu entfe
 
 ### Kontakt
 
+OA
+2788725821@qq.com
+
 ## 隐私说明
 
 ### 你的照片和文字
@@ -122,3 +128,6 @@ Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 
 你可以在 Moments 里删除照片和文字。想删掉整个资料库，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。Mac 的「资源库」里可能还会留下小组件的小图和设置。想删掉发给我们的诊断信息，就写信给我们。
 
 ### 联系我们
+
+OA
+2788725821@qq.com

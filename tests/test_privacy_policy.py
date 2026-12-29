@@ -23,7 +23,7 @@ def in_the_app(language):
     parts = re.findall(rf'Part\(\s*title: {literal},\s*text: (?:{literal}|contact)\s*\)', body)
     if len(parts) != body.count('Part('):
         raise AssertionError('a part is written in a way this test cannot read')
-    contact = re.search(r'static let contact = "(.*)"', SOURCE).group(1)
+    contact = re.search(r'static let contact = "(.*)"', SOURCE).group(1).replace('\\n', '\n')
     return [(words(title, table or 'Localizable', language),
              words(text, text_table or 'Localizable', language) if text else contact)
             for title, table, text, text_table in parts]
@@ -48,7 +48,7 @@ class PrivacyPolicyTests(unittest.TestCase):
                 self.assertEqual(parts, in_the_app(language))
 
     def test_it_names_who_answers(self):
-        self.assertTrue(in_the_app('en')[-1][1], 'PrivacyPolicy.contact is empty: it waits for the owner')
+        self.assertRegex(in_the_app('en')[-1][1], r'^\w+\n\S+@\S+$')
 
 
 if __name__ == '__main__':
