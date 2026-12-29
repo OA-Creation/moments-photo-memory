@@ -227,6 +227,11 @@ final class SharingLabRemote {
             let sharing = self.sharing
             return try await SharingLabChapterProbe.live(library: requireLibrary(), cloud: { sharing.labCloud }).perform(command)
         }
+        if SharingLabGateProbe.operations.contains(command.op) {
+            try requireDevelopment()
+            let sharing = self.sharing
+            return try await SharingLabGateProbe(cloud: { sharing.labCloud }).perform(command)
+        }
         switch command.op {
         case "ping":
             return status()

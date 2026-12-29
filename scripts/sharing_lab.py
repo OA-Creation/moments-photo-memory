@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
@@ -359,6 +360,8 @@ class Report:
     reopens: int = 0
     # How many commands were sent again after a passing CloudKit refusal.
     retries: int = 0
+    # A scenario's raw answers round by round (rounds.json).
+    rounds: list[dict] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -1505,6 +1508,562 @@ class InviteLinkScenario(Scenario):
         self.url = link
         self.step_accept()
         return self.step_joined()
+
+
+# MARK: What iCloud does with an old tag (friend-gate)
+
+STALE_TAG, IN_FAILED_BATCH = 14, 22  # CKError.serverRecordChanged, .batchRequestFailed
+
+
+def gate_verdict(request: dict, gate: str, content: Iterable[str]) -> str:
+    """What iCloud said to one atomic request that carried `gate`: `saved`,
+    `refused` (only for an old tag: any other error proves nothing), `half`
+    (part of it saved: not atomic) or `unclear: <codes>`."""
+    said = request.get("saved", {})
+    items = [said.get(name) for name in content]
+    if said.get(gate) == 0 and all(code == 0 for code in items) and request.get("whole") == 0:
+        return "saved"
+    if said.get(gate) == STALE_TAG and all(code != 0 for code in items):
+        return "refused"
+    if any(code == 0 for code in [said.get(gate), *items]) and any(code not in (0, None) for code in [said.get(gate), *items]):
+        return "half"
+    return f"unclear: request {request.get('whole')}, records {sorted(str(code) for code in said.values())}"
+
+
+def gate_text(read: dict | None, name: str) -> str | None:
+    """The text a read shows for a record, None when it is not there."""
+    return next((r.get("text") or "" for r in (read or {}).get("records", []) if r["name"] == name), None)
+
+
+def read_worked(read: dict | None) -> bool:
+    return bool(read) and "failed" not in read and "records" in read
+
+
+@dataclass
+class GateRound:
+    """One round's result: `faults` (iCloud broke a rule the design needs),
+    or which request came `first`, or why it proves nothing (`unclear`).
+    `lands` is whether the content must be there in every later read, None
+    when that is not known."""
+    faults: list[str] = field(default_factory=list)
+    first: str = ""
+    unclear: str = ""
+    lands: bool | None = None
+
+
+def judge_stale(request: dict, reads: list[dict], *, gate: str, content: str | None, current: str) -> GateRound:
+    """A request with a tag from before the gate became `current`."""
+    said = gate_verdict(request, gate, [content] if content else [])
+    # Whatever was answered, a request sent after the change must never land.
+    out = GateRound(first="change", lands=said == "saved")
+    if said in ("saved", "half"):
+        out.faults.append(f"an old tag was accepted ({said})")
+    elif said != "refused":
+        out.unclear = said
+    if not all(read_worked(read) for read in reads):
+        out.unclear = out.unclear or "a read failed"
+        return out
+    if content and any(gate_text(read, content) is not None for read in reads):
+        out.faults.append("the content of the late request is there")
+    if any(gate_text(read, gate) != current for read in reads):
+        out.faults.append("the gate is not what was saved last")
+    return out
+
+
+def judge_race(result: dict, *, gate: str, content: str, value: str, settle_value: str) -> GateRound:
+    """The act and the settle request with ONE old tag, and the read begun
+    after the settle request was answered. Nobody else changes this gate."""
+    out = GateRound()
+    act = gate_verdict(result["act"], gate, [content])
+    settle = gate_verdict(result["settle"], gate, [])
+    read = result.get("read")
+    if act == "saved" and settle == "saved":
+        out.faults.append("two requests with one tag were both accepted")
+    if act == "half":
+        out.faults.append("a part of the act was saved")
+    if settle not in ("saved", "refused"):
+        out.unclear = f"settle {settle}"
+        return out
+    if act == "refused" and settle == "refused":
+        out.unclear = "both were refused"
+        return out
+    out.first = "settle" if settle == "saved" else "act"
+    out.lands = settle == "refused"
+    if not read_worked(read):
+        out.unclear = "the read failed"
+        return out
+    there = gate_text(read, content) is not None
+    if there and settle == "saved":
+        out.faults.append("the act landed although the settle request was saved")
+    if not there and settle == "refused":
+        out.faults.append("the read after the refusal does not show what the act landed")
+    if gate_text(read, gate) != (settle_value if settle == "saved" else value):
+        out.faults.append("the read shows an older gate")
+    return out
+
+
+def judge_cross(request: dict, change: dict, *, gate: str, content: str, change_value: str) -> GateRound:
+    """One account acts with the tag it holds while the other changes that
+    gate with a fresh tag and then reads."""
+    out = GateRound()
+    act = gate_verdict(request, gate, [content])
+    changed = gate_verdict(change["request"], gate, [])
+    read = change.get("read")
+    if act == "half":
+        out.faults.append("a part of the act was saved")
+    if changed != "saved":
+        out.unclear = f"change {changed}"
+        out.lands = {"saved": True, "refused": False}.get(act)
+        return out
+    if not read_worked(read):
+        out.unclear = "the read failed"
+        return out
+    there = gate_text(read, content) is not None
+    # Whatever the act was told: the gate has changed, so what this read does
+    # not show may never appear.
+    out.lands = there
+    if act == "saved":
+        out.first = "act"
+        if not there:
+            out.faults.append("the read after the change does not show what had landed, or an old tag was accepted")
+    elif act == "refused":
+        out.first = "change"
+        if there:
+            out.faults.append("a refused act is there")
+    else:
+        out.unclear = act
+    if gate_text(read, gate) != change_value:
+        out.faults.append("the read shows an older gate")
+    return out
+
+
+def overlapped(a: dict, b: dict) -> bool:
+    """Whether both requests were under way at the same moment."""
+    return a.get("started", 0) < b.get("ended", 0) and b.get("started", 0) < a.get("ended", 0)
+
+
+class FriendGateScenario(Scenario):
+    """What iCloud does with an old tag (`friend-gate`): the questions that
+    decide whether friends can write in a shared chapter. Made-up records in
+    a zone of its own; none of the app's sharing code. The partner's account
+    plays the friend."""
+
+    name = "friend-gate"
+    # For each race: at least this many clear rounds, and this many in which
+    # each request came first, within the limit.
+    clear_rounds, each_first, most_rounds = 10, 4, 28
+    stale_rounds, stale_limit = 3, 8
+    late_wait = 120.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.chapter = ""
+        self.gates: dict[Device, str] = {}
+        self.ledger: dict[str, bool] = {}
+        self.outcome: dict[str, str] = {}  # step → passed, FAIL, UNCLEAR
+        self.number = 0
+
+    def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
+        return [
+            ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+            ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+            ("chapter", "A made-up chapter, the friend joins / 建一个测试篇章，朋友加入", self.step_chapter),
+            ("controls", "The check sees a good save, and goes red when tags are ignored / 检查本身有效：正常能存，旧凭据被放行时会报红",
+             self.step_controls),
+            ("same-id", "Both sides find a person's gate under the same name / 两边用同一个名字找到同一个人的记录", self.step_same_id),
+            ("stale", "A request with an old tag is refused / 带旧凭据的请求被拒绝", self.step_stale),
+            ("race", "Of two requests with one tag only one lands, and the next read tells which / 同一凭据的两个请求只有一个成功，随后读得到结果",
+             self.step_race),
+            ("lost", "The same when the act is given up without an answer / 没等到回音就放弃时也一样", self.step_lost),
+            ("cross", "One account acts while the other changes the gate and reads / 一方写入时另一方改记录并读取", self.step_cross),
+            ("late", "Nothing appears or disappears later / 之后没有东西晚到或消失", self.step_late),
+            ("gone", "Deleting a batch with a name already gone / 批量删除里有已经不在的名字", self.step_gone),
+            ("rejoin", "Left and invited again: the same gate / 退出再加入后还是同一个记录", self.step_rejoin),
+        ]
+
+    # The run
+
+    needed = {"ready", "clean", "chapter", "controls"}
+    deciding = ("stale", "race", "lost", "cross", "late")
+
+    def run(self) -> Report:
+        stopped = False
+        for name, title, action in self.steps():
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if stopped:
+                step.status, self.outcome[name] = "skipped", "UNCLEAR"
+                continue
+            started, retried = self.clock(), len(self.retried)
+            try:
+                step.detail, step.status, self.outcome[name] = action() or "", "passed", "passed"
+            except (LabError, OSError) as error:
+                step.status, step.detail = "failed", str(error)
+                self.outcome[name] = "FAIL" if step.detail.startswith("FAIL") else "UNCLEAR"
+                stopped = name in self.needed
+            except (KeyError, TypeError, ValueError) as error:
+                step.status, step.detail = "failed", f"UNCLEAR: an answer the lab does not understand: {error!r}"
+                self.outcome[name], stopped = "UNCLEAR", name in self.needed
+            step.detail = "; ".join((*self.retried[retried:], step.detail))
+            step.seconds = self.clock() - started
+        self.cleanup()
+        self.report.retries = len(self.retried)
+        self.report.notes.insert(0, self.verdict())
+        return self.report
+
+    def verdict(self) -> str:
+        said = [self.outcome.get(name, "UNCLEAR") for name in self.deciding]
+        overall = "FAIL" if "FAIL" in said else "UNCLEAR" if set(said) != {"passed"} or self.outcome.get("controls") != "passed" else "PASS"
+        rest = ", ".join(f"{name} {self.outcome.get(name)}" for name in ("same-id", "gone", "rejoin"))
+        return (f"VERDICT {overall}: " + ", ".join(f"{name} {result}" for name, result in zip(self.deciding, said))
+                + f". Not deciding: {rest}")
+
+    # Helpers
+
+    def fresh_name(self, kind: str) -> str:
+        self.number += 1
+        return f"{kind}-{self.number:03d}-{uuid.uuid4().hex}"
+
+    def ask(self, device: Device, op: str, **args: str) -> dict:
+        return self.send_retrying(device, op, chapter=self.chapter, **args)
+
+    def read(self, device: Device, **args: str) -> dict:
+        return self.ask(device, "gateRead", **args)
+
+    def hold(self, device: Device, gate: str, label: str = "old") -> None:
+        self.read(device, gate=gate, hold=label)
+
+    def breathe(self, *requests: dict) -> None:
+        """Waits as long as iCloud asks after it said it is busy."""
+        asked = max((request.get("retryAfter") or 0 for request in requests), default=0)
+        if asked:
+            self.sleep(min(asked + 1, self.retry_ceiling))
+
+    def note(self, case: str, number: int, result: GateRound, content: str | None, **raw) -> None:
+        """Keeps the raw answers (rounds.json) and what must be there later."""
+        if content is not None and result.lands is not None:
+            self.ledger[content] = result.lands
+        for value in raw.values():
+            # The read is long; what counted of it is in the result.
+            if isinstance(value, dict) and isinstance(value.get("read"), dict):
+                read = value["read"]
+                value["read"] = {k: read.get(k) for k in ("pages", "started", "ended", "failed")} | {
+                    "records": len(read.get("records", []))}
+        self.report.rounds.append({"case": case, "round": number, "content": content, **result.__dict__, **raw})
+
+    def finish(self, lines: list[str], faults: list[str], unclear: list[str]) -> str:
+        text = "; ".join(lines)
+        if faults:
+            raise LabError(f"FAIL: {'; '.join(faults[:6])} ({len(faults)} in all). {text}")
+        if unclear:
+            raise LabError(f"UNCLEAR: {'; '.join(unclear)}. {text}")
+        return text
+
+    def other(self, device: Device) -> Device:
+        return self.partner if device is self.owner else self.owner
+
+    # Setup
+
+    def join(self, url: str) -> None:
+        # A new invitation answers 33, "may need verification", for a while.
+        for attempt in range(6):
+            try:
+                self.chapter = self.send_retrying(self.partner, "gateJoin", url=url)["chapter"]
+                return
+            except LabError as error:
+                if attempt == 5 or REFUSED_CKERROR.search(str(error)) is None:
+                    raise
+                self.sleep(5)
+
+    def step_chapter(self) -> str:
+        made = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
+        self.join(made["url"])
+        if self.chapter != made["chapter"]:
+            raise LabError("the friend joined another chapter")
+        for device in (self.owner, self.partner):
+            gate = self.ask(device, "gateMe")["gate"]
+            self.gates[device] = gate
+            if gate_text(self.read(device), gate) is not None:
+                raise LabError(f"{device.name}: a new chapter already has this gate")
+            made = self.ask(device, "gateSave", gate=gate, tag="new", value=uuid.uuid4().hex)["request"]
+            if gate_verdict(made, gate, []) != "saved":
+                raise LabError(f"{device.name}: the gate could not be made: {gate_verdict(made, gate, [])}")
+        if self.gates[self.owner] == self.gates[self.partner]:
+            raise LabError("both accounts have the same gate: are the test users signed in to one account?")
+        return "each made its own gate"
+
+    def step_controls(self) -> str:
+        """Without these no refusal means anything: the same request with a
+        current tag goes through and both sides see it, twice in a row with
+        the tag iCloud answered with; and when iCloud is told to ignore the
+        tags, `judge_stale` says so."""
+        for device in (self.owner, self.partner):
+            gate = self.gates[device]
+            for kind in ("word", "photo"):
+                self.hold(device, gate)
+                for tag in ("old", "kept"):
+                    content, value = self.fresh_name(kind), uuid.uuid4().hex
+                    request = self.ask(device, "gateSave", gate=gate, tag=tag, value=value, keep="kept",
+                                       **{kind: content})["request"]
+                    said = gate_verdict(request, gate, [content])
+                    if said != "saved":
+                        raise LabError(f"{device.name}: a {kind} with a current tag ({tag}) was not saved: {said}")
+                    self.ledger[content] = True
+                    for reader in (self.owner, self.partner):
+                        read = self.read(reader)
+                        if gate_text(read, content) is None or gate_text(read, gate) != value:
+                            raise LabError(f"{reader.name}: does not see the {kind} {device.name} just saved")
+            result = self.stale_round("control", 0, device, self.other(device), "word", force=True)
+            if len(result.faults) < 3 or result.lands is not True:
+                raise LabError(f"{device.name}: tags were ignored on purpose and the check did not see it: {result}")
+        return "current tags are accepted; ignored tags are noticed"
+
+    # The questions
+
+    def stale_round(self, case: str, number: int, writer: Device, changer: Device, kind: str, *,
+                    force: bool = False) -> GateRound:
+        gate, current = self.gates[writer], uuid.uuid4().hex
+        content = None if kind == "alone" else self.fresh_name(kind)
+        self.hold(writer, gate)
+        change = self.ask(changer, "gateSave", gate=gate, tag="fresh", value=current)["request"]
+        self.breathe(change)
+        if gate_verdict(change, gate, []) != "saved":
+            result = GateRound(unclear="the gate could not be changed")
+            self.note(case, number, result, None, change=change)
+            return result
+        extra = {} if content is None else {kind: content}
+        if force:
+            extra["force"] = "true"
+        request = self.ask(writer, "gateSave", gate=gate, tag="old", value=uuid.uuid4().hex, **extra)["request"]
+        reads = [self.read(device) for device in (self.owner, self.partner)]
+        result = judge_stale(request, reads, gate=gate, content=content, current=current)
+        self.note(case, number, result, content, change=change, request=request)
+        self.breathe(request)
+        return result
+
+    def step_stale(self) -> str:
+        lines, faults, unclear = [], [], []
+        for device in (self.owner, self.partner):
+            # Two devices making the first gate: the second must be refused.
+            gate = self.gates[device]
+            current = gate_text(self.read(device), gate) or ""
+            request = self.ask(device, "gateSave", gate=gate, tag="new", value=uuid.uuid4().hex)["request"]
+            result = judge_stale(request, [self.read(device)], gate=gate, content=None, current=current)
+            case = f"{device.name} makes its gate again"
+            self.note(case, 1, result, None, request=request)
+            faults += [f"{case}: {fault}" for fault in result.faults]
+            unclear += [f"{case}: {result.unclear}"] if result.unclear else []
+        for writer in (self.partner, self.owner):
+            for changer in (writer, self.other(writer)):
+                for kind in ("alone", "word", "photo"):
+                    case = f"{writer.name} after {'itself' if changer is writer else changer.name}, {kind}"
+                    clear = number = 0
+                    while clear < self.stale_rounds and number < self.stale_limit:
+                        number += 1
+                        result = self.stale_round(case, number, writer, changer, kind)
+                        faults += [f"{case} {number}: {fault}" for fault in result.faults]
+                        clear += not result.unclear
+                    lines.append(f"{case}: {clear} clear of {number}")
+                    if clear < self.stale_rounds:
+                        unclear.append(f"{case}: only {clear} clear rounds")
+        return self.finish(lines, faults, unclear)
+
+    def play(self, case: str, start: int, round_: Callable[[int, int], tuple[GateRound, bool]], *,
+             needs_overlap: bool = True) -> tuple[str, list[str], str]:
+        """Plays rounds with the second request moved towards the moment at
+        which the order turns: later while it comes first, earlier while the
+        act does. So most rounds are close calls."""
+        offset, step, before = start, 320, ""
+        first = {"act": 0, "other": 0}
+        clear = together = number = 0
+        faults: list[str] = []
+        while number < self.most_rounds and (clear < self.clear_rounds or min(first.values()) < self.each_first
+                                             or (needs_overlap and together < self.each_first)):
+            number += 1
+            result, both = round_(number, offset)
+            faults += [f"{case} {number}: {fault}" for fault in result.faults]
+            if result.unclear:
+                continue
+            clear += 1
+            together += both
+            who = "act" if result.first == "act" else "other"
+            first[who] += 1
+            if before and who != before:
+                step = max(step // 2, 20)
+            before = who
+            offset += -step if who == "act" else step
+        line = (f"{case}: {clear} clear of {number}, act first {first['act']}, gate first {first['other']}"
+                + (f", under way together {together}" if needs_overlap else ""))
+        short = (clear < self.clear_rounds or min(first.values()) < self.each_first
+                 or (needs_overlap and together < self.each_first))
+        return line, faults, f"{case}: too few clear or close rounds" if short else ""
+
+    def race_round(self, case: str, number: int, device: Device, kind: str, offset: int, give_up: bool) -> tuple[GateRound, bool]:
+        gate, content = self.gates[device], self.fresh_name(kind)
+        value, settle_value = uuid.uuid4().hex, uuid.uuid4().hex
+        self.hold(device, gate)
+        if give_up:
+            # Given up at `offset`, settled right after, as the app would.
+            offset = max(offset, 0)
+            times = {"actAfter": 0, "cancelAfter": offset, "settleAfter": offset + 10}
+        else:
+            times = {"actAfter": max(-offset, 0), "settleAfter": max(offset, 0)}
+        # Every other round reads in small pages, as a full chapter would.
+        pages = {"pageSize": 25} if number % 2 else {}
+        answer = self.ask(device, "gateRace", gate=gate, tag="old", value=value, settleValue=settle_value,
+                          **{kind: content}, **times, **pages)
+        result = judge_race(answer, gate=gate, content=content, value=value, settle_value=settle_value)
+        both = overlapped(answer["act"], answer["settle"])
+        self.note(case, number, result, content, offset=offset, answer=answer)
+        self.breathe(answer["act"], answer["settle"])
+        return result, both
+
+    def races(self, give_up: bool) -> str:
+        lines, faults, unclear = [], [], []
+        for device, kind in ((self.partner, "word"), (self.partner, "photo"), (self.owner, "word")):
+            case = f"{device.name} {kind}" + (", given up" if give_up else "")
+            line, bad, short = self.play(
+                case, 400 if give_up else 0,
+                lambda number, offset, case=case, device=device, kind=kind:
+                    self.race_round(case, number, device, kind, offset, give_up),
+                needs_overlap=not give_up)
+            if give_up:
+                rounds = [r for r in self.report.rounds if r["case"] == case and r["first"] == "act"]
+                landed = sum(gate_verdict(r["answer"]["act"], self.gates[device], [r["content"]]) != "saved" for r in rounds)
+                line += f", landed without an answer {landed}"
+            lines.append(line)
+            faults += bad
+            unclear += [short] if short else []
+        return self.finish(lines, faults, unclear)
+
+    def step_race(self) -> str:
+        return self.races(give_up=False)
+
+    def step_lost(self) -> str:
+        return self.races(give_up=True)
+
+    def cross_round(self, case: str, number: int, actor: Device, kind: str, offset: int) -> tuple[GateRound, bool]:
+        gate, content, change_value = self.gates[actor], self.fresh_name(kind), uuid.uuid4().hex
+        changer = self.other(actor)
+        self.hold(actor, gate)
+        # One Mac, one clock: both apps start at a moment both can meet.
+        start = int(time.time() * 1000) + 1500
+        pages = {"pageSize": 25} if number % 2 else {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            acting = pool.submit(actor.send, "gateSave", chapter=self.chapter, gate=gate, tag="old",
+                                 value=uuid.uuid4().hex, at=start + max(-offset, 0), **{kind: content})
+            changing = pool.submit(changer.send, "gateSave", chapter=self.chapter, gate=gate, tag="fresh",
+                                   value=change_value, at=start + max(offset, 0), thenRead="true", **pages)
+            act, change = acting.result(), changing.result()
+        result = judge_cross(act["request"], change, gate=gate, content=content, change_value=change_value)
+        # A change that lost the race was sent again: any of its tries counts.
+        both = any(overlapped(act["request"], attempt) for attempt in change["tries"])
+        self.note(case, number, result, content, offset=offset, act=act, change=change)
+        self.breathe(act["request"], change["request"])
+        return result, both
+
+    def step_cross(self) -> str:
+        lines, faults, unclear = [], [], []
+        for actor, kind in ((self.partner, "word"), (self.partner, "photo"), (self.owner, "word")):
+            case = f"{actor.name} acts, {self.other(actor).name} changes, {kind}"
+            line, bad, short = self.play(
+                case, 0, lambda number, offset, case=case, actor=actor, kind=kind:
+                    self.cross_round(case, number, actor, kind, offset))
+            lines.append(line)
+            faults += bad
+            unclear += [short] if short else []
+        return self.finish(lines, faults, unclear)
+
+    def step_late(self) -> str:
+        """Everything the run knows to be there or not, read by both once any
+        late request has had time to land."""
+        self.sleep(self.late_wait)
+        faults, lines = [], []
+        for device in (self.owner, self.partner):
+            for size in ({}, {"pageSize": 25}):
+                read = self.read(device, **size)
+                names = {record["name"] for record in read["records"]}
+                late = sorted(name for name, lands in self.ledger.items() if not lands and name in names)
+                missing = sorted(name for name, lands in self.ledger.items() if lands and name not in names)
+                faults += [f"{device.name}: {name} appeared later" for name in late]
+                faults += [f"{device.name}: {name} is missing" for name in missing]
+                lines.append(f"{device.name}: {len(names)} records in {read['pages']} page(s)")
+        lines.append(f"{sum(self.ledger.values())} there, {len(self.ledger) - sum(self.ledger.values())} not")
+        unclear = [] if self.ledger and not all(self.ledger.values()) else ["no refused request to look for"]
+        if lines and not any(int(line.split(" in ")[1].split()[0]) > 1 for line in lines[:-1]):
+            unclear.append("no read had more than one page")
+        return self.finish(lines, faults, unclear)
+
+    def step_same_id(self) -> str:
+        """Each person's own record, read by both: maker and last changer must
+        lead to the gate name that person works out for itself."""
+        lines, wrong = [], []
+        for writer in (self.owner, self.partner):
+            gate, word = self.gates[writer], self.fresh_name("word")
+            self.hold(writer, gate)
+            request = self.ask(writer, "gateSave", gate=gate, tag="old", value=uuid.uuid4().hex, word=word)["request"]
+            if gate_verdict(request, gate, [word]) != "saved":
+                raise LabError(f"UNCLEAR: {writer.name}: the word was not saved")
+            self.ledger[word] = True
+            for reader in (self.owner, self.partner):
+                read = self.read(reader)
+                record = next((r for r in read["records"] if r["name"] == word), None)
+                for what in ("by", "changedBy"):
+                    person = (record or {}).get(what) or {}
+                    if person.get("gate") != gate:
+                        wrong.append(f"{reader.name} reads another name in '{what}' of {writer.name}'s word")
+                    elif person.get("saidAsMe") != (reader is writer):
+                        lines.append(f"{reader.name} is told 'me: {person.get('saidAsMe')}' about {writer.name} in '{what}'")
+                members = {(member or {}).get("gate") for member in read.get("members", [])}
+                lines.append(f"{reader.name} finds {writer.name} in the share's members: {gate in members}")
+        if wrong:
+            raise LabError("FAIL: " + "; ".join(wrong + lines))
+        return "; ".join(lines)
+
+    def step_gone(self) -> str:
+        """Not deciding: tells the base how to delete. In one batch: a name
+        already gone, one the other person changed meanwhile, one untouched
+        and one that never was."""
+        lines = []
+        for device in (self.owner, self.partner):
+            for atomic in ("true", "false"):
+                names = [self.fresh_name("word") for _ in range(3)]
+                for name in names:
+                    self.hold(device, self.gates[device])
+                    request = self.ask(device, "gateSave", gate=self.gates[device], tag="old", value=uuid.uuid4().hex, word=name)["request"]
+                    if gate_verdict(request, self.gates[device], [name]) != "saved":
+                        raise LabError("UNCLEAR: a word to delete was not saved")
+                other = self.other(device)
+                self.ask(other, "gateSave", delete=names[0])
+                self.ask(other, "gateSave", word=names[1], force="true")
+                request = self.ask(device, "gateSave", delete=",".join([*names, self.fresh_name("never")]), atomic=atomic)["request"]
+                left = [sum(gate_text(self.read(reader), name) is not None for name in names)
+                        for reader in (self.owner, self.partner)]
+                lines.append(f"{device.name}, atomic {atomic}: request {request.get('whole')}, records "
+                             f"{[request.get('deleted', {}).get(n) for n in names]}, left {left}")
+                self.report.rounds.append({"case": "gone", "atomic": atomic, "request": request, "left": left})
+                if any(left):
+                    raise LabError("FAIL: the batch left something: " + "; ".join(lines))
+        return "; ".join(lines)
+
+    def step_rejoin(self) -> str:
+        gate = self.gates[self.partner]
+        self.ask(self.partner, "gateLeave")
+        url = self.ask(self.owner, "gateInvite", account=self.partner_account)["url"]
+        self.join(url)
+        if self.ask(self.partner, "gateMe")["gate"] != gate:
+            raise LabError("FAIL: the friend has another name after coming back")
+        found = next((r for r in self.read(self.partner)["records"] if r["name"] == gate), None)
+        if found is None or (found.get("by") or {}).get("gate") != gate:
+            raise LabError("FAIL: the friend does not find the old gate as its own")
+        return self.joined_change(gate)
+
+    def joined_change(self, gate: str) -> str:
+        request = self.ask(self.partner, "gateSave", gate=gate, tag="fresh", value=uuid.uuid4().hex)["request"]
+        said = gate_verdict(request, gate, [])
+        if said != "saved":
+            raise LabError(f"UNCLEAR: the friend could not change the gate after coming back: {said}")
+        return "found and changed"
 
 
 class OwnZoneMacIPhoneScenario:
@@ -3410,6 +3969,8 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                                 f"over 3 s; see {', '.join(stalls)}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
+    if report.rounds:
+        (out / "rounds.json").write_text(json.dumps(report.rounds, indent=1, ensure_ascii=False) + "\n")
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
                                                     indent=2, ensure_ascii=False) + "\n")
     if log_minutes is not None:
@@ -3529,7 +4090,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       switch_owner=None if owner_mac is not None else switch_owner,
                                       wait_timeout=args.wait, poll=step_poll)
     else:
-        kind = InviteLinkScenario if selected_scenario == InviteLinkScenario.name else Scenario
+        kind = {InviteLinkScenario.name: InviteLinkScenario, FriendGateScenario.name: FriendGateScenario}.get(selected_scenario, Scenario)
         scenario = kind(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                         push_wait=args.push_wait, reopen=reopen,
                         # `scenario` runs against the apps already listening.
@@ -3594,7 +4155,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--scenario",
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
                                 DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name,
-                                InviteLinkScenario.name),
+                                InviteLinkScenario.name, FriendGateScenario.name),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,

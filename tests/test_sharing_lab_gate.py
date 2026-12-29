@@ -1,0 +1,267 @@
+"""The friend-gate scenario against a made-up iCloud that behaves, and against
+ones that break one rule each: the run may only be green for the first."""
+import importlib.util
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location('sharing_lab_gate_under_test',
+                                              Path(__file__).resolve().parents[1] / 'scripts' / 'sharing_lab.py')
+lab = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = lab
+SPEC.loader.exec_module(lab)
+
+CHAPTER = 'moments-chapter-gate-test'
+
+
+class FakeICloud:
+    """One zone. Every save that lands gets a number, which is its tag."""
+
+    def __init__(self, faults=()):
+        self.faults = set(faults)
+        self.records, self.writes, self.batch, self.asleep = {}, 0, 0, []
+        self.lock = threading.Condition()
+        self.waiting, self.done = {}, 0
+
+    def commit(self, who, saves, deletes=(), *, force=False, atomic=True):
+        """`saves`: (name, text, tag); tag None for a new record."""
+        ignore = force or 'ignore-tags' in self.faults or ('ignore-tag-of-gate-alone' in self.faults and len(saves) == 1)
+        codes = {}
+        for name, _, tag in saves:
+            current = self.records.get(name, {}).get('tag')
+            old = tag != current or 'tags-get-lost' in self.faults and tag is not None
+            codes[name] = 14 if old and not ignore else 0
+        gone = {name: 0 if name in self.records or 'gone-fails' not in self.faults else 11 for name in deletes}
+        if atomic and (any(codes.values()) or any(gone.values())):
+            codes = {name: code or 22 for name, code in codes.items()}
+            if 'not-atomic' in self.faults:
+                codes = {name: 0 if code == 22 else code for name, code in codes.items()}
+            gone = {name: code or 22 for name, code in gone.items()}
+        self.batch += not all(codes.values())
+        for name, text, _ in saves:
+            if codes[name] == 0:
+                self.writes += 1
+                maker = self.records.get(name, {}).get('by', who)
+                self.records[name] = {'text': text, 'tag': self.writes, 'by': maker, 'changedBy': who, 'batch': self.batch}
+        for name, code in gone.items():
+            if code == 0:
+                self.records.pop(name, None)
+        whole = 2 if any(codes.values()) or any(gone.values()) else 0
+        if 'always-busy' in self.faults and len(saves) == 2:
+            for name, _, _ in saves:
+                self.records.pop(name, None) if name.startswith(('word', 'photo')) else None
+            return {'saved': {}, 'deleted': {}, 'whole': 7, 'retryAfter': 2}
+        return {'saved': codes, 'deleted': gone, 'whole': whole}
+
+
+class FakeApp:
+    def __init__(self, name, cloud):
+        self.name, self.cloud, self.held, self.latest = name, cloud, {}, 0
+        self.transcript = []
+
+    def gate(self, who):
+        if 'other-id' in self.cloud.faults and who != self.name:
+            return f'gate-of-{who}-by-another-name'
+        return f'gate-of-{who}'
+
+    def read(self, args, *, behind=False):
+        out = []
+        for name, record in sorted(self.cloud.records.items()):
+            if behind and record['batch'] == self.cloud.batch:
+                continue
+            out.append({'name': name, 'text': record['text'],
+                        **{k: {'gate': self.gate(record[k]), 'saidAsMe': record[k] == self.name} for k in ('by', 'changedBy')}})
+        size = int(args.get('pageSize', 1000))
+        return {'records': out, 'members': [{'gate': self.gate(n)} for n in ('owner', 'partner')],
+                'pages': max(1, -(-len(out) // size)), 'started': 0, 'ended': 1}
+
+    def content(self, args):
+        return [(args[k], 'Synthetic words', None) for k in ('word', 'photo') if k in args]
+
+    def tag(self, args):
+        tag, gate = args['tag'], args['gate']
+        return None if tag == 'new' else self.cloud.records[gate]['tag'] if tag == 'fresh' else self.held[tag]
+
+    def send(self, op, **args):
+        cloud = self.cloud
+        if op == 'ping':
+            return {'phase': 'notShared', 'environment': 'development'}
+        if op in ('wipeCloud', 'gateLeave'):
+            return {}
+        if op == 'snapshot':
+            return {'phase': 'notShared', 'trips': []}
+        if op == 'gateChapter':
+            return {'chapter': CHAPTER, 'url': 'https://example.invalid'}
+        if op == 'gateInvite':
+            return {'url': 'https://example.invalid'}
+        if op == 'gateJoin':
+            return {'chapter': CHAPTER}
+        if op == 'gateMe':
+            return {'gate': f'gate-of-{self.name}'}
+        with cloud.lock:
+            if op == 'gateRead':
+                if 'lands-late' in cloud.faults and cloud.asleep and 'hold' not in args and args.get('late', True) and cloud.late:
+                    for who, saves in cloud.asleep:
+                        cloud.commit(who, saves, force=True)
+                    cloud.asleep = []
+                if 'hold' in args:
+                    self.held[args['hold']] = cloud.records[args['gate']]['tag']
+                return self.read(args)
+            if op == 'gateRace':
+                return self.race(args)
+            return self.save(args)
+
+    def race(self, args):
+        cloud = self.cloud
+        tag = self.held[args['tag']]
+        travel = 900 if 'photo' in args else 300
+        act = (args['actAfter'] + travel, 'act', self.content(args) + [(args['gate'], args['value'], tag)])
+        settle = (args['settleAfter'] + 250, 'settle', [(args['gate'], args['settleValue'], tag)])
+        cancelled = args.get('cancelAfter')
+        requests = [settle]
+        # A cancelled request that had already left still lands.
+        if cancelled is None or cancelled > travel // 3:
+            requests.append(act)
+        said = {}
+        read = None
+        for landing, who, saves in sorted(requests):
+            if who == 'act' and 'lands-late' in cloud.faults and read is not None:
+                cloud.asleep.append((self.name, saves))
+                said[who] = {'saved': {}, 'whole': 20}
+                continue
+            said[who] = cloud.commit(self.name, saves)
+            if who == 'settle':
+                read = self.read(args, behind='read-behind' in cloud.faults and said[who]['whole'] != 0)
+        if cancelled is not None and cancelled < travel + 50 or 'act' not in said:
+            said['act'] = {'saved': {}, 'whole': 20}
+        for who, begin, end in (('act', args['actAfter'], act[0] + 50), ('settle', args['settleAfter'], settle[0] + 50)):
+            said[who] |= {'started': begin, 'ended': end}
+        return {**said, 'read': read}
+
+    def save(self, args):
+        cloud = self.cloud
+        at = args.get('at')
+        if at is None:
+            answer = self.save_now(args)
+            return answer
+        # The other app's request goes at the same time: in order of landing.
+        travel = 900 if 'photo' in args else 300
+        if args['tag'] == 'fresh':
+            travel = 500
+        mine = (at + travel, self.name)
+        cloud.waiting[self.name] = mine
+        cloud.lock.notify_all()
+        assert cloud.lock.wait_for(lambda: len(cloud.waiting) == 2, timeout=5), 'only one app came'
+        assert cloud.lock.wait_for(lambda: mine == min(cloud.waiting.values()) or cloud.done == 1, timeout=5)
+        answer = self.save_now(args)
+        # A change with a fresh tag that comes second was refused once first.
+        for attempt in [answer['request'], *answer['tries']]:
+            attempt |= {'started': at, 'ended': at + travel}
+        if 'thenRead' in args and 'thenRead-behind' in cloud.faults:
+            answer['read'] = self.read(args) | {'records': [r for r in self.read(args)['records']
+                                                           if not r['name'].startswith(('word', 'photo'))]}
+        cloud.done += 1
+        if cloud.done == 2:
+            cloud.waiting, cloud.done = {}, 0
+        cloud.lock.notify_all()
+        return answer
+
+    def save_now(self, args):
+        saves = self.content(args)
+        if 'gate' in args:
+            saves.append((args['gate'], args['value'], self.tag(args)))
+        request = self.cloud.commit(self.name, saves, [n for n in args.get('delete', '').split(',') if n],
+                                    force=args.get('force') == 'true', atomic=args.get('atomic') != 'false')
+        if 'keep' in args and request['saved'].get(args['gate']) == 0:
+            self.held[args['keep']] = self.cloud.records[args['gate']]['tag']
+        answer = {'request': request, 'tries': [dict(request)]}
+        if 'thenRead' in args:
+            answer['read'] = self.read(args)
+        return answer
+
+
+class FriendGateTests(unittest.TestCase):
+    def run_with(self, *faults):
+        cloud = FakeICloud(faults)
+        cloud.late = False
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if seconds >= lab.FriendGateScenario.late_wait:
+                cloud.late = True
+        scenario = lab.FriendGateScenario(FakeApp('owner', cloud), FakeApp('partner', cloud), 'partner@example.invalid',
+                                          run_id='test', clock=lambda: now[0], sleep=sleep)
+        report = scenario.run()
+        return report, {s.name: s for s in report.steps}, report.notes[0]
+
+    def test_an_icloud_that_keeps_its_rules_passes(self):
+        report, steps, verdict = self.run_with()
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+        self.assertTrue(verdict.startswith('VERDICT PASS'), verdict)
+        races = [r for r in report.rounds if 'cancelAfter' in str(r) or r['case'].endswith('given up')]
+        self.assertTrue(any(r['first'] == 'act' and r['answer']['act']['whole'] == 20 for r in races),
+                        'an act that landed without an answer was played')
+
+    def expect(self, fault, verdict, step, words):
+        _, steps, said = self.run_with(fault)
+        self.assertTrue(said.startswith(f'VERDICT {verdict}'), f'{fault}: {said}')
+        self.assertEqual(steps[step].status, 'failed', f'{fault}: {step} {steps[step].detail}')
+        self.assertIn(words, steps[step].detail, fault)
+
+    def test_each_broken_rule_is_a_fail(self):
+        self.expect('ignore-tags', 'FAIL', 'stale', 'an old tag was accepted')
+        self.expect('ignore-tag-of-gate-alone', 'FAIL', 'stale', 'an old tag was accepted')
+        self.expect('read-behind', 'FAIL', 'race', 'does not show what the act landed')
+        self.expect('read-behind', 'FAIL', 'lost', 'does not show what the act landed')
+        self.expect('thenRead-behind', 'FAIL', 'cross', 'does not show what had landed')
+        self.expect('lands-late', 'FAIL', 'late', 'appeared later')
+
+    def test_a_check_that_proves_nothing_is_never_green(self):
+        # Refused for the wrong reason: a tag that never arrives.
+        self.expect('tags-get-lost', 'UNCLEAR', 'controls', 'was not saved')
+        self.expect('always-busy', 'UNCLEAR', 'controls', 'was not saved')
+
+    def test_the_other_questions_go_red_and_do_not_decide(self):
+        self.expect('other-id', 'PASS', 'same-id', 'another name')
+        self.expect('gone-fails', 'PASS', 'gone', 'left something')
+
+    def test_an_error_is_not_a_refusal(self):
+        for code in (3, 4, 6, 7, 11, 20, 22, 23, 25, None):
+            request = {'saved': {'g': code, 'w': 22}, 'whole': 2}
+            self.assertTrue(lab.gate_verdict(request, 'g', ['w']).startswith('unclear'), code)
+        self.assertEqual(lab.gate_verdict({'saved': {'g': 14, 'w': 0}, 'whole': 2}, 'g', ['w']), 'half')
+        self.assertEqual(lab.gate_verdict({'saved': {'g': 14, 'w': 22}, 'whole': 2}, 'g', ['w']), 'refused')
+        self.assertTrue(lab.gate_verdict({'saved': {}, 'whole': -2}, 'g', []).startswith('unclear'))
+
+    def test_the_judges(self):
+        def request(gate, word=None):
+            return {'saved': {'g': gate} | ({} if word is None else {'w': word}), 'whole': 0 if gate == 0 else 2}
+
+        def read(gate, *names):
+            return {'records': [{'name': 'g', 'text': gate}, *({'name': n, 'text': 'x'} for n in names)]}
+
+        def race(act, settle, seen):
+            return lab.judge_race({'act': act, 'settle': settle, 'read': seen}, gate='g', content='w', value='a', settle_value='s')
+        self.assertEqual(race(request(0, 0), request(14), read('a', 'w')).faults, [])
+        self.assertEqual(race(request(14, 22), request(0), read('s')).faults, [])
+        self.assertTrue(race(request(0, 0), request(0), read('s', 'w')).faults)
+        self.assertTrue(race({'saved': {}, 'whole': 20}, request(0), read('s', 'w')).faults)
+        self.assertTrue(race({'saved': {}, 'whole': 20}, request(14), read('old')).faults)
+        self.assertTrue(race(request(14, 22), request(0), read('old')).faults)
+        self.assertTrue(race(request(0, 0), request(4), read('a', 'w')).unclear)
+        self.assertTrue(race(request(0, 0), request(14), {'failed': 4}).unclear)
+
+        def cross(act, seen):
+            return lab.judge_cross(act, {'request': request(0), 'read': seen}, gate='g', content='w', change_value='c')
+        self.assertEqual(cross(request(0, 0), read('c', 'w')).faults, [])
+        self.assertEqual(cross(request(14, 22), read('c')).faults, [])
+        self.assertTrue(cross(request(0, 0), read('c')).faults)
+        self.assertTrue(cross(request(14, 22), read('c', 'w')).faults)
+        self.assertTrue(cross(request(14, 22), read('old')).faults)
+        self.assertIs(cross({'saved': {}, 'whole': 4}, read('c')).lands, False)
+
+
+if __name__ == '__main__':
+    unittest.main()
