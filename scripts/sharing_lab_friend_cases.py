@@ -397,7 +397,8 @@ def friend_cases(lab) -> tuple[type, ...]:
                     self.sleep(self.retry_floor)
                 if attempt == 3:
                     break
-                self.known.pop(self.person, None)  # An earlier try may have landed.
+                if values:
+                    self.known.pop(self.person, None)  # An earlier try may have landed.
                 self.prepare()
                 values.append(uuid.uuid4().hex)
                 request = self.mixed(answer, values[-1])

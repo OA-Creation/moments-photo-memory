@@ -1071,6 +1071,16 @@ class FriendCasesTests(unittest.TestCase):
             scenario.owner.send = failing
         self.expect(self.approve, (), 'NOT ALL HOLD', 'approve-old', 'record changed', broken=broken)
 
+    def test_a_refused_step_that_lands_before_the_approval_shows(self):
+        def broken(scenario):
+            step = scenario.step_approve
+
+            def later():
+                scenario.owner.cloud.records[scenario.person]['text'] = 'landed late'
+                return step()
+            scenario.step_approve = later
+        self.expect(self.approve, (), 'NOT ALL HOLD', 'approve', 'a later read shows an older gate', broken=broken)
+
     def test_somebody_back_in_the_list_shows_late(self):
         def broken(scenario):
             late = scenario.step_late
