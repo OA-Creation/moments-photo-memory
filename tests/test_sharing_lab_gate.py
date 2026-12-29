@@ -1166,5 +1166,172 @@ class FriendCasesTests(unittest.TestCase):
         self.expect(self.caption, 'delete-fails', 'NOT ALL CLEAR', 'controls', 'could not delete', app=DeleteApp)
 
 
+class EndApp(CaseApp):
+    """Chapters that end: `ended` names those whose zone was deleted."""
+
+    clock = 0
+
+    def send(self, op, **args):
+        cloud, faults = self.cloud, self.cloud.faults
+        gone = getattr(cloud, 'gone', False) or cloud.late  # The last step looks only at ended ones.
+        if op == 'askChapter':
+            cloud.gone = False
+            cloud.stopped = threading.Event()
+        elif op == 'stopThere':
+            return {'there': not gone or ('comes-back' in faults and cloud.late)}
+        elif op == 'stopHoldLink':
+            return {'status': 0 if 'yes-never-shows' in faults else 1}
+        elif op == 'stopWhile':
+            beside = {}
+            if 'with' in args:
+                beside = super().send(args['with'], **{k: v for k, v in args.items() if k not in ('at', 'with', 'stopAt')})
+                away = 5000 if 'owner-too-early' in faults else 0
+                beside['request'] |= {'started': args['at'] - away, 'ended': args['at'] + 500 - away}
+            if 'stop-fails' in faults:
+                return {'stop': {'code': 4, 'started': args['stopAt'], 'ended': args['stopAt'] + 400}, 'with': beside}
+            cloud.stopped.wait(0.05)
+            cloud.gone, cloud.ended_at = True, args['stopAt'] + 400
+            return {'stop': {'code': 0, 'started': args['stopAt'], 'ended': cloud.ended_at}, 'with': beside}
+        elif op == 'stopAccept':
+            if gone and 'at' not in args:
+                return {'code': 0 if 'old-link-lets-in' in faults else 26, 'started': 0, 'ended': 1}
+            late = 10_000 if 'accepts-after-the-end' in faults else 0
+            cloud.stopped.set()
+            return {'code': 0, 'started': args['at'] + late, 'ended': args['at'] + late + 500}
+        elif gone:
+            if op == 'askAccess':
+                return {'listed': 'member-stays' in faults, 'readCode': 26}
+            if op == 'askOpen':
+                return {'lookedAt': 11}
+            if op == 'askMixed':
+                back = 'old-approval-lands' in faults or 'old-approval-lands-late' in faults and cloud.late
+                return {'request': {'saved': {'cloudkit.zoneshare': 0 if back else 26}, 'whole': 0 if back else 2}}
+            if op in ('askAnswer', 'askList', 'gateRead'):
+                raise lab.LabError(f'{self.name} {op}: refused: <CKError code: "text left out" (26/0)>')
+            if op == 'gateSave':
+                if 'offline-after' in faults:
+                    return {'request': {'saved': {}, 'whole': 4}}
+                if 'writes-after-the-end' in faults:
+                    return {'request': {'saved': {args['word']: 0}, 'whole': 0}}
+                return {'request': {'saved': {}, 'whole': 26}}
+        elif op == 'gateSave' and 'at' in args:
+            if 'member-offline' in faults:
+                cloud.stopped.set()
+                return {'request': {'saved': {}, 'whole': 4, 'started': args['at'], 'ended': args['at'] + 900}}
+            answer = super().send(op, **{k: v for k, v in args.items() if k != 'at'})
+            answer['request'] |= {'started': args['at'], 'ended': args['at'] + 900}
+            cloud.stopped.set()
+            return answer
+        return super().send(op, **args)
+
+
+class ManyApp(FakeApp):
+    def wake(self, forced=False):
+        """A given-up request that was still on its way."""
+        saves, self.cloud.on_its_way = getattr(self.cloud, 'on_its_way', None), None
+        if saves:
+            with self.cloud.lock:
+                if forced:
+                    saves[-1] = (*saves[-1][:2], self.cloud.records[saves[-1][0]]['tag'])
+                self.cloud.commit('partner', saves)
+
+    def send(self, op, *, wait=None, **args):
+        cloud, faults = self.cloud, self.cloud.faults
+        if op == 'manyRead':
+            if 'read-fails' in faults:
+                raise lab.LabError('owner manyRead: offline')
+            texts = {name: record['text'] for name, record in cloud.records.items()}
+            return {'texts': texts, 'pages': 1, 'started': 0, 'listed': 500, 'ended': 9000,
+                    'pictures': {name: 'other bytes' if 'wrong-bytes' in faults else 'h' + name for name in texts
+                                 if name.startswith(args['prefix'] + '-photo-')}}
+        if op != 'manySave':
+            if op == 'gateRead':
+                self.wake()
+            answer = super().send(op, **args)
+            if op == 'gateSave':
+                if getattr(cloud, 'cut_off', False):
+                    raise lab.LabError(f'{self.name} gateSave: offline')
+                if 'lands-after-the-change' in faults:
+                    self.wake(forced=True)
+                answer['request'] |= {'started': 100, 'ended': 300} if 'never-beside' not in faults else {'started': 90_000, 'ended': 90_300}
+            return answer
+        with cloud.lock:
+            names = [f"{args['prefix']}-{kind}-{index}" for index in range(args['count']) for kind in ('photo', 'word')]
+            hashes = {name: 'h' + name for name in names if '-photo-' in name}
+            saves = [(name, 'Synthetic words', None) for name in names]
+            gate = (args['gate'], args['value'], self.held[args['tag']])
+            times = {'started': 0, 'ended': 20_000}
+            if 'sixty-too-large' in faults and args['count'] == 60:
+                return {'request': {'saved': {}, 'whole': 27, **times}, 'hashes': hashes, 'bytes': 36_000_000}
+            if 'refused-as-old' in faults:
+                return {'request': {'saved': {args['gate']: 14}, 'whole': 2, **times}, 'hashes': hashes, 'bytes': 1}
+            if 'only-the-record-refused' in faults and args['count'] == 30 and not getattr(cloud, 'once', False):
+                cloud.once = True
+                cloud.commit(self.name, saves)
+                return {'request': {'saved': dict.fromkeys(names, 0) | {args['gate']: 14}, 'whole': 2, **times}, 'hashes': hashes, 'bytes': 1}
+            if {'half-answer-then-offline', 'mixed-answer-then-offline'} & set(faults) and args['count'] == 30:
+                cloud.cut_off = True
+                refused = 14 if 'mixed-answer-then-offline' in faults else 22
+                return {'request': {'saved': {names[0]: 0, names[1]: refused}, 'whole': 2, **times}, 'hashes': hashes, 'bytes': 1}
+            if 'cancelAfter' in args and 'offline' in faults:
+                return {'request': {'saved': {}, 'whole': 4, **times}, 'hashes': hashes, 'bytes': 1}
+            if 'cancelAfter' in args and {'lands-after-giving-up', 'lands-after-the-change'} & set(faults):
+                cloud.on_its_way = saves + [gate]
+                return {'request': {'saved': {}, 'whole': 20, **times}, 'hashes': hashes, 'bytes': 1}
+            if args.get('cancelAfter', 9999) < 2000:
+                return {'request': {'saved': {}, 'whole': 20, **times}, 'hashes': hashes, 'bytes': 1}
+            if 'half-of-many' in faults and args['count'] > 1:
+                saves = saves[:5]
+            answer = cloud.commit(self.name, saves + [gate])
+            if 'cancelAfter' in args:
+                answer = {'saved': {}, 'whole': 20}
+            return {'request': answer | times, 'hashes': hashes, 'bytes': args['count'] * 600_000}
+
+
+class FriendEndsTests(unittest.TestCase):
+    stop, many = lab.FRIEND_ENDS
+    run_with, green, expect = FriendCasesTests.run_with, FriendCasesTests.green, FriendCasesTests.expect
+
+    def test_ending(self):
+        steps = self.green(self.stop, app=EndApp)
+        self.assertIn('3 close rounds of 3', steps['approval'].detail)
+        self.assertIn('9 ended chapters', steps['late'].detail)
+        for fault, verdict, step, words in (
+                ('writes-after-the-end', 'NOT ALL HOLD', 'posts', 'accepted after the end'),
+                ('old-link-lets-in', 'NOT ALL HOLD', 'joining', 'accepting with the held link: accepted after the end'),
+                ('accepts-after-the-end', 'NOT ALL HOLD', 'joining', 'sent after the end was confirmed'),
+                ('member-stays', 'NOT ALL HOLD', 'posts', 'the member still reads'),
+                ('old-approval-lands', 'NOT ALL HOLD', 'approval', 'the held approval: accepted after the end'),
+                ('old-approval-lands-late', 'NOT ALL HOLD', 'late', 'the held approval: accepted after the end'),
+                ('member-offline', 'NOT ALL CLEAR', 'posts', "the member's photo: [4]"),
+                ('owner-too-early', 'NOT ALL CLEAR', 'posts', 'the two never met'),
+                ('yes-never-shows', 'NOT ALL CLEAR', 'joining', 'the link does not show the yes: 0'),
+                ('comes-back', 'NOT ALL HOLD', 'late', 'is there again'),
+                ('offline-after', 'NOT ALL CLEAR', 'posts', "held upload: [4]"),
+                ('stop-fails', 'NOT ALL CLEAR', 'posts', 'ending the chapter: 4')):
+            with self.subTest(fault):
+                self.expect(self.stop, fault, verdict, step, words, app=EndApp)
+
+    def test_many_at_once(self):
+        steps = self.green(self.many, app=ManyApp)
+        self.assertIn('60 (36 MB): sent in 20 s', steps['sizes'].detail)
+        self.assertIn('4 given up of 4, landed all the same: 2', steps['given-up'].detail)
+        self.green(self.many, 'lands-after-giving-up', app=ManyApp)
+        self.assertIn('60 (36 MB): TOO LARGE', self.green(self.many, 'sixty-too-large', app=ManyApp)['sizes'].detail)
+        for fault, verdict, step, words in (
+                ('half-of-many', 'NOT ALL HOLD', 'sizes', 'only 5 of 60 records'),
+                ('half-answer-then-offline', 'NOT ALL HOLD', 'sizes', 'a part of the request was saved'),
+                ('mixed-answer-then-offline', 'NOT ALL HOLD', 'sizes', 'a part of the request was saved'),
+                ('only-the-record-refused', 'NOT ALL HOLD', 'sizes', 'a part of the request was saved'),
+                ('lands-after-the-change', 'NOT ALL HOLD', 'given-up', 'the old request was taken after'),
+                ('refused-as-old', 'NOT ALL CLEAR', 'sizes', "no yes and no \"too large\" (['14'])"),
+                ('offline', 'NOT ALL CLEAR', 'given-up', 'fewer than two were given up'),
+                ('never-beside', 'NOT ALL CLEAR', 'beside', 'no word was under way beside them'),
+                ('wrong-bytes', 'NOT ALL HOLD', 'sizes', '1 picture(s) without the right bytes'),
+                ('read-fails', 'NOT ALL CLEAR', 'sizes', 'the read failed')):
+            with self.subTest(fault):
+                self.expect(self.many, fault, verdict, step, words, app=ManyApp)
+
+
 if __name__ == '__main__':
     unittest.main()

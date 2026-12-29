@@ -132,7 +132,7 @@ struct SharingLabGateProbe {
         return [:]
     }
 
-    private func place(_ command: SharingLabCommand, in cloud: CKContainer) throws -> (CKDatabase, CKRecordZone.ID) {
+    func place(_ command: SharingLabCommand, in cloud: CKContainer) throws -> (CKDatabase, CKRecordZone.ID) {
         let chapter = try command.argument("chapter")
         guard chapter.hasPrefix(Self.zonePrefix), let zoneID = Self.zones[chapter] else {
             throw SharingLabError.notFound("a chapter made or joined in this start of the app")
@@ -274,19 +274,24 @@ struct SharingLabGateProbe {
 
     /// One atomic request. `force` ignores the tags, as the check of the
     /// check: that is what an iCloud without the rule would look like.
-    static func request(saving: [CKRecord], deleting: [CKRecord.ID] = [], force: Bool = false, atomic: Bool = true) -> CKModifyRecordsOperation {
+    /// `limit`: seconds until CloudKit gives up on it.
+    static func request(
+        saving: [CKRecord], deleting: [CKRecord.ID] = [], force: Bool = false, atomic: Bool = true, limit: TimeInterval = 80
+    ) -> CKModifyRecordsOperation {
         let operation = CKModifyRecordsOperation(recordsToSave: saving, recordIDsToDelete: deleting)
         operation.savePolicy = force ? .allKeys : .ifServerRecordUnchanged
         operation.isAtomic = atomic
         let configuration = CKOperation.Configuration()
         configuration.qualityOfService = .userInitiated
         configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 80
+        configuration.timeoutIntervalForResource = limit
         operation.configuration = configuration
         return operation
     }
 
-    nonisolated static func send(_ operation: CKModifyRecordsOperation, to database: CKDatabase) async -> Outcome {
+    nonisolated static func send(
+        _ operation: CKModifyRecordsOperation, to database: CKDatabase, patience: TimeInterval = 90
+    ) async -> Outcome {
         let collector = Collector()
         let onlyRecord: String? = {
             let names = (operation.recordsToSave ?? []).map { (record: CKRecord) -> String in record.recordID.recordName }
@@ -327,7 +332,7 @@ struct SharingLabGateProbe {
         }
         // A request that never answers is itself an answer: "none".
         let watch = Task.detached {
-            try? await Task.sleep(for: .seconds(90))
+            try? await Task.sleep(for: .seconds(patience))
             collector.finish { (_: inout Outcome) in }
         }
         let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
@@ -391,7 +396,7 @@ struct SharingLabGateProbe {
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "gate-probe-\(name)"))
     }
 
-    private static func wait(until moment: Int) async {
+    static func wait(until moment: Int) async {
         let left = moment - now
         if left > 0 { try? await Task.sleep(for: .milliseconds(left)) }
     }

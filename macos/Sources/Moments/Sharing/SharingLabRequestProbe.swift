@@ -44,7 +44,7 @@ struct SharingLabRequestProbe {
         case "askList": return Self.describe(try await share(command, in: cloud))
         case "askAnswer": return try await answer(command, in: cloud)
         case "askHold":
-            Self.heldShare = try await share(command, in: cloud)
+            Self.heldShares[command.args["label"] ?? ""] = try await share(command, in: cloud)
             return [:]
         case "askTouch":
             // Any change of the share, so that its held copy is an old one.
@@ -167,8 +167,8 @@ struct SharingLabRequestProbe {
         return Self.describe(saved)
     }
 
-    /// The share as `askHold` read it, for one `askMixed`.
-    private static var heldShare: CKShare?
+    /// Shares as `askHold` read them, each for one `askMixed` that names the same `label`.
+    private static var heldShares: [String: CKShare] = [:]
 
     /// Approves or removes a person and changes that person's record, in one
     /// atomic request, with the share and the record's tag held before.
@@ -176,10 +176,11 @@ struct SharingLabRequestProbe {
     @available(macOS 26.0, *)
     private func mixed(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let zoneID = try ownZone(command)
-        guard let share = Self.heldShare, share.recordID.zoneID.zoneName == zoneID.zoneName else {
+        let label = command.args["label"] ?? ""
+        guard let share = Self.heldShares[label], share.recordID.zoneID.zoneName == zoneID.zoneName else {
             throw SharingLabError.notFound("a held share of this chapter")
         }
-        Self.heldShare = nil
+        Self.heldShares[label] = nil
         let wanted = try command.argument("person")
         func told(_ identity: CKUserIdentity) -> String {
             guard let id = identity.userRecordID else { return "untold" }
@@ -207,6 +208,7 @@ struct SharingLabRequestProbe {
             throw SharingLabError.refused("answer is approve or remove, not \(other)")
         }
         let operation = SharingLabGateProbe.request(saving: [share, record])
+        if let at = command.args["at"].flatMap({ Int($0) }) { await SharingLabGateProbe.wait(until: at) }
         return ["request": await SharingLabGateProbe.send(operation, to: cloud.privateCloudDatabase).value]
     }
 

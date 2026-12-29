@@ -240,7 +240,9 @@ Three more (`scripts/sharing_lab_friend_cases.py`), with the same probes:
 `friend-leave`: after an approved requester leaves in the app, what the link says before it is accepted again and what stands in the starter's list, the return, and uploads held across it (`gateLeaveWhile`);
 `friend-approve`: approving and removing together with a change of the person's record in one request, with either half old and with both current (`askHold`, `askTouch`, `askMixed`), and a removed person with the old link;
 `friend-caption`: a word posted under a photo while the photo is deleted;
-`friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there.
+`friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there;
+`friend-stop`: posts, an approval and a joining under way while the owner deletes the chapter's zone (`stopWhile`), then every held upload, answer and link again;
+`friend-many`: 1, 30 and 60 made-up pictures of 400 to 800 KB with a word each in one request (`manySave`), given up on the way, and beside another person's writing. It sends and loads about 80 MB each way.
 
 `scripts/photos_probe.py` asks another question, without Moments or its iCloud container: does a picture saved to Apple Photos keep its file name, a mark inside the file and its cloud ID on a second device, before and after an edit in Photos.
 Its program (`scripts/photos_probe.swift`) runs in two test users that share one test account with iCloud Photos on, never the lab's owner side, and stops at the first picture it did not make.
