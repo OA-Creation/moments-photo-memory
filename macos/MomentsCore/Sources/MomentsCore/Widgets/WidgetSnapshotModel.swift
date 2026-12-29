@@ -56,7 +56,11 @@ public enum WidgetKind {
 }
 
 public enum WidgetDeepLink {
-    public static let scheme = "moments"
+    /// Moments' own name: Apple's Journal answers to `moments://` too, and
+    /// the system does not say which app gets a scheme that two apps claim.
+    public static let scheme = "com.momentsphotomemory.moments"
+    /// Still understood: a widget drawn before the update carries it.
+    static let oldScheme = "moments"
     public static let host = "open"
 
     public static func url(for link: PageLink) -> URL? {
@@ -65,7 +69,7 @@ public enum WidgetDeepLink {
 
     public static func pageLink(from url: URL) -> PageLink? {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              c.scheme?.lowercased() == scheme, c.host?.lowercased() == host,
+              let named = c.scheme?.lowercased(), named == scheme || named == oldScheme, c.host?.lowercased() == host,
               c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil else { return nil }
         let rawPath = c.path.hasPrefix("/") ? String(c.path.dropFirst()) : c.path
         guard let link = PageLink(path: rawPath), isValidIdentifier(link) else { return nil }

@@ -757,11 +757,11 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         context.insert(memory)
         try context.save()
 
-        // Delegate application(_:open:) routes valid moments:// URLs and ignores invalid ones.
+        // Delegate application(_:open:) routes valid com.momentsphotomemory.moments:// URLs and ignores invalid ones.
         let delegate = MomentsAppDelegate()
         delegate.application(NSApp, open: [
             try XCTUnwrap(URL(string: "https://example.com/photo/photo-dl")),
-            try XCTUnwrap(URL(string: "moments://open/memory/mem-dl")),
+            try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/memory/mem-dl")),
         ])
         let routedLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
         XCTAssertEqual(routedLink, .memory("mem-dl"))
@@ -772,7 +772,7 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertEqual(selection.viewerRequest?.showInfo, true)
 
         // Photo link
-        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/photo/photo-dl"))))
+        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/photo/photo-dl"))))
         let photoLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
         MomentsApp.openPageLink(photoLink, selection: selection, container: container)
         XCTAssertEqual(selection.viewerRequest?.itemID, "photo-dl")
@@ -784,14 +784,14 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         context.insert(nonChapterGroup)
         try context.save()
 
-        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/chapter/trip-dl"))))
+        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/chapter/trip-dl"))))
         let chapterLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
         MomentsApp.openPageLink(chapterLink, selection: selection, container: container)
         XCTAssertEqual(selection.openTripID, "trip-dl")
         XCTAssertEqual(selection.requestedDestination, .trips)
 
         // Custom chapter UserGroup accepts both bare group ID and chapter.<group ID>, opening group.chapterPageID.
-        for customURL in ["moments://open/chapter/group-chapter-dl", "moments://open/chapter/chapter.group-chapter-dl"] {
+        for customURL in ["com.momentsphotomemory.moments://open/chapter/group-chapter-dl", "com.momentsphotomemory.moments://open/chapter/chapter.group-chapter-dl"] {
             selection.openTripID = nil
             selection.requestedDestination = nil
             XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: customURL))))
@@ -818,8 +818,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         }
 
         // Invalid link rejected without mutating pendingLink
-        XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://wrong/photo/photo-dl"))))
-        XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/photo/photo-dl?x=1"))))
+        XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://wrong/photo/photo-dl"))))
+        XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/photo/photo-dl?x=1"))))
         XCTAssertNil(MacNotificationRouter.shared.consumePendingLink())
     }
 

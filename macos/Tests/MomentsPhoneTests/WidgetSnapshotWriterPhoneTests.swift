@@ -77,7 +77,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         let app = PhoneApp(launch: launch)
 
         // Cold-launch URL before session opens is held as pending.
-        let coldURL = try XCTUnwrap(URL(string: "moments://open/photo/pending-photo"))
+        let coldURL = try XCTUnwrap(URL(string: "com.momentsphotomemory.moments://open/photo/pending-photo"))
         XCTAssertTrue(app.handleDeepLinkURL(coldURL))
         XCTAssertEqual(app.router.pending, .photo("pending-photo"))
 

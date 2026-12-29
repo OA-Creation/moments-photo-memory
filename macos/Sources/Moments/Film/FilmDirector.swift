@@ -1425,7 +1425,7 @@ final class MacNotificationRouter {
         return true
     }
 
-    /// Parses a `moments://open/<PageLink path>` widget deep link and routes it
+    /// Parses a `com.momentsphotomemory.moments://open/<PageLink path>` widget deep link and routes it
     /// into the active window (or holds it until the window appears).
     @discardableResult
     func handleDeepLinkURL(_ url: URL) -> Bool {

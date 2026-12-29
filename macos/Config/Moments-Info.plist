@@ -19,7 +19,7 @@
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>
-	<!-- Opens moments://open/<PageLink path> deep links from widgets. -->
+	<!-- Opens com.momentsphotomemory.moments://open/<PageLink path> deep links from widgets. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -29,7 +29,7 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>moments</string>
+				<string>com.momentsphotomemory.moments</string>
 			</array>
 		</dict>
 	</array>
