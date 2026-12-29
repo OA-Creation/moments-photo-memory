@@ -71,6 +71,8 @@ def friend_cases(lab) -> tuple[type, ...]:
             out.faults.append("the upload and the record with it do not match")
         if said == "saved" and not there:
             out.faults.append("the upload was saved and cannot be read")
+        if (there or said == "saved") and answer["left"].get("code") == 0 and act.get("started", 0) >= answer["left"]["ended"]:
+            out.faults.append("an upload sent after leaving was confirmed was accepted")
         codes = {act.get("whole"), *act.get("saved", {}).values()} - {2, REST}
         if there or said == "saved":
             out.lands = True
@@ -141,8 +143,12 @@ def friend_cases(lab) -> tuple[type, ...]:
             for name, lands in sorted(self.ledger.items()):
                 if lands != (name in names):
                     self.faults.append(f"{name} is missing" if lands else f"{name} appeared later")
+            unclear = ["nothing refused to look for"] if all(self.ledger.values()) else []
+            if self.known.get(self.person) is None:
+                unclear.append("what the person's record should say is not known")
+            self.shown(self.owner, self.person, lab.gate_text(read, self.person))
             text = f"{sum(self.ledger.values())} there, {len(self.ledger) - sum(self.ledger.values())} not"
-            return self.finish([text], [] if not all(self.ledger.values()) else ["nothing refused to look for"])
+            return self.finish([text], unclear)
 
     class FriendLeaveScenario(Cases):
         """An approved requester leaves in the app: what tells the starter
@@ -192,10 +198,15 @@ def friend_cases(lab) -> tuple[type, ...]:
             self.report.rounds.append({"case": "in", "firstStatus": self.first_status, **self.inside_look})
             return f"{how}; before the first accept the link said {self.first_status}, now link and list say {IN}"
 
+        left = False
+
         def leave(self) -> None:
+            self.left = False
             self.ask(self.partner, "gateLeave")
-            if self.shut(self.access_wait)["readable"]:
-                raise LabError(f"UNCLEAR: still reads {self.access_wait:.0f} s after leaving")
+            access = self.shut(self.access_wait)
+            if access["readable"] or access.get("readCode", 26) not in lab.ASK_REFUSED:
+                raise LabError(f"UNCLEAR: still reads {self.access_wait:.0f} s after leaving, or nobody knows: {access.get('readCode')}")
+            self.left = True
 
         def step_leave(self) -> str:
             self.leave()
@@ -215,6 +226,8 @@ def friend_cases(lab) -> tuple[type, ...]:
             return text
 
         def step_back(self) -> str:
+            if not self.left:
+                raise LabError("UNCLEAR: nobody had left")
             text, seen = self.enter(), self.look()
             self.report.rounds.append({"case": "back", **seen})
             return f"{text}; then the link says {seen['link']} and the list {seen['list']}"
@@ -316,6 +329,8 @@ def friend_cases(lab) -> tuple[type, ...]:
             """Uses the share held by `askHold` and the record held as "old"."""
             who = self.asker if answer == "approve" else self.told_in
             request = self.ask(self.owner, "askMixed", answer=answer, person=who, gate=self.person, tag="old", value=value)["request"]
+            if request.get("saved", {}).get(self.person) not in (STALE, REST):
+                self.known.pop(self.person, None)  # It may have landed, or land later.
             self.breathe(request)
             return request
 
@@ -335,11 +350,14 @@ def friend_cases(lab) -> tuple[type, ...]:
                 raise LabError("UNCLEAR: the record could not be changed first")
             before = self.known[gate]
             request = self.mixed(answer, uuid.uuid4().hex)
-            text, members, failed = before, were, ""
+            # Each look counts by itself, and so does what iCloud answered.
+            read, members, failed = self.owner_read(), were, ""
+            text = lab.gate_text(read, gate) if lab.read_worked(read) else before
             try:
-                text, members = lab.gate_text(self.read(self.owner), gate), len(self.members())
+                members = len(self.members())
             except (LabError, OSError) as error:
-                failed = str(error)  # What iCloud answered still counts.
+                failed = str(error)
+            failed = failed or str(read.get("failed", ""))
             result = judge_mixed(request, gate=gate, stale=stale, text=text, before=before, members=members, were=were)
             result.unclear = result.unclear or failed
             self.note(case, number, result, gate, None, request=request)
@@ -351,30 +369,43 @@ def friend_cases(lab) -> tuple[type, ...]:
 
         def in_one_step(self, answer: str) -> str:
             """Both halves current: lands whole. The control for the refusals."""
-            seen = []
-            for _ in range(3):
+            seen, values, wanted = [], [], 1 if answer == "approve" else 0
+            for attempt in range(4):
+                if values:
+                    text, members = self.halves()
+                    if (members == wanted) != (text in values):
+                        self.faults.append(f"{answer}: only one half of the step happened")
+                        raise LabError("half a step")
+                    if members == wanted:
+                        self.known[self.person] = text
+                        return text
+                    if seen[-1] == "saved":
+                        self.faults.append(f"{answer}: said to be saved, and nothing changed")
+                        raise LabError("nothing changed")
+                    self.sleep(self.retry_floor)
+                if attempt == 3:
+                    break
                 self.prepare()
-                value = uuid.uuid4().hex
-                request = self.mixed(answer, value)
+                values.append(uuid.uuid4().hex)
+                request = self.mixed(answer, values[-1])
                 self.report.rounds.append({"case": f"{answer}, both current", "request": request})
-                said = lab.gate_verdict(request, self.person, [SHARE])
-                if said == "half":
+                seen.append(lab.gate_verdict(request, self.person, [SHARE]))
+                if seen[-1] == "half":
                     self.faults.append(f"{answer}: only one half of the request was accepted")
-                text = lab.gate_text(self.read(self.owner), self.person)
-                changed = len(self.members()) == (1 if answer == "approve" else 0)
-                if changed != (text == value):
-                    self.faults.append(f"{answer}: only one half of the step happened ({said})")
-                    raise LabError("half a step")
-                if changed:
-                    self.known[self.person] = value
-                    return value
-                if said == "saved":
-                    self.faults.append(f"{answer}: said to be saved, and nothing changed")
-                    raise LabError("nothing changed")
-                seen.append(said)
-                self.sleep(self.retry_floor)
             raise LabError(f"UNCLEAR: {answer} in one step with current tags does not go through: {seen} (if a second run says the "
                            "same, take it as: iCloud does not take the share and a record in one step)")
+
+        def halves(self) -> tuple[str | None, int]:
+            """The record and how many people are in, once two looks in a row
+            agree: a late landing between the two is not half a step."""
+            before = None
+            for _ in range(8):
+                now = lab.gate_text(self.read(self.owner), self.person), len(self.members())
+                if now == before:
+                    return now
+                before = now
+                self.sleep(5)
+            raise LabError("UNCLEAR: the record and the list keep changing")
 
         def step_approve_old(self) -> str:
             text = self.old_halves("approve")
@@ -393,9 +424,16 @@ def friend_cases(lab) -> tuple[type, ...]:
             if self.outcome.get("approve") != "holds":
                 raise LabError("UNCLEAR: nobody is in")
             text = self.old_halves("remove")
-            if not self.inside():
-                self.faults.append("a refused removal shut the person out")
-            return text
+            looks = []
+            for _ in range(3):
+                access = self.ask(self.partner, "askAccess")
+                if self.word in access.get("records", []):
+                    return text
+                looks.append(access.get("readCode", "not listed"))
+                self.sleep(5)
+            if all(code == "not listed" or code in lab.ASK_REFUSED for code in looks):
+                self.faults.append(f"a refused removal shut the person out ({looks})")
+            raise LabError(f"UNCLEAR: whether the person is still in: {looks}")
 
         def step_remove(self) -> str:
             if self.outcome.get("approve") != "holds" or not self.inside():
@@ -421,6 +459,14 @@ def friend_cases(lab) -> tuple[type, ...]:
             taken = self.taken()
             seen = self.arrives(max(60.0, 2 * (self.longest or 0.0))) is not None
             return f"iCloud takes the request: {taken}, the owner sees it: {seen}; {self.outside('while it waits')}"
+
+        def step_late(self) -> str:
+            text = super().step_late()
+            if self.outcome.get("remove") != "holds":
+                raise LabError("UNCLEAR: nobody was removed, so the list has nothing to keep")
+            if self.members():
+                self.faults.append("the removed person is in the list again")
+            return f"{text}, record and list as they were"
 
     class FriendCaptionScenario(lab.FriendDeleteScenario):
         """A new word under a photo, posted while the photo is taken out."""

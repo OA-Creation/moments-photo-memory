@@ -954,7 +954,18 @@ class FriendCasesTests(unittest.TestCase):
         self.expect(self.leave, 'old-tag-after-return', 'NOT ALL HOLD', 'old-upload', 'an old tag was accepted')
         self.expect(self.leave, 'half-upload', 'NOT ALL HOLD', 'race', 'do not match')
         self.expect(self.leave, 'lands-later', 'NOT ALL HOLD', 'late', 'appeared later')
-        self.expect(self.leave, 'always-lands', 'NOT ALL CLEAR', 'race', 'too few')
+        self.expect(self.leave, 'always-lands', 'NOT ALL HOLD', 'race', 'sent after leaving was confirmed')
+
+    def test_no_return_without_having_left(self):
+        def broken(scenario):
+            send = scenario.partner.send
+
+            def failing(op, **args):
+                if op == 'gateLeave':
+                    raise lab.LabError('partner gateLeave: no answer within 180 s')
+                return send(op, **args)
+            scenario.partner.send = failing
+        self.expect(self.leave, (), 'NOT ALL CLEAR', 'back', 'nobody had left', broken=broken)
 
     def test_leaving_that_cannot_be_told_is_not_green(self):
         def broken(scenario):
@@ -983,6 +994,63 @@ class FriendCasesTests(unittest.TestCase):
                 return send(op, **args)
             scenario.owner.send = failing
         self.expect(self.approve, 'halves-apart', 'NOT ALL HOLD', 'approve-old', 'at least in part', broken=broken)
+
+    def test_a_passing_error_is_no_broken_rule(self):
+        def broken(scenario):
+            send = scenario.partner.send
+
+            def failing(op, **args):
+                if op == 'askAccess' and scenario.outcome.get('approve') == 'holds' and 'remove-old' not in scenario.outcome:
+                    return {'listed': True, 'readCode': 4}
+                return send(op, **args)
+            scenario.partner.send = failing
+        self.expect(self.approve, (), 'NOT ALL CLEAR', 'remove-old', 'whether the person is still in', broken=broken)
+
+    def test_a_step_whose_answer_is_lost_may_land_late(self):
+        """After the read of the record and before the look at the list."""
+        for at in ('askList', 'askHold'):
+            def broken(scenario):
+                send, state = scenario.owner.send, {}
+
+                def late(op, **args):
+                    if op == 'askMixed' and scenario.outcome.get('approve-old') and not state:
+                        state['held'] = dict(args), scenario.owner.held['old'], scenario.owner.cloud.held_share
+                        return {'request': {'saved': {}, 'whole': 4}}
+                    if op == at and 'held' in state:
+                        held, scenario.owner.held['old'], scenario.owner.cloud.held_share = state.pop('held')
+                        state['done'] = True
+                        send('askMixed', **held)
+                    return send(op, **args)
+                scenario.owner.send = late
+            _, steps, verdict = self.run_with(self.approve, broken=broken)
+            self.assertFalse(verdict.startswith('FACTS NOT ALL HOLD'), f'{at}: {verdict} {steps["approve"].detail}')
+
+    def test_a_failed_list_hides_no_changed_record(self):
+        def broken(scenario):
+            send, state = scenario.owner.send, {}
+
+            def failing(op, **args):
+                if op == 'askMixed' and not state:
+                    state['now'] = True
+                    answer = send(op, **args)
+                    scenario.owner.cloud.records[args['gate']]['text'] = 'changed'
+                    return answer
+                if op == 'askList' and state.pop('now', False):
+                    state['done'] = True
+                    raise lab.LabError('owner askList: no answer within 180 s')
+                return send(op, **args)
+            scenario.owner.send = failing
+        self.expect(self.approve, (), 'NOT ALL HOLD', 'approve-old', 'record changed', broken=broken)
+
+    def test_somebody_back_in_the_list_shows_late(self):
+        def broken(scenario):
+            late = scenario.step_late
+
+            def back():
+                scenario.owner.share()['member'] = 1
+                return late()
+            scenario.step_late = back
+        self.expect(self.approve, (), 'NOT ALL HOLD', 'late', 'in the list again', broken=broken)
 
     def test_a_word_under_a_photo(self):
         class Loses(DeleteApp):
