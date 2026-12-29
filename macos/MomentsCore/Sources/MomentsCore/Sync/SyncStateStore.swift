@@ -70,6 +70,9 @@ public final class SyncStateStore {
         /// so that one who leaves is known from one who has not joined yet.
         /// Nil in settings saved before this was kept.
         public var joinedParticipantIDs: [String]?
+        /// The share ended, but what it brought could not be removed from this
+        /// device yet, so that is still to be done. Nil otherwise.
+        public var receivedStays: Bool?
 
         public init(
             scope: SharingScope = .selectedTrips([]),
@@ -78,7 +81,8 @@ public final class SyncStateStore {
             role: Role? = nil,
             zoneOwnerName: String? = nil,
             sharingSince: Date? = nil,
-            joinedParticipantIDs: [String]? = nil
+            joinedParticipantIDs: [String]? = nil,
+            receivedStays: Bool? = nil
         ) {
             self.scope = scope
             self.partnerAccountID = partnerAccountID
@@ -87,6 +91,7 @@ public final class SyncStateStore {
             self.zoneOwnerName = zoneOwnerName
             self.sharingSince = sharingSince
             self.joinedParticipantIDs = joinedParticipantIDs
+            self.receivedStays = receivedStays
         }
     }
 

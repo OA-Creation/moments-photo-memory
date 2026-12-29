@@ -263,7 +263,7 @@ private struct SharingLibrarySections: View {
                 if unsentBeforeLeaving > 0 {
                     Text(String(localized: "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave."))
                 } else {
-                    Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
+                    Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. Here it is saved as a text file, in the backup folder. To join again, ask for a new invitation."))
                 }
             }
     }
