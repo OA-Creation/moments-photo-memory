@@ -1,0 +1,213 @@
+// high-risk: which existing words may be offered for review in a friend chapter
+import Foundation
+
+/// Local review only. Neither the source IDs nor the omissions belong in the share.
+public struct FriendChapterWords: Equatable, Sendable {
+    /// MediaItem.id, PhotoNoteDay.key(for:), ownership from ownerAccountID and deletedAt != nil.
+    /// A missing ownership or deletion check is not a safe photo.
+    public struct Photo: Equatable, Sendable {
+        public let id: String
+        public let dayKey: String?
+        public let isOwn: Bool?
+        public let recentlyDeleted: Bool?
+
+        public init(id: String, dayKey: String?, isOwn: Bool?, recentlyDeleted: Bool?) {
+            self.id = id
+            self.dayKey = dayKey
+            self.isOwn = isOwn
+            self.recentlyDeleted = recentlyDeleted
+        }
+    }
+
+    /// Memory.mediaID; CollectionMemory.scopeRaw (trip/day), scopeKey and verbatim sourceNoteID;
+    /// Comment.memoryID and parentCommentID (nil only for a direct comment).
+    /// Keep TimeCapsule and private notes private. Never default an unknown scope to day.
+    public enum Kind: Equatable, Sendable {
+        case memory(String?), chapter(String, sourceNoteID: String?), day(String, sourceNoteID: String?)
+        case comment(memoryID: String, parentID: String?)
+        case privateText, unknown
+    }
+
+    /// Has this library only ever been used with the currently signed-in iCloud account?
+    public enum AccountHistory: Equatable, Sendable { case yes, no, unknown }
+    /// Per-record own-library read and pending writes, not a read receipt.
+    public enum State: Sendable { case clear, pendingDeletion, unresolved, unread }
+    /// Require evidence of typing or rewriting. Loss of a PhotoNote undo mark is not proof.
+    public enum Writing: Equatable, Sendable { case personal, generated }
+
+    /// Copy id, text, createdAt and authorAccountID from Memory, CollectionMemory or Comment.
+    public struct Candidate: Sendable {
+        public let id: String?
+        public let kind: Kind
+        public var text: String?
+        public var createdAt: Date?
+        public var authorAccountID: String?
+        /// Stored Memory.authorRaw only. Memory.author defaults unknown marks to .me.
+        public var authorRaw: String?
+        /// Current row, never MemoryRevision or another historical copy.
+        public var isCurrent: Bool?
+        /// Memory.isSealedUntilBothWritten, not its display mask; false for unsealable kinds.
+        public var isSealed: Bool?
+        public var state: State?
+        public var writing: Writing?
+
+        public init(id: String?, kind: Kind) {
+            self.id = id
+            self.kind = kind
+        }
+    }
+
+    public enum Reason: Equatable, Sendable {
+        case differentLibraryAccount, unknownLibraryHistory
+        case incomplete, ambiguousID, unknownKind, privateText, notOwn, earlierVersion, blank, sealed
+        case pendingDeletion, unresolved, unread, generated, unsafeSource, otherChapter
+        case photoNotChosen, notOwnPhoto, recentlyDeleted, dayNotChosen, context
+    }
+
+    public struct Omission: Equatable, Sendable {
+        public let id: String?
+        public let reason: Reason
+    }
+
+    public struct Word: Equatable, Sendable {
+        public let id: String
+        public let kind: Kind
+        public let text: String
+        public let createdAt: Date
+        public let authorAccountID: String?
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.createdAt == rhs.createdAt
+                && lhs.authorAccountID == rhs.authorAccountID && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        }
+    }
+
+    public struct Selection: Equatable, Sendable {
+        public let photo: Photo
+        public let words: [Word]
+    }
+
+    public let chapterID: String
+    public let starterID: String
+    public let photos: [Selection]
+    public let chapter: [Word]
+    public let omissions: [Omission]
+
+    /// Trip.id and the local author ID, not an iCloud identity. Pass nil, not [],
+    /// if the strict library read did not finish and apply for this account and selection.
+    public init?(chapterID: String, starterID: String, onlyCurrentAccount: AccountHistory,
+                 photos: [Photo], candidates: [Candidate]?) {
+        let source = SourceNotes.chapters([chapterID])
+        guard let candidates, Self.present(starterID), Self.present(chapterID), source != SourceNotes.unknown else { return nil }
+        self.chapterID = chapterID
+        self.starterID = starterID
+        let chosen = Dictionary(grouping: photos, by: \.id)
+        let days = Set(photos.compactMap { photo -> String? in
+            guard Self.present(photo.id), chosen[photo.id]?.count == 1,
+                  photo.isOwn == true, photo.recentlyDeleted == false else { return nil }
+            return photo.dayKey
+        })
+        let counts = Dictionary(grouping: candidates.compactMap(\.id), by: { $0 }).mapValues(\.count)
+
+        func collectionSource(_ origin: String?) -> Reason? {
+            guard let origin, Self.present(origin) else { return .unsafeSource }
+            if SourceNotes.undoable(origin) != nil { return .generated }
+            // Current trip IDs alone would also admit moved or mixed origins.
+            return origin == source ? nil : .unsafeSource
+        }
+
+        func exclusion(_ row: Candidate) -> Reason? {
+            guard onlyCurrentAccount == .yes else {
+                return onlyCurrentAccount == .no ? .differentLibraryAccount : .unknownLibraryHistory
+            }
+            if row.kind == .privateText { return .privateText }
+            if row.kind == .unknown { return .unknownKind }
+            guard let id = row.id, Self.present(id), let text = row.text,
+                  row.createdAt?.timeIntervalSince1970.isFinite == true,
+                  let current = row.isCurrent, let sealed = row.isSealed else { return .incomplete }
+            guard counts[id] == 1 else { return .ambiguousID }
+            if row.authorAccountID != starterID {
+                guard case .memory = row.kind, row.authorAccountID == nil, row.authorRaw == "me" else { return .notOwn }
+            }
+            guard current else { return .earlierVersion }
+            guard !sealed else { return .sealed }
+            guard Self.present(text) else { return .blank }
+            switch row.state {
+            case .pendingDeletion: return .pendingDeletion
+            case .unresolved: return .unresolved
+            case .unread, nil: return .unread
+            case .clear: break
+            }
+            guard let writing = row.writing else { return .unsafeSource }
+            guard writing == .personal else { return .generated }
+            switch row.kind {
+            case .memory(let photoID):
+                guard let photoID, Self.present(photoID) else { return .incomplete }
+                guard let selection = chosen[photoID], let photo = selection.first else { return .photoNotChosen }
+                guard selection.count == 1 else { return .ambiguousID }
+                guard let own = photo.isOwn, let deleted = photo.recentlyDeleted else { return .incomplete }
+                guard own else { return .notOwnPhoto }
+                return deleted ? .recentlyDeleted : nil
+            case .chapter(let key, let origin):
+                guard key == chapterID else { return .otherChapter }
+                return collectionSource(origin)
+            case .day(let key, let origin):
+                guard Self.present(key), days.contains(key) else { return .dayNotChosen }
+                return collectionSource(origin)
+            case .comment: return nil
+            case .privateText: return .privateText
+            case .unknown: return .unknownKind
+            }
+        }
+
+        let reasons = candidates.map(exclusion)
+        var eligible: [String: Word] = [:]
+        for (row, reason) in zip(candidates, reasons) where reason == nil {
+            if let id = row.id, let text = row.text, let time = row.createdAt {
+                eligible[id] = Word(id: id, kind: row.kind, text: text, createdAt: time, authorAccountID: row.authorAccountID)
+            }
+        }
+
+        // Every ancestor must qualify independently, even if the app displays an orphan at the root.
+        func contextPhoto(memoryID: String, parentID: String?) -> String? {
+            guard let root = eligible[memoryID], case .memory(let photoID) = root.kind else { return nil }
+            var seen = Set<String>()
+            var next = parentID
+            while let id = next {
+                guard seen.insert(id).inserted, let parent = eligible[id],
+                      case .comment(let link, let ancestor) = parent.kind, link == memoryID else { return nil }
+                next = ancestor
+            }
+            return photoID
+        }
+
+        var omitted: [Omission] = []
+        var byPhoto: [String: [Word]] = [:]
+        var general: [Word] = []
+        for (row, reason) in zip(candidates, reasons) {
+            guard let id = row.id, let word = eligible[id] else {
+                omitted.append(Omission(id: row.id, reason: reason ?? .incomplete))
+                continue
+            }
+            switch word.kind {
+            case .memory(let photoID?): byPhoto[photoID, default: []].append(word)
+            case .comment(let memoryID, let parentID):
+                if let photoID = contextPhoto(memoryID: memoryID, parentID: parentID) {
+                    byPhoto[photoID, default: []].append(word)
+                } else {
+                    omitted.append(Omission(id: id, reason: .context))
+                }
+            case .chapter, .day: general.append(word)
+            default: omitted.append(Omission(id: id, reason: .incomplete))
+            }
+        }
+        func earlier(_ lhs: Word, _ rhs: Word) -> Bool { (lhs.createdAt, lhs.id) < (rhs.createdAt, rhs.id) }
+        self.photos = photos.map { Selection(photo: $0, words: (byPhoto[$0.id] ?? []).sorted(by: earlier)) }
+        chapter = general.sorted(by: earlier)
+        omissions = omitted
+    }
+
+    private static func present(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
