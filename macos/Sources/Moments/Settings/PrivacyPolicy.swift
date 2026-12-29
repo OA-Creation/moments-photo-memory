@@ -52,7 +52,7 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Deleting your data", table: "Settings"),
-                text: String(localized: "You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.", table: "Settings")
+                text: String(localized: "You can delete photos and words in Moments. To remove your library, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. Small widget pictures and settings can stay in the Library folder on the Mac. To have diagnostics deleted, write to us.", table: "Settings")
             ),
             Part(title: String(localized: "Contact", table: "Settings"), text: contact),
         ]

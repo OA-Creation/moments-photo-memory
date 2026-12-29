@@ -39,7 +39,7 @@ Mac updates and slideshow music come from GitHub. GitHub sees your IP address, b
 
 ### Deleting your data
 
-You can delete photos and words in Moments. To remove everything, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. To have diagnostics deleted, write to us.
+You can delete photos and words in Moments. To remove your library, delete Moments from all your devices and, on the Mac, the folders in Library/Application Support whose names begin with “Moments”, then delete what Moments keeps in your iCloud settings. Small widget pictures and settings can stay in the Library folder on the Mac. To have diagnostics deleted, write to us.
 
 ### Contact
 
@@ -79,7 +79,7 @@ Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht
 
 ### Daten löschen
 
-Fotos und Worte kannst du in Moments löschen. Um alles zu entfernen, lösche Moments von allen Geräten und auf dem Mac die Ordner in Library/Application Support, deren Name mit „Moments“ beginnt, danach in den iCloud-Einstellungen, was Moments dort sichert. Sollen wir eine Diagnose löschen, schreib uns.
+Fotos und Worte kannst du in Moments löschen. Um deine ganze Mediathek zu entfernen, lösche Moments von allen Geräten und auf dem Mac die Ordner in Library/Application Support, deren Name mit „Moments“ beginnt, danach in den iCloud-Einstellungen, was Moments dort sichert. Kleine Widget-Bilder und Einstellungen können im Ordner Library auf dem Mac bleiben. Sollen wir eine Diagnose löschen, schreib uns.
 
 ### Kontakt
 
@@ -103,7 +103,7 @@ Moments 没有广告，也不跟踪你。照片、文字和人物信息放在你
 
 ### 动画中转站
 
-在 Mac 上可以连接做篇章动画的中转站。和你共享的人如果有中转站，你的 Mac 会自动连上。做动画或画人物形象时，中转站和它用的 AI 会收到缩小的照片（有些仍然比较大）、篇章的文字、日期和地点、大概的路线，以及照片里有谁。中转站由设好它的人管理。关掉 AI 不会断开它，要在设置里断开。
+在 Mac 上可以连接做篇章动画的中转站。共享给你的人如果有中转站，你的 Mac 会自动连上。做动画或画人物形象时，中转站和它用的 AI 会收到缩小的照片（有些仍然比较大）、篇章的文字、日期和地点、大概的路线，以及照片里有谁。中转站由设好它的人管理。关掉 AI 不会断开它，要在设置里断开。
 
 ### 诊断信息
 
@@ -119,6 +119,6 @@ Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 
 
 ### 删除数据
 
-你可以在 Moments 里删除照片和文字。想全部删掉，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。想删掉发给我们的诊断信息，就写信给我们。
+你可以在 Moments 里删除照片和文字。想删掉整个资料库，先从所有设备上删除 Moments，再删掉 Mac 上「资源库/Application Support」里名字以「Moments」开头的文件夹，最后到 iCloud 设置里删除 Moments 存的内容。Mac 的「资源库」里可能还会留下小组件的小图和设置。想删掉发给我们的诊断信息，就写信给我们。
 
 ### 联系我们
