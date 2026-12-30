@@ -314,7 +314,7 @@ def friend_cases(lab) -> tuple[type, ...]:
         name = "friend-settings"
         core = ("settings", "after")
         needed = {"ready", "clean", "in", "settings"}
-        person_wait = 5400.0
+        person_wait = 14400.0  # Started before the person comes.
 
         def steps(self):
             return [step for step in super().steps() if step[0] in ("ready", "clean", "in")] + [

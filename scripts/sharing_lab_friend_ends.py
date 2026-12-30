@@ -9,12 +9,15 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 TOO_LARGE, CANCELLED = 27, 20  # CKError.limitExceeded, .operationCancelled
-INVITED = 1  # CKShare.ParticipantAcceptanceStatus.pending
+INVITED, IS_IN = 1, 2  # CKShare.ParticipantAcceptanceStatus.pending, .accepted
 
 
 def friend_ends(lab) -> tuple[type, ...]:
     LabError, GateRound = lab.LabError, lab.GateRound
     Leave = lab.FRIEND_CASES[0]
+
+    class NothingToJoin(Exception):
+        """The yes itself let the person in."""
 
     def accepted(answer: dict | None) -> bool:
         """Whether iCloud took any of it."""
@@ -257,11 +260,13 @@ def friend_ends(lab) -> tuple[type, ...]:
                 self.record()
                 self.hold(self.owner, self.person, self.label)
                 deadline = self.clock() + self.access_wait
-                while True:  # A new yes takes a moment to show in the link.
+                while True:  # Measured 12-30: the link says "in" right after the yes, 6 of 6.
                     try:
                         status = self.ask(self.partner, "stopHoldLink", url=self.url)["status"]
                     except LabError as error:
                         status = error
+                    if status == IS_IN:
+                        raise NothingToJoin
                     if status == INVITED:
                         break
                     if self.clock() >= deadline:
@@ -273,7 +278,12 @@ def friend_ends(lab) -> tuple[type, ...]:
                 def old(when: str) -> list:
                     return [("accepting with the held link", self.partner, "stopAccept", {}), self.old_upload(self.owner)]
                 return self.end(case, number, offset, stop, {"the joining": joined}, {}, old)
-            return self.rounds("joining", play)
+            try:
+                return self.rounds("joining", play)
+            except NothingToJoin:
+                self.core = tuple(name for name in self.core if name != "joining")  # The FACTS claim nothing about it.
+                self.report.rounds.append({"case": "joining", "existsByRequest": False, "link": IS_IN})
+                return "does not exist by request: the yes itself lets the person in, nothing is left to accept (not a race that was tried)"
 
         def step_late(self) -> str:
             if not self.ended:

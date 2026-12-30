@@ -1261,7 +1261,7 @@ class EndApp(CaseApp):
         elif op == 'stopThere':
             return {'there': not gone or ('comes-back' in faults and cloud.late)}
         elif op == 'stopHoldLink':
-            return {'status': 0 if 'yes-never-shows' in faults else 1}
+            return {'status': 0 if 'yes-never-shows' in faults else 2 if 'in-by-the-yes' in faults else 1}
         elif op == 'stopWhile':
             beside = {}
             if 'with' in args:
@@ -1382,6 +1382,10 @@ class FriendEndsTests(unittest.TestCase):
         self.assertIn('3 close rounds of 3', steps['approval'].detail)
         self.assertIn('9 ended chapters', steps['late'].detail)
         self.green(self.stop, 'zero-over-refusals', app=EndApp)
+        # Measured 12-30: whoever asked is in with the yes itself.
+        steps = self.green(self.stop, 'in-by-the-yes', app=EndApp)
+        self.assertIn('does not exist by request', steps['joining'].detail)
+        self.assertIn('6 ended chapters', steps['late'].detail)
         for fault, verdict, step, words in (
                 ('writes-after-the-end', 'NOT ALL HOLD', 'posts', 'accepted after the end'),
                 ('old-link-lets-in', 'NOT ALL HOLD', 'joining', 'accepting with the held link: accepted after the end'),
