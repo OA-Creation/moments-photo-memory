@@ -118,6 +118,32 @@ final class FriendDoorTests: XCTestCase {
         await assertNotAnswered(.lookAgain) { try await door.refuse(asker(ben, in: view), seen: view) }
     }
 
+    /// CloudKit's share is changed in place before it is sent.
+    func testALookThatFailedIsNotUsedForSomebodyElse() async throws {
+        server.ask(ben)
+        let door = door(), view = try await door.look()
+        cloud.me = anna
+        await assertNotAnswered(.wrongAccount) { try await door.approve(asker(anna, in: view), seen: view) }
+        cloud.me = starter
+        await assertNotAnswered(.lookAgain) { try await door.approve(asker(ben, in: view), seen: view) }
+        await assertNotAnswered(.lookAgain) { try await door.refuse(asker(anna, in: view), seen: view) }
+    }
+
+    func testTheNoteOfALostYesStaysIfTheNextCannotBeWritten() async throws {
+        cloud.deliveries = [.held]
+        _ = try await approve(anna)
+        let old = try unfinished
+        var disk = MyWritingDisk.live
+        disk.write = { _, _ in throw MyWriting.Trouble.diskFull }
+        journal = FriendJournal(root: root, accountID: starter, disk: disk)
+        do {
+            _ = try await approve(anna)
+            XCTFail("It was sent")
+        } catch { XCTAssertEqual(error as? FriendJournal.Trouble, .disk(.diskFull)) }
+        XCTAssertEqual(cloud.sent.count, 1)
+        XCTAssertEqual(try unfinished, old)
+    }
+
     func testALostYesThatLandedIsFound() async throws {
         cloud.deliveries = [.answerLost]
         let outcome = try await approve(anna)

@@ -13,7 +13,8 @@ struct FriendDoorCloudKit: FriendDoorCloud {
 
     init(container: CKContainer, zone: FriendChapterZone, account: String) {
         self.container = container
-        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: CKCurrentUserDefaultName)
+        // As `FriendChapterCloud` spells it, whose records go with the share.
+        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: zone.zoneOwnerName)
         self.account = account
         sink = FriendChapterCloudSink(container: container, zone: zone, account: account, pictureFile: { _ in nil })
     }
@@ -67,8 +68,12 @@ struct FriendDoorCloudKit: FriendDoorCloud {
             [writer].compactMap { $0 }, in: zoneID, account: account, pictureFile: { _ in nil }
         )
         let person = try await participant(for: Self.requester(asker, in: share, me: account).participantLookupInfo)
-        // Whoever was found by an address must be who asked.
-        if let expected = asker.account, let found = Self.accountName(person.userIdentity, me: account), found != expected {
+        // Of two spellings of one zone CloudKit might make two requests, and
+        // then the person could get in without the record.
+        guard records.allSatisfy({ $0.recordID.zoneID == share.recordID.zoneID }) else { throw FriendSendTrouble.other("zone spelling") }
+        // Whoever was found by an address must be who asked, and the starter
+        // must have been able to see whether they are known here.
+        if let found = Self.accountName(person.userIdentity, me: account), found != asker.account {
             throw FriendSendTrouble.other("another person")
         }
         person.permission = .readWrite

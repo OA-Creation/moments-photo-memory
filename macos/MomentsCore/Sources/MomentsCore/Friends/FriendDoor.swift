@@ -90,7 +90,8 @@ public enum FriendNotAnswered: Error, Equatable, Sendable {
     case needsNewerSystem
     /// Only the starter answers.
     case wrongAccount
-    /// Something was sent with this look already. Look again first.
+    /// This look was used for an answer already, sent or not. Look again
+    /// first.
     case lookAgain
     /// The starter themselves, or somebody who is in.
     case isInAlready
@@ -158,24 +159,23 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         // Without an account their record can't be named. `admitMembers` makes
         // it once iCloud says who they are.
         guard let person = asker.account else {
-            let request = try await cloud.approval(of: asker, in: view.people.share, saving: nil)
-            try await beforeSending(view)
+            let request = try await cloud.approval(of: asker, in: claim(view), saving: nil)
+            try await beforeSending()
             return await answer(to: request, for: [FriendRecordName.share])
         }
         guard person != account, person != FriendWriting.currentUser,
               !view.people.members.contains(where: { $0.account == person && $0.isIn }) else { throw FriendNotAnswered.isInAlready }
         let (writing, save) = try admission(of: person, in: view.chapter)
-        let request = try await cloud.approval(of: asker, in: view.people.share, saving: save)
-        try await beforeSending(view)
+        let request = try await cloud.approval(of: asker, in: claim(view), saving: save)
+        try await beforeSending()
 
         // A new decision about the same person. An older one that didn't land
         // quotes this version of the share or an older one: only one can win.
-        for old in try approvals(of: person) { try journal.giveUp(old) }
         let action = FriendAction(
             .approve, in: zone, person: person, records: [save.name], mark: writing.mark,
             shareVersion: view.people.version
         )
-        try journal.begin(action)
+        try journal.begin(action, insteadOf: approvals(of: person))
         do {
             let answer = try await journal.waiting(for: action) { await cloud.send(request) }
             if answer.saved(all: [FriendRecordName.share, save.name]) {
@@ -191,8 +191,8 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
 
     public func refuse(_ asker: FriendAsker, seen view: View) async throws -> FriendDoorOutcome {
         try check(asker, in: view)
-        let request = try cloud.refusal(of: asker, in: view.people.share)
-        try await beforeSending(view)
+        let request = try cloud.refusal(of: asker, in: claim(view))
+        try await beforeSending()
         return await answer(to: request, for: [FriendRecordName.share])
     }
 
@@ -249,11 +249,17 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         guard journal.isOpen, try await source.account() == account, journal.isOpen else { throw FriendNotAnswered.wrongAccount }
     }
 
-    private func beforeSending(_ view: View) async throws {
+    /// The share, for one answer. CloudKit's share is changed in place, so
+    /// after a try that failed it could still hold the first person when the
+    /// next one is let in.
+    private func claim(_ view: View) throws -> Cloud.Share {
+        guard used.insert(view.id).inserted else { throw FriendNotAnswered.lookAgain }
+        return view.people.share
+    }
+
+    private func beforeSending() async throws {
         try await checkAccount()
         try Task.checkCancellation()
-        // The request holds this share, changed. It must not go out twice.
-        guard used.insert(view.id).inserted else { throw FriendNotAnswered.lookAgain }
     }
 
     /// The person's writer's record for a new stay.
