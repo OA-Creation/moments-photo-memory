@@ -201,7 +201,13 @@ final class FriendDepartureTests: XCTestCase {
                 let first = try await leave(anna)
                 if case .done = first {} else {
                     guard case .notKnown = first else { return XCTFail("\(first) \(step)") }
-                    let outcome = try await finish(anna)
+                    var outcome = try await finish(anna)
+                    // With the record closed it can't tell whether they came
+                    // back, so they are asked once more.
+                    if (delivery, step) == (.answerLost, 2) || (delivery, step) == (.never, 3) {
+                        XCTAssertEqual(outcome, .stillIn)
+                        outcome = try await leave(anna)
+                    }
                     XCTAssertEqual(outcome, .done(unclear: 0), "\(delivery) \(step)")
                 }
                 XCTAssertEqual(photos(of: anna), [])
@@ -305,7 +311,7 @@ final class FriendDepartureTests: XCTestCase {
         XCTAssertEqual(try unfinished(anna), [])
         // The starter tidies up.
         let tidied = try await departure(starter).tidy(after: anna, seen: seen(starter))
-        XCTAssertEqual(tidied, .done(unclear: 0))
+        XCTAssertEqual(tidied, .tidied(unclear: 0))
         XCTAssertEqual(photos(of: anna), [])
         XCTAssertEqual(writing(anna)?.state, .closed(.left))
     }
@@ -431,5 +437,93 @@ final class FriendDepartureTests: XCTestCase {
             _ = try await departure(starter).tidy(after: anna, seen: seen(starter))
             XCTFail("Tidied")
         } catch { XCTAssertEqual(error as? FriendNotLeft, .nothingToDo) }
+    }
+
+    // MARK: Old looks and notes
+
+    /// They were let in without a record, and got one and posted since.
+    func testALookWithoutARecordIsNotBelieved() async throws {
+        let posted = try XCTUnwrap(writing(anna))
+        server.send(.init(sender: starter, deletes: [recordName(anna)]))
+        let old = try await seen(anna), door = door(), view = try await door.look()
+        put(anna, posted)
+        try await post(anna, photos: 1)
+
+        let left = try await departure(anna).leave(seen: old)
+        XCTAssertEqual(left, .changed)
+        let member = try XCTUnwrap(view.people.members.first { $0.account == anna })
+        let removed = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(removed, .changed)
+        XCTAssertEqual(server.members, [anna, ben])
+        XCTAssertEqual(photos(of: anna).count, 1)
+    }
+
+    func testSomebodyWithoutARecordIsPutOutWithOne() async throws {
+        server.send(.init(sender: starter, deletes: [recordName(anna)]))
+        let outcome = try await remove(anna)
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+    }
+
+    /// The way out landed unheard, and they came back with the old link,
+    /// which leaves their record closed.
+    func testAnOldNotePutsNobodyOutWhoCameBack() async throws {
+        for phase in [0, 3] {
+            try await tearDown()
+            try await setUp()
+            try await post(anna, photos: 1)
+            clouds[anna]!.deliveries = Array(repeating: .now, count: phase) + [.never]
+            _ = try await leave(anna)
+            put(anna, writing(anna)?.after(.leave, by: anna, writer: anna, starter: starter)?
+                .after(.finish, by: anna, writer: anna, starter: starter) ?? writing(anna))
+            server.remove(anna)
+            server.add(anna)
+            let outcome = try await finish(anna)
+            XCTAssertEqual(outcome, .stillIn, "\(phase)")
+            XCTAssertEqual(server.members, [anna, ben])
+            XCTAssertEqual(try unfinished(anna), [])
+        }
+    }
+
+    /// The account changes between the check and the page: that account has
+    /// no such chapter, which says nothing about this one.
+    func testNotThereFromAnotherAccountIsNotTheEnd() async throws {
+        for step in [1, 3] {
+            try await tearDown()
+            try await setUp()
+            try await post(anna, photos: 1)
+            clouds[anna]!.deliveries = Array(repeating: .now, count: step) + [.never]
+            _ = try await leave(anna)
+            let cloud = clouds[anna]!
+            cloud.beforePage = { cloud.me = "_other"; cloud.isElsewhere = true }
+            let outcome = try await finish(anna)
+            guard case .notKnown = outcome else { return XCTFail("\(outcome) \(step)") }
+            XCTAssertEqual(try unfinished(anna).count, 1)
+            XCTAssertEqual(server.members, [anna, ben])
+        }
+    }
+
+    func testAnOpenStayOfSomebodyWhoIsOutCanBeClosed() async throws {
+        try await post(anna, photos: 2)
+        clouds[starter]!.hidesAccounts = true
+        var door = door(), view = try await door.look()
+        let member = view.people.members[0]
+        do {
+            _ = try await door.close(anna, seen: view, then: departure(starter))
+            XCTFail("They may be in it")
+        } catch { XCTAssertEqual(error as? FriendNotLeft, .lookAgain) }
+        let out = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(out, .out)
+        XCTAssertEqual(photos(of: anna).count, 2)
+
+        clouds[starter]!.hidesAccounts = false
+        door = self.door()
+        view = try await door.look()
+        let outcome = try await door.close(anna, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(photos(of: anna), [])
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+        XCTAssertEqual(server.members, [ben])
     }
 }
