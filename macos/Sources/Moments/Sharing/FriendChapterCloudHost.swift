@@ -19,8 +19,11 @@ struct FriendChapterCloudHost: FriendChapterHost {
         sink = FriendChapterCloudSink(container: container, zone: zone, account: account, pictureFile: { _ in nil })
     }
 
+    /// Without the entitlement value `InProcessShareAccessRequests` CloudKit
+    /// ends the app here, so nothing about requests is reachable while the
+    /// switch is off. `tests/test_friend_chapter_flag.py` keeps the two together.
     var canTakeRequests: Bool {
-        if #available(macOS 26.0, iOS 26.0, *) { return true }
+        if #available(macOS 26.0, iOS 26.0, *) { return FriendChapterFlag.isEnabled }
         return false
     }
 
@@ -53,7 +56,7 @@ struct FriendChapterCloudHost: FriendChapterHost {
     /// Measured (12-30): the share is saved first and read again, then told
     /// to take requests.
     func allowRequests() async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         let share = try await share()
         guard !share.allowsAccessRequests else { return }
         share.allowsAccessRequests = true
@@ -61,7 +64,7 @@ struct FriendChapterCloudHost: FriendChapterHost {
     }
 
     func isShareReady() async throws -> Bool {
-        guard #available(macOS 26.0, iOS 26.0, *) else { return false }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { return false }
         let share = try await share()
         return share.url != nil && share.publicPermission == .none && share.allowsAccessRequests
     }

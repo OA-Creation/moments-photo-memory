@@ -13,16 +13,4 @@ final class FriendChapterCloudHostTests: XCTestCase {
         XCTAssertEqual(share.recordID, CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
         XCTAssertEqual(share.participants.filter { $0.role != .owner }.count, 0)
     }
-
-    /// Requests to join end the app without this value (measured 12-30).
-    func testTheAppAsksForTheRightToTakeRequests() throws {
-        let config = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Config")
-        for name in ["Moments", "MomentsPhone", "MomentsPhoneDev"] {
-            let file = try Data(contentsOf: config.appending(path: "\(name).entitlements"))
-            let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: file, format: nil) as? [String: Any])
-            let values = plist["com.apple.developer.icloud-extended-share-access"] as? [String]
-            XCTAssertEqual(values, ["InProcessOneTimeLinks", "InProcessShareAccessRequests"], name)
-        }
-    }
 }
