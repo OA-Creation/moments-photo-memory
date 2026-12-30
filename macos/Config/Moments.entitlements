@@ -13,10 +13,13 @@
 		<string>$(MOMENTS_ICLOUD_CONTAINER)</string>
 	</array>
 	<!-- Invitation links that the first person to open them claims
-	     (CKShare one-time links). Without it, iOS 26 and macOS 26 refuse them. -->
+	     (CKShare one-time links). Without it, iOS 26 and macOS 26 refuse them.
+	     And links whose finder may ask to join: without that value CloudKit
+	     ends the app when a share is told to take requests. -->
 	<key>com.apple.developer.icloud-extended-share-access</key>
 	<array>
 		<string>InProcessOneTimeLinks</string>
+		<string>InProcessShareAccessRequests</string>
 	</array>
 	<!-- CloudKit pushes changes from the other person through APNs. -->
 	<key>com.apple.developer.aps-environment</key>
