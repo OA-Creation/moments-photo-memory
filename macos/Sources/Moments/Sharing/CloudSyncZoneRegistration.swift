@@ -39,6 +39,11 @@ enum ZoneSlotKind: Hashable, Sendable {
     }
 
     static func resolve(space: SyncSpace, zoneID: CKRecordZone.ID) throws -> ZoneSlotKind {
+        // A chapter shared with friends is never part of the library's sync,
+        // whatever its version and whichever role is asked for.
+        guard FriendChapterZone.classify(zoneID.zoneName) == nil else {
+            throw CloudSyncEngineError.friendZoneNotAllowed
+        }
         switch space {
         case .shared:
             return .partnerShared

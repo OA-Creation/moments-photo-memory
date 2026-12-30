@@ -45,6 +45,7 @@ enum CloudSyncEngineError: Error, Equatable, Sendable {
     case missingRecordNameKey(SyncSpace)
     case previewZoneNotAllowedInSyncEngine
     case invalidCircleZoneName(String)
+    case friendZoneNotAllowed
 }
 
 struct DirectReadApplyRetry: Error {}
@@ -2878,7 +2879,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
-        options.scope = Self.fetchChangesScope(requested: options.scope, excludedZoneIDs: excludedZoneIDs)
+        options.scope = libraryFetchScope(options.scope)
         return options
     }
 
