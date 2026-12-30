@@ -18,8 +18,12 @@ final class FriendWordsOfferTests: XCTestCase {
     private var folder: URL!
 
     override func setUp() async throws {
+        try makeLibrary()
         folder = FileManager.default.temporaryDirectory
             .appending(path: "FriendWordsOfferTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    private func makeLibrary() throws {
         container = try MomentsPersistence.makeContainer(inMemory: true)
         let trip = Trip(id: "chapter", name: "Synthetic", updatedAt: t0)
         photo = MediaItem(id: "photo", captureDate: t0, width: 100, height: 100, title: "", trip: trip, updatedAt: t0)
@@ -31,7 +35,8 @@ final class FriendWordsOfferTests: XCTestCase {
         context.insert(memory)
         context.insert(Memory(id: "partner", text: "theirs", author: .partner, authorAccountID: "_partner",
                               createdAt: t0, updatedAt: t0, mediaID: "photo"))
-        context.insert(Comment(id: "comment", memoryID: "words", text: "a comment", createdAt: t0, updatedAt: t0))
+        context.insert(Comment(id: "comment", memoryID: "words", text: "a comment",
+                               createdAt: t0.addingTimeInterval(1), updatedAt: t0))
         context.insert(CollectionMemory(id: "about", scope: .trip, scopeKey: "chapter", text: "about it", createdAt: t0))
         context.insert(CollectionMemory(id: "other", scope: .trip, scopeKey: "other", text: "elsewhere", createdAt: t0))
         try context.save()
@@ -53,12 +58,16 @@ final class FriendWordsOfferTests: XCTestCase {
         FriendWordsOffer(container: container, chapterID: "chapter", photoIDs: ["photo"], history: { history }, read: read)
     }
 
+    /// iCloud has everything as the library had it at the start.
     private static func clear(
-        _ keys: Set<SyncRecordKey>, except: [SyncRecordKey: FriendWordsRead.Answer] = [:]
+        _ keys: Set<SyncRecordKey>, texts: [String: String] = [:], except: [SyncRecordKey: FriendWordsRead.Answer] = [:]
     ) -> FriendWordsRead {
         var records: [SyncRecordKey: FriendWordsRead.Answer] = [:]
         for key in keys { records[key] = except[key] ?? .same }
-        return FriendWordsRead(zones: [.init(isOwn: true, isComplete: true, records: records)])
+        let words = ["words": "mine", "partner": "theirs", "comment": "a comment", "about": "about it"].merging(texts) { $1 }
+        var known: [SyncRecordKey: String] = [:]
+        for key in keys { known[key] = words[key.id] }
+        return FriendWordsRead(zones: [.init(isOwn: true, isComplete: true, records: records, texts: known)], isSharing: false)
     }
 
     private func texts(_ words: FriendChapterWords?) -> [String]? {
@@ -69,13 +78,14 @@ final class FriendWordsOfferTests: XCTestCase {
         let words = await offer { Self.clear($0) }.make()
         XCTAssertEqual(texts(words), ["mine", "a comment", "about it"])
         let reasons = try XCTUnwrap(words).omissions
-        XCTAssertEqual(reasons, [.init(id: "partner", reason: .notOwn)])
+        XCTAssertEqual(reasons.map(\.id), ["partner"])
+        XCTAssertEqual(reasons.map(\.reason), [.notOwn])
     }
 
     func testWithoutACompleteReadNothingIsOffered() async {
         let none = await offer { _ in nil }.make()
         XCTAssertNil(none)
-        let half = await offer { _ in FriendWordsRead(zones: [.init(isOwn: true, isComplete: false)]) }.make()
+        let half = await offer { _ in FriendWordsRead(zones: [.init(isOwn: true, isComplete: false)], isSharing: false) }.make()
         XCTAssertNil(half)
     }
 
@@ -107,9 +117,13 @@ final class FriendWordsOfferTests: XCTestCase {
             ("a new one", { [self] in context.insert(Memory(
                 id: "new", text: "later", authorAccountID: MomentsAccount.localID, createdAt: t0, updatedAt: t0, mediaID: "photo"
             )) }),
-            ("deleted", { [self] in context.delete(memory) })
+            ("deleted", { [self] in
+                context.delete(memory)
+                memory = Memory(id: "words", text: "mine") // not in the library; the old one is gone
+            })
         ]
         for (name, change) in changes {
+            try makeLibrary()
             let first = await offer { Self.clear($0) }.make()
             let shown = try XCTUnwrap(first)
             let unchanged = await offer { Self.clear($0) }.isStill(shown)
@@ -117,7 +131,7 @@ final class FriendWordsOfferTests: XCTestCase {
             var isDone = false
             let still = await offer { keys in
                 if !isDone { isDone = true; change(); try? self.context.save() }
-                return Self.clear(keys)
+                return Self.clear(keys, texts: ["words": self.memory.text, "new": "later"])
             }.isStill(shown)
             XCTAssertFalse(still, name)
         }
@@ -130,6 +144,15 @@ final class FriendWordsOfferTests: XCTestCase {
         XCTAssertFalse(failed)
         let foreign = await offer(history: .no) { Self.clear($0) }.isStill(shown)
         XCTAssertFalse(foreign)
+    }
+
+    /// Autosave wrote it, but the sync has not queued it yet.
+    func testWordsTheSyncHasNotSeenAreNotOffered() async throws {
+        memory.text = "mine, half a sen"
+        try context.save()
+        let words = await offer { Self.clear($0) }.make()
+        XCTAssertEqual(texts(words), ["about it"])
+        XCTAssertEqual(words?.omissions.first { $0.id == "words" }?.reason, .unresolved)
     }
 
     /// Typed a moment ago and not saved: a read of the file would miss it.
@@ -163,10 +186,10 @@ final class FriendWordsOfferTests: XCTestCase {
     private let zone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
     private let key = SyncRecordKey(.trip, "chapter")
     private let nameKey = Data(repeating: 0x33, count: 32)
-    private var name: String { SyncRecordName.make(type: .trip, id: "chapter", key: nameKey) }
+    private var name: String { OwnZoneRecordName.make(type: .trip, wireID: "chapter", key: nameKey) }
 
     private func tagged(_ tag: String, _ name: String) throws -> CKRecord {
-        let base = CKRecord(recordType: "Trip", recordID: CKRecord.ID(recordName: name, zoneID: zone))
+        let base = CKRecord(recordType: "OwnTrip", recordID: CKRecord.ID(recordName: name, zoneID: zone))
         let archiver = NSKeyedArchiver(requiringSecureCoding: true)
         base.encodeSystemFields(with: archiver)
         archiver.encode(tag, forKey: "ETag")
@@ -185,6 +208,8 @@ final class FriendWordsOfferTests: XCTestCase {
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), scaleEnabled: { true }
         )
         await engine.testAttachFakeSyncBackend(fake)
+        await engine.testConfigureDirectRead(now: { Date.now }, handler: nil)
+        await engine.start()
         let store = await engine.testStateStore(for: .own)
         let record = SyncRecord(type: .trip, id: "chapter", fields: ["name": .string("Synthetic"), "updatedAt": .date(t0)])
         try XCTUnwrap(store).setBase(record, recordName: name, systemFields: nil, recordChangeTag: "one")
@@ -213,14 +238,14 @@ final class FriendWordsOfferTests: XCTestCase {
 
     func testNewsLeavesTheReadIncomplete() async throws {
         let known = try tagged("one", name), changed = try tagged("two", name)
-        let unknown = try tagged("one", SyncRecordName.make(type: .trip, id: "unheard", key: nameKey))
+        let unknown = try tagged("one", OwnZoneRecordName.make(type: .trip, wireID: "unheard", key: nameKey))
         let cases: [(String, CloudSyncEngine.ZoneNews?, Bool)] = [
             ("nothing", .init(), true),
             ("known already", .init(modifications: [known]), true),
             ("changed", .init(modifications: [changed]), false),
             ("never seen", .init(modifications: [unknown]), false),
-            ("deleted", .init(deletions: [(known.recordID, "Trip")]), false),
-            ("deleted, never seen", .init(deletions: [(unknown.recordID, "Trip")]), true),
+            ("deleted", .init(deletions: [(known.recordID, "OwnTrip")]), false),
+            ("deleted, never seen", .init(deletions: [(unknown.recordID, "OwnTrip")]), true),
             ("one could not be read", .init(missed: true), false),
             ("no token", nil, false)
         ]

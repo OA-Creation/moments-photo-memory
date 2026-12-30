@@ -7,7 +7,13 @@ final class FriendWordsReadTests: XCTestCase {
     private let words = SyncRecordKey(.memory, "words"), note = SyncRecordKey(.photoNote, "note")
 
     private func state(_ zones: [Zone], on others: [SyncRecordKey] = []) -> FriendChapterWords.State {
-        FriendWordsRead(zones: zones).state(of: words, on: others)
+        // Each zone has the words as they are here, unless a test says otherwise.
+        let filled = zones.map { (zone: Zone) -> Zone in
+            var zone = zone
+            if zone.texts.isEmpty { zone.texts = [words: "mine"] }
+            return zone
+        }
+        return FriendWordsRead(zones: filled, isSharing: false).state(of: words, text: "mine", on: others)
     }
 
     func testEveryZoneMustHaveBeenRead() {
@@ -18,6 +24,52 @@ final class FriendWordsReadTests: XCTestCase {
         XCTAssertEqual(state([Zone(isOwn: true, isComplete: false, records: [words: .same])]), .unread)
         XCTAssertEqual(state([]), .unread)
         XCTAssertEqual(state([Zone(isOwn: false, isComplete: true, records: [words: .same])]), .unread, "The own zone wasn't asked")
+    }
+
+    /// The partner's zone is there, but its engine isn't running just now.
+    func testAMissingPartnerZoneIsNoRead() {
+        let own = Zone(isOwn: true, isComplete: true, records: [words: .same])
+        XCTAssertFalse(FriendWordsRead(zones: [own], isSharing: true).isComplete)
+        XCTAssertTrue(FriendWordsRead(zones: [own, Zone(isOwn: false, isComplete: true)], isSharing: true).isComplete)
+    }
+
+    /// Typed and saved here, and the sync has not queued it yet.
+    func testWordsOtherThanICloudsAreNotOffered() {
+        var own = Zone(isOwn: true, isComplete: true, records: [words: .same], texts: [words: "min"])
+        XCTAssertEqual(state([own]), .unresolved)
+        own.texts = [words: "mine"]
+        let shared = Zone(isOwn: false, isComplete: true, records: [words: .same], texts: [words: "older"])
+        XCTAssertEqual(state([own, shared]), .unresolved)
+        XCTAssertEqual(state([own]), .clear)
+    }
+
+    /// Another device deletes the words; the shared zone hasn't heard of it
+    /// yet, so the library keeps them.
+    func testWordsDeletedInTheOwnZoneOnlyAreGone() throws {
+        typealias F = SyncFixtures
+        let memory = SyncRecordKey(.memory, "m")
+        let local = InMemorySyncLocalStore([F.trip("a"), F.media("p", trip: "a"), F.memory("m", media: "p", text: "mine", at: 10)])
+        let accounts = SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount)
+        let server = InMemorySyncServer()
+        let own = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: F.temporaryFolder()),
+                                  database: .privateDatabase, space: .own, local: local)
+        own.otherZonesHold = { _ in true }
+        let link = InMemorySyncDriver(coordinator: own, server: server)
+        own.reconcile(localRecords: Array(local.records.values))
+        link.send()
+        link.fetch()
+        XCTAssertEqual(own.friendWordsZone([memory], answers: [memory: .same], isComplete: true).texts, [memory: "mine"])
+        let name = try XCTUnwrap(own.state.baseRecordName(for: memory))
+
+        own.fetchedDeletion(type: .memory, recordName: name)
+        XCTAssertNotNil(local.record(for: memory), "Kept for the shared zone")
+        let shared = Zone(isOwn: false, isComplete: true, records: [memory: .same], texts: [memory: "mine"])
+        for isSettled in [false, true] {
+            if isSettled { own.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false } }
+            let zone = own.friendWordsZone([memory], answers: [:], isComplete: true)
+            let read = FriendWordsRead(zones: [zone, shared], isSharing: true)
+            XCTAssertEqual(read.state(of: memory, text: "mine"), .pendingDeletion)
+        }
     }
 
     /// Words on the partner's photo are only in the shared zone, and words on

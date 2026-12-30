@@ -67,10 +67,8 @@ extension CloudSyncEngine {
             let isNew = found.missed
                 || found.modifications.contains { !isNoNews($0, in: slot) }
                 || found.deletions.contains { isNews($0, in: slot) }
-            return FriendWordsRead.Zone(
-                isOwn: nothing.isOwn, isComplete: !isNew && isReadToTheEnd() && !Task.isCancelled, records: answers,
-                waitingSaves: Set(slot.coordinator.pending.keys(for: .save)),
-                waitingDeletes: Set(slot.coordinator.pending.keys(for: .delete))
+            return slot.coordinator.friendWordsZone(
+                keys, answers: answers, isComplete: !isNew && isReadToTheEnd() && !Task.isCancelled
             )
         } catch {
             return nothing

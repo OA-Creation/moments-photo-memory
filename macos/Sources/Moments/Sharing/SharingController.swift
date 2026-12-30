@@ -925,7 +925,7 @@ final class SharingController {
         for engine in engines { zones += await engine.readForFriendWords(keys) }
         guard accounts?.currentAccountID == account, !isForeignAccount(account),
               engines.map(ObjectIdentifier.init) == activeEngines.map(ObjectIdentifier.init) else { return nil }
-        return FriendWordsRead(zones: zones)
+        return FriendWordsRead(zones: zones, isSharing: settings.role != nil)
     }
 
     private var enforcesSingleAccount: Bool {

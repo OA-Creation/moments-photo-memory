@@ -17,36 +17,49 @@ public struct FriendWordsRead: Equatable, Sendable {
         public var isComplete: Bool
         /// Records this device knows from this zone.
         public var records: [SyncRecordKey: Answer]
+        /// The words as this zone last had them.
+        public var texts: [SyncRecordKey: String]
         public var waitingSaves: Set<SyncRecordKey>
         public var waitingDeletes: Set<SyncRecordKey>
 
         public init(
-            isOwn: Bool, isComplete: Bool, records: [SyncRecordKey: Answer] = [:],
+            isOwn: Bool, isComplete: Bool, records: [SyncRecordKey: Answer] = [:], texts: [SyncRecordKey: String] = [:],
             waitingSaves: Set<SyncRecordKey> = [], waitingDeletes: Set<SyncRecordKey> = []
         ) {
             self.isOwn = isOwn
             self.isComplete = isComplete
             self.records = records
+            self.texts = texts
             self.waitingSaves = waitingSaves
             self.waitingDeletes = waitingDeletes
         }
     }
 
     private let zones: [Zone]
+    private let isSharing: Bool
 
-    /// The own zone, and the shared one if there is one.
-    public init(zones: [Zone]) { self.zones = zones }
+    /// `isSharing`: there is a zone shared with the partner, so it has to be
+    /// among them.
+    public init(zones: [Zone], isSharing: Bool) {
+        self.zones = zones
+        self.isSharing = isSharing
+    }
 
     /// Without one complete read of all, nobody can tell what is missing. A
     /// person whose own zone isn't in use here has other devices nobody asked.
-    public var isComplete: Bool { zones.contains(where: \.isOwn) && zones.allSatisfy(\.isComplete) }
+    public var isComplete: Bool {
+        zones.contains(where: \.isOwn) && (!isSharing || zones.contains { !$0.isOwn }) && zones.allSatisfy(\.isComplete)
+    }
 
     /// The state of a text that rests on other records, such as its photo or
     /// the note it came from. Of those only a deletion or an unknown change
     /// counts; that this device still has something to send about them doesn't.
-    public func state(of key: SyncRecordKey, on others: [SyncRecordKey] = []) -> FriendChapterWords.State {
+    /// `text`: as the library has it now. It must be what iCloud has, or it was
+    /// typed since: the sync may not have noticed yet, or waits for the end of
+    /// the sentence.
+    public func state(of key: SyncRecordKey, text: String, on others: [SyncRecordKey] = []) -> FriendChapterWords.State {
         guard isComplete else { return .unread }
-        let own = state(key)
+        let own = state(key, text)
         guard own == .clear else { return own }
         return others.lazy.map(basis).first { $0 != .clear } ?? .clear
     }
@@ -57,11 +70,12 @@ public struct FriendWordsRead: Equatable, Sendable {
         return settled(key) ?? .clear
     }
 
-    private func state(_ key: SyncRecordKey) -> FriendChapterWords.State {
+    private func state(_ key: SyncRecordKey, _ text: String) -> FriendChapterWords.State {
         if let state = settled(key) { return state }
         // Never confirmed by iCloud, or changed here since: another device
         // may still say something else about it.
-        guard zones.contains(where: { $0.records[key] == .same }),
+        let holding = zones.filter { $0.records[key] == .same }
+        guard !holding.isEmpty, holding.allSatisfy({ $0.texts[key]?.utf8.elementsEqual(text.utf8) == true }),
               !zones.contains(where: { $0.waitingSaves.contains(key) }) else { return .unresolved }
         return .clear
     }
@@ -71,6 +85,27 @@ public struct FriendWordsRead: Equatable, Sendable {
         if answers.contains(.gone) || zones.contains(where: { $0.waitingDeletes.contains(key) }) { return .pendingDeletion }
         if answers.contains(.unread) { return .unread }
         return answers.contains(.changed) ? .unresolved : nil
+    }
+}
+
+extension SyncCoordinator {
+    /// This zone's part, from what iCloud said about the records in `keys` that
+    /// this device knows from here.
+    public func friendWordsZone(
+        _ keys: Set<SyncRecordKey>, answers: [SyncRecordKey: FriendWordsRead.Answer], isComplete: Bool
+    ) -> FriendWordsRead.Zone {
+        var records = answers
+        // Deleted here on another device, while the zone shared with the
+        // partner still has it: the library keeps it, but it was deleted.
+        if space == .own {
+            for key in keys where !state.hasBase(for: key) && (hasDropped(key) || keptWords.contains(key)) { records[key] = .gone }
+        }
+        var texts: [SyncRecordKey: String] = [:]
+        for key in answers.keys { texts[key] = state.base(for: key)?.string("text") }
+        return FriendWordsRead.Zone(
+            isOwn: space == .own, isComplete: isComplete, records: records, texts: texts,
+            waitingSaves: Set(pending.keys(for: .save)), waitingDeletes: Set(pending.keys(for: .delete))
+        )
     }
 }
 

@@ -109,7 +109,7 @@ struct FriendWordsOffer {
             row.authorRaw = memory.authorRaw
             row.isCurrent = true
             row.isSealed = memory.isSealedUntilBothWritten
-            row.state = read.state(of: SyncRecordKey(.memory, memory.id), on: notes.map { SyncRecordKey(.photoNote, $0.id) })
+            row.state = read.state(of: SyncRecordKey(.memory, memory.id), text: memory.text, on: notes.map { SyncRecordKey(.photoNote, $0.id) })
             row.writing = Self.writing(of: memory, notes: notes, all: rows.notes)
             return row
         }
@@ -122,7 +122,7 @@ struct FriendWordsOffer {
             row.authorAccountID = comment.authorAccountID
             row.isCurrent = true
             row.isSealed = false
-            row.state = read.state(of: SyncRecordKey(.comment, comment.id))
+            row.state = read.state(of: SyncRecordKey(.comment, comment.id), text: comment.text)
             return row
         }
         candidates += rows.texts.map { (text: CollectionMemory) -> FriendChapterWords.Candidate in
@@ -136,7 +136,7 @@ struct FriendWordsOffer {
             row.isCurrent = true
             row.isSealed = false
             row.state = read.state(
-                of: SyncRecordKey(.collectionMemory, text.id),
+                of: SyncRecordKey(.collectionMemory, text.id), text: text.text,
                 on: [SyncRecordKey(.trip, chapterID)] + Self.noteKeys(names, among: rows.notes)
             )
             row.writing = Self.writing(of: text, notes: rows.notes.filter { names.contains($0.id) }, all: rows.notes)
