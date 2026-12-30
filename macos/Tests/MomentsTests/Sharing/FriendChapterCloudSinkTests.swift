@@ -1,5 +1,5 @@
 import CloudKit
-import MomentsCore
+@testable import MomentsCore
 import XCTest
 @testable import Moments
 
