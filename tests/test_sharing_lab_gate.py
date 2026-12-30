@@ -929,6 +929,12 @@ class CaseApp(FakeApp):
             return self.leave_while(args)
         if op == 'gateRead' and not self.member():
             raise lab.LabError(f'{self.name} gateRead: <CKError 0x1: "Zone Not Found" (26/2036)>')
+        if op == 'gateSave' and not self.member() and 'zero-over-refusals' in faults:
+            # As iCloud answered on 12-30.
+            if 'photo-lands-all-the-same' in faults:
+                cloud.commit(self.name, self.content(args), force=True)
+            said = {args['gate']: 22} | ({} if 'one-answer-missing' in faults else {args['photo']: 26})
+            return {'request': {'saved': said, 'whole': 0}, 'tries': [{}]}
         if op == 'gateSave' and not self.member() and 'uploads-from-outside' not in faults:
             return {'request': {'saved': {}, 'whole': 4 if 'offline-outside' in faults else 26}, 'tries': [{}]}
         if op == 'gateSave' and args.get('tag') == 'old' and share['out'] and 'old-tag-after-return' in faults:
@@ -938,8 +944,9 @@ class CaseApp(FakeApp):
     def leave_while(self, args):
         cloud, faults = self.cloud, self.cloud.faults
         saves = self.content(args) + [(args['gate'], args['value'], self.held[args['tag']])]
-        act, left = (args['actAfter'], int(args['actAfter']) + 700), (args['leaveAfter'], int(args['leaveAfter']) + 250)
-        answer = {'saved': {}, 'whole': 26}
+        travel = 4500 if 'zero-over-refusals' in faults else 700
+        act, left = (args['actAfter'], int(args['actAfter']) + travel), (args['leaveAfter'], int(args['leaveAfter']) + 250)
+        answer = {'saved': {name: 26 for name, *_ in saves}, 'whole': 0} if travel > 700 else {'saved': {}, 'whole': 26}
         if act[1] < left[1] or 'always-lands' in faults:
             answer = cloud.commit(self.name, saves)
         elif 'half-upload' in faults:
@@ -1001,6 +1008,38 @@ class FriendCasesTests(unittest.TestCase):
         self.expect(self.leave, 'half-upload', 'NOT ALL HOLD', 'race', 'do not match')
         self.expect(self.leave, 'lands-later', 'NOT ALL HOLD', 'late', 'appeared later')
         self.expect(self.leave, 'always-lands', 'NOT ALL HOLD', 'race', 'sent after leaving was confirmed')
+
+    def test_a_request_that_ends_with_0_although_all_of_it_was_refused(self):
+        steps = self.green(self.leave, 'zero-over-refusals')
+        self.assertNotIn('landed 0', steps['race'].detail)  # Found, although it turns ten times later than expected.
+        self.assertNotIn('did not 0', steps['race'].detail)
+        self.expect(self.leave, ('zero-over-refusals', 'photo-lands-all-the-same'), 'NOT ALL HOLD', 'old-upload',
+                    'the upload of somebody who had left is there')
+        self.expect(self.leave, ('zero-over-refusals', 'one-answer-missing'), 'NOT ALL CLEAR', 'old-upload', 'only 0 clear rounds')
+
+    def test_what_counts_as_taken_and_as_refused(self):
+        for request, taken, refused in (
+                ({'saved': {'g': 22, 'p': 26}, 'whole': 0}, False, True),
+                ({'saved': {'g': 26, 'p': 26}, 'whole': 2}, False, True),
+                ({'saved': {'g': 0, 'p': 26}, 'whole': 0}, True, None),
+                ({'saved': {'g': 0, 'p': 0}, 'whole': 4}, True, None),
+                ({'saved': {}, 'whole': 0}, True, None),
+                ({'whole': 0}, True, None),
+                ({'code': 0}, True, None),
+                ({'code': 26}, False, True),
+                ({'saved': {}, 'whole': 26}, False, True),
+                ({'saved': {}, 'whole': 4}, False, False),
+                ({'saved': {}, 'whole': None}, False, False),
+                ({'saved': {'p': 26}, 'whole': 0}, False, False),
+                ({'saved': {'g': 22, 'p': 22}, 'whole': 0}, False, False),
+                ({'saved': {'g': 26, 'p': 4}, 'whole': 0}, False, False),
+                ({'saved': {'g': 14, 'p': 22}, 'whole': 0}, False, False),
+                ({'saved': {'g': 26, 'p': 26}, 'whole': 4}, False, False)):
+            with self.subTest(request):
+                self.assertEqual(lab.taken(request), taken)
+                if refused is not None:
+                    self.assertEqual(lab.not_refused(request, ['g', 'p']) == '', refused)
+        self.assertEqual(lab.gate_verdict({'saved': {'g': 0, 'p': 26}, 'whole': 0}, 'g', ['p']), 'half')
 
     def test_a_failed_read_hides_no_upload_after_leaving(self):
         answer = {'act': {'saved': {'g': 0, 'p': 0}, 'whole': 0, 'started': 900, 'ended': 1200},
@@ -1247,7 +1286,7 @@ class EndApp(CaseApp):
                 return {'lookedAt': 11}
             if op == 'askMixed':
                 back = 'old-approval-lands' in faults or 'old-approval-lands-late' in faults and cloud.late
-                return {'request': {'saved': {'cloudkit.zoneshare': 0 if back else 26}, 'whole': 0 if back else 2}}
+                return {'request': {'saved': {'cloudkit.zoneshare': 0 if back else 26, args['gate']: 0 if back else 26}, 'whole': 0 if back else 2}}
             if op in ('askAnswer', 'askList', 'gateRead'):
                 raise lab.LabError(f'{self.name} {op}: refused: <CKError code: "text left out" (26/0)>')
             if op == 'gateSave':
@@ -1255,6 +1294,8 @@ class EndApp(CaseApp):
                     return {'request': {'saved': {}, 'whole': 4}}
                 if 'writes-after-the-end' in faults:
                     return {'request': {'saved': {args['word']: 0}, 'whole': 0}}
+                if 'zero-over-refusals' in faults:
+                    return {'request': {'saved': {args[k]: 26 for k in ('gate', 'word', 'photo') if k in args}, 'whole': 0}}
                 return {'request': {'saved': {}, 'whole': 26}}
         elif op == 'gateSave' and 'at' in args:
             if 'member-offline' in faults:
@@ -1305,6 +1346,8 @@ class ManyApp(FakeApp):
             times = {'started': 0, 'ended': 20_000}
             if 'sixty-too-large' in faults and args['count'] == 60:
                 return {'request': {'saved': {}, 'whole': 27, **times}, 'hashes': hashes, 'bytes': 36_000_000}
+            if 'zero-over-refusals' in faults:
+                return {'request': {'saved': dict.fromkeys([*names, args['gate']], 26), 'whole': 0, **times}, 'hashes': hashes, 'bytes': 1}
             if 'refused-as-old' in faults:
                 return {'request': {'saved': {args['gate']: 14}, 'whole': 2, **times}, 'hashes': hashes, 'bytes': 1}
             if 'only-the-record-refused' in faults and args['count'] == 30 and not getattr(cloud, 'once', False):
@@ -1338,6 +1381,7 @@ class FriendEndsTests(unittest.TestCase):
         steps = self.green(self.stop, app=EndApp)
         self.assertIn('3 close rounds of 3', steps['approval'].detail)
         self.assertIn('9 ended chapters', steps['late'].detail)
+        self.green(self.stop, 'zero-over-refusals', app=EndApp)
         for fault, verdict, step, words in (
                 ('writes-after-the-end', 'NOT ALL HOLD', 'posts', 'accepted after the end'),
                 ('old-link-lets-in', 'NOT ALL HOLD', 'joining', 'accepting with the held link: accepted after the end'),
@@ -1345,11 +1389,11 @@ class FriendEndsTests(unittest.TestCase):
                 ('member-stays', 'NOT ALL HOLD', 'posts', 'the member still reads'),
                 ('old-approval-lands', 'NOT ALL HOLD', 'approval', 'the held approval: accepted after the end'),
                 ('old-approval-lands-late', 'NOT ALL HOLD', 'late', 'the held approval: accepted after the end'),
-                ('member-offline', 'NOT ALL CLEAR', 'posts', "the member's photo: [4]"),
+                ('member-offline', 'NOT ALL CLEAR', 'posts', "the member's photo: request 4, records []"),
                 ('owner-too-early', 'NOT ALL CLEAR', 'posts', 'the two never met'),
                 ('yes-never-shows', 'NOT ALL CLEAR', 'joining', 'the link does not show the yes: 0'),
                 ('comes-back', 'NOT ALL HOLD', 'late', 'is there again'),
-                ('offline-after', 'NOT ALL CLEAR', 'posts', "held upload: [4]"),
+                ('offline-after', 'NOT ALL CLEAR', 'posts', "held upload: request 4, records []"),
                 ('stop-fails', 'NOT ALL CLEAR', 'posts', 'ending the chapter: 4')):
             with self.subTest(fault):
                 self.expect(self.stop, fault, verdict, step, words, app=EndApp)
@@ -1367,6 +1411,7 @@ class FriendEndsTests(unittest.TestCase):
                 ('only-the-record-refused', 'NOT ALL HOLD', 'sizes', 'a part of the request was saved'),
                 ('lands-after-the-change', 'NOT ALL HOLD', 'given-up', 'the old request was taken after'),
                 ('refused-as-old', 'NOT ALL CLEAR', 'sizes', "no yes and no \"too large\" (['14'])"),
+                ('zero-over-refusals', 'NOT ALL CLEAR', 'sizes', "no yes and no \"too large\" (['0', '26'])"),
                 ('offline', 'NOT ALL CLEAR', 'given-up', 'fewer than two were given up'),
                 ('never-beside', 'NOT ALL CLEAR', 'beside', 'no word was under way beside them'),
                 ('wrong-bytes', 'NOT ALL HOLD', 'sizes', '1 picture(s) without the right bytes'),

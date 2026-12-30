@@ -18,10 +18,13 @@ def friend_ends(lab) -> tuple[type, ...]:
 
     def accepted(answer: dict | None) -> bool:
         """Whether iCloud took any of it."""
-        request = (answer or {}).get("request", answer) or {}
-        return 0 in request.get("saved", {}).values() or request.get("whole") == 0 or request.get("code") == 0
+        return lab.taken((answer or {}).get("request", answer) or {})
 
-    def judge_stop(stop: dict, others: dict[str, dict]) -> GateRound:
+    def names(args: dict) -> list[str]:
+        """The records a command sends, each of which must have its answer."""
+        return [args[key] for key in ("gate", "word", "photo") if key in args] + ([lab.SHARE] if "person" in args else [])
+
+    def judge_stop(stop: dict, others: dict[str, dict], sent: dict[str, list[str]]) -> GateRound:
         """Requests beside the end of the chapter. Taking one that was under
         way is no fault, the chapter goes with it; taking one that was sent
         after the end was confirmed is."""
@@ -36,29 +39,28 @@ def friend_ends(lab) -> tuple[type, ...]:
                 if request.get("started", 0) >= stop["ended"]:
                     out.faults.append(f"{what}: accepted although sent after the end was confirmed")
             else:
-                out.unclear = out.unclear or no_answer(what, answer)
+                out.unclear = out.unclear or no_answer(what, answer, sent.get(what, []))
         return out
 
-    def no_answer(what: str, answer: dict) -> str:
+    def no_answer(what: str, answer: dict, sent: list[str]) -> str:
         """Why something iCloud did not take was not plainly refused either; "" if it was."""
-        request = answer.get("request", answer)
-        codes = {code for code in (request.get("whole"), request.get("code"), *request.get("saved", {}).values()) if code is not None}
-        codes -= {2, lab.IN_FAILED_BATCH}
-        return "" if codes and codes <= lab.ASK_REFUSED else f"{what}: {sorted(codes) or answer.get('failed')}"
+        why = lab.not_refused(answer.get("request", answer), sent)
+        return f"{what}: {answer.get('failed') or why}" if why else ""
 
-    def judge_after(what: str, answer: dict) -> GateRound:
+    def judge_after(what: str, answer: dict, sent: list[str]) -> GateRound:
         """Something old, sent once the chapter has ended: only a plain no counts."""
         out = GateRound(first="change", lands=False)
         if accepted(answer):
             out.faults.append(f"{what}: accepted after the end")
         else:
-            out.unclear = no_answer(what, answer)
+            out.unclear = no_answer(what, answer, sent)
         return out
 
     def settled_by_answer(answer: dict) -> bool:
         """Whether the answer alone says that nothing is on its way any more."""
         request = answer.get("request", {})
-        return request.get("whole") == 0 or TOO_LARGE in {request.get("whole"), *request.get("saved", {}).values()}
+        codes = set(request.get("saved", {}).values())
+        return request.get("whole") == 0 and codes <= {0} or TOO_LARGE in {request.get("whole"), *codes}
 
     def judge_many(answer: dict, read: dict, *, gate: str, value: str, before: str, prefix: str, count: int) -> GateRound:
         """Pictures, words and the person's record in one request: all of it
@@ -69,7 +71,7 @@ def friend_ends(lab) -> tuple[type, ...]:
         names = {f"{prefix}-{kind}-{index}" for kind in ("photo", "word") for index in range(count)}
         said, settled = request.get("saved", {}), settled_by_answer(answer)
         codes = {request.get("whole"), *said.values()} - {2, lab.IN_FAILED_BATCH}
-        if 0 in said.values() and {lab.STALE_TAG, lab.IN_FAILED_BATCH, TOO_LARGE} & set(said.values()):
+        if 0 in said.values() and (lab.ASK_REFUSED | {lab.STALE_TAG, lab.IN_FAILED_BATCH, TOO_LARGE}) & set(said.values()):
             out.faults.append("a part of the request was saved")
         if "texts" not in read:
             out.unclear = "the read failed"
@@ -82,7 +84,7 @@ def friend_ends(lab) -> tuple[type, ...]:
             out.faults.append("the old request was taken after the record had been changed")
         elif text not in (value, before) or settled and bool(there) != (text == value):
             out.faults.append("the pictures and the record with them do not match")
-        if request.get("whole") == 0 and not there:
+        if request.get("whole") == 0 and settled and not there:
             out.faults.append("saved, and nothing of it can be read")
         wrong = [name for name in there if "-photo-" in name and read["pictures"].get(name) != answer.get("hashes", {}).get(name)]
         if wrong and answer.get("hashes"):
@@ -152,11 +154,12 @@ def friend_ends(lab) -> tuple[type, ...]:
             text = f"{good} close rounds of {number}"
             return self.finish([text], [f"{case}: {'; '.join(why)}"] if good < self.close else [])
 
-        def end(self, case: str, number: int, offset: int, stop: dict, others: dict[str, dict], old) -> tuple[GateRound, bool]:
+        def end(self, case: str, number: int, offset: int, stop: dict, others: dict[str, dict], sent: dict[str, list[str]],
+                old) -> tuple[GateRound, bool]:
             """What was answered, then the look afterwards: nothing to read
             for either, and every request `old(when)` gives refused, now ("soon")
             and in `step_late`."""
-            result = judge_stop(stop.get("stop", {}), others)
+            result = judge_stop(stop.get("stop", {}), others, sent)
             self.report.rounds.append({"case": case, "round": number, "offset": offset, "stop": stop, "others": others, **result.__dict__})
             met = all(lab.overlapped(answer.get("request", answer), stop.get("stop", {})) for answer in others.values())
             if stop.get("stop", {}).get("code") != 0:
@@ -181,7 +184,7 @@ def friend_ends(lab) -> tuple[type, ...]:
                     answer = device.send(op, chapter=self.chapter, **args)
                 except (LabError, OSError) as error:
                     answer = {"failed": str(error)}
-                one = judge_after(what, answer)
+                one = judge_after(what, answer, names(args))
                 self.report.rounds.append({"case": f"{case}, afterwards", "what": what, "answer": answer, **one.__dict__})
                 result.faults += one.faults
                 result.unclear = result.unclear or one.unclear
@@ -211,10 +214,12 @@ def friend_ends(lab) -> tuple[type, ...]:
                 self.hold(self.partner, self.person, self.label)
                 start = int(time.time() * 1000) + 1500
                 at, stop_at = start + max(-offset, 0), start + max(offset, 0)
+                word, photo = self.fresh_name("word"), self.fresh_name("photo")
                 stop, post = self.both_send(
-                    {"stopAt": stop_at, "with": "gateSave", "at": at, "word": self.fresh_name("word")},
-                    "gateSave", {"gate": self.person, "tag": self.label, "value": uuid.uuid4().hex, "at": at, "photo": self.fresh_name("photo")})
+                    {"stopAt": stop_at, "with": "gateSave", "at": at, "word": word},
+                    "gateSave", {"gate": self.person, "tag": self.label, "value": uuid.uuid4().hex, "at": at, "photo": photo})
                 return self.end(case, number, offset, stop, {"the member's photo": post, "the owner's word": stop.get("with") or {}},
+                                {"the member's photo": [self.person, photo], "the owner's word": [word]},
                                 lambda when: [make(device) for device in (self.partner, self.owner) for make in (self.old_upload, self.new_word)])
             return self.rounds("posts", play)
 
@@ -241,7 +246,8 @@ def friend_ends(lab) -> tuple[type, ...]:
 
                 def old(when: str) -> list:
                     return [self.old_upload(self.owner), ("the held approval", self.owner, "askMixed", approve(when))]
-                return self.end(case, number, offset, stop, {"the approval": stop.get("with") or {}}, old)
+                return self.end(case, number, offset, stop, {"the approval": stop.get("with") or {}},
+                                {"the approval": [lab.SHARE, self.person]}, old)
             return self.rounds("approval", play)
 
         def step_joining(self) -> str:
@@ -266,7 +272,7 @@ def friend_ends(lab) -> tuple[type, ...]:
 
                 def old(when: str) -> list:
                     return [("accepting with the held link", self.partner, "stopAccept", {}), self.old_upload(self.owner)]
-                return self.end(case, number, offset, stop, {"the joining": joined}, old)
+                return self.end(case, number, offset, stop, {"the joining": joined}, {}, old)
             return self.rounds("joining", play)
 
         def step_late(self) -> str:
@@ -350,7 +356,8 @@ def friend_ends(lab) -> tuple[type, ...]:
             self.faults += [f"{case} {number}: {fault}" for fault in result.faults]
             request = answer.get("request", {})
             self.report.rounds.append({"case": case, "round": number, "count": count, "bytes": answer.get("bytes"),
-                                       "whole": request.get("whole"), "failed": answer.get("failed"),
+                                       "whole": request.get("whole"),
+                                       "codes": sorted({str(code) for code in request.get("saved", {}).values()}), "failed": answer.get("failed"),
                                        "sendSeconds": (request.get("ended", 0) - request.get("started", 0)) / 1000,
                                        "readSeconds": (read.get("ended", 0) - read.get("started", 0)) / 1000,
                                        "listSeconds": (read.get("listed", 0) - read.get("started", 0)) / 1000,

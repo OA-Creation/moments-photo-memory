@@ -1535,6 +1535,7 @@ class InviteLinkScenario(Scenario):
 
 # MARK: What iCloud does with an old tag (friend-gate)
 
+SHARE = "cloudkit.zoneshare"
 STALE_TAG, IN_FAILED_BATCH = 14, 22  # CKError.serverRecordChanged, .batchRequestFailed
 
 
@@ -1551,9 +1552,30 @@ def gate_verdict(request: dict, gate: str, content: Iterable[str]) -> str:
     # Only a refusal beside a save is half a batch; a cancel or a lost
     # connection may cut off the answers of one that landed whole.
     codes = [said.get(gate), *items]
-    if 0 in codes and (STALE_TAG in codes or IN_FAILED_BATCH in codes):
+    if 0 in codes and set(codes) & (ASK_REFUSED | {STALE_TAG, IN_FAILED_BATCH}):
         return "half"
     return f"unclear: request {request.get('whole')}, records {sorted(str(code) for code in said.values())}"
+
+
+def taken(request: dict) -> bool:
+    """Whether iCloud says it took any of it. The records' own answers count:
+    to somebody who is out, a request ended with 0 although each record in it
+    was refused (12-30). Only without them the request's own code does."""
+    said = request.get("saved") or {}
+    return 0 in said.values() if said else 0 in (request.get("whole"), request.get("code"))
+
+
+def not_refused(request: dict, names: Iterable[str]) -> str:
+    """Why a request that was not `taken` was not plainly refused either, ""
+    if it was. A plain no says so for every record in `names`, or, without any
+    record's answer, for the request. An old tag is another kind of no."""
+    said, wanted = request.get("saved") or {}, set(names)
+    text = f"request {request.get('whole', request.get('code'))}, records {sorted(str(code) for code in said.values())}"
+    if said and not wanted <= set(said):
+        return f"{text}, {len(wanted - set(said))} without an answer"
+    codes = {code for code in (request.get("whole"), request.get("code"), *said.values()) if code is not None}
+    codes -= {2, IN_FAILED_BATCH} | ({0} if said else set())
+    return "" if codes and codes <= ASK_REFUSED else text
 
 
 def gate_text(read: dict | None, name: str) -> str | None:
@@ -2031,13 +2053,14 @@ class FriendGateScenario(Scenario):
         return self.finish(lines, unclear)
 
     def play(self, case: str, gate: str, start: int, round_: Callable[[int, int], tuple[GateRound, bool]], *,
-             give_up: bool = False) -> tuple[str, str]:
+             give_up: bool = False, search: bool = False) -> tuple[str, str]:
         """Plays rounds with the second request moved towards the moment at
         which the order turns: later while it comes first, earlier while the
         act does. So most rounds are close calls. `round_` also says whether
         the round was the kind that counts: both requests under way at once,
-        or, when the act is given up, landed all the same."""
-        offset, step, before = start, 320, ""
+        or, when the act is given up, landed all the same. `search`: the
+        steps double until the order turns, when nobody knows where it does."""
+        offset, step, before, turned = start, 320, "", False
         first = {"act": 0, "other": 0}
         clear = special = number = overtaken = 0
 
@@ -2056,7 +2079,10 @@ class FriendGateScenario(Scenario):
             # A round in which the two never met says nothing about order.
             first[who] += give_up or counts
             if before and who != before:
+                turned = True
                 step = max(step // 2, 20)
+            elif before and search and not turned:
+                step = min(step * 2, 4000)
             before = who
             offset += -step if who == "act" else step
         line = (f"{case}: {clear} clear of {number}, act first {first['act']}, gate first {first['other']}, "

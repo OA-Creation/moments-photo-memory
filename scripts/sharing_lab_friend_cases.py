@@ -11,13 +11,12 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-SHARE = "cloudkit.zoneshare"
 IN = 2  # CKShare.ParticipantAcceptanceStatus.accepted (1 is pending, 3 removed)
 
 
 def friend_cases(lab) -> tuple[type, ...]:
     LabError, GateRound = lab.LabError, lab.GateRound
-    STALE, REST = lab.STALE_TAG, lab.IN_FAILED_BATCH
+    STALE, REST, SHARE = lab.STALE_TAG, lab.IN_FAILED_BATCH, lab.SHARE
 
     def judge_mixed(request: dict, *, gate: str, stale: str, text: str | None, before: str, members: int, were: int):
         """The share and a person's record in one request, `stale` ("share" or
@@ -40,12 +39,10 @@ def friend_cases(lab) -> tuple[type, ...]:
     def judge_out(request: dict, read: dict, *, gate: str, content: str, before: str):
         """An upload sent by somebody who has left. Only the owner can look."""
         out = GateRound(first="change", lands=False)
-        said = request.get("saved", {})
-        codes = {request.get("whole"), *said.values()}
-        if 0 in said.values() or 0 in codes:
+        if lab.taken(request):
             out.faults.append("an upload was accepted after its sender had left")
-        elif not codes - {2, REST} or not codes - {2, REST} <= lab.ASK_REFUSED:
-            out.unclear = f"upload while out: {sorted(str(code) for code in codes)}"
+        elif why := lab.not_refused(request, [gate, content]):
+            out.unclear = f"upload while out: {why}"
         if not lab.read_worked(read):
             out.unclear = out.unclear or "the read failed"
             return out
@@ -77,10 +74,9 @@ def friend_cases(lab) -> tuple[type, ...]:
             out.faults.append("the upload was saved and cannot be read")
         if too_late and there and said != "saved":
             out.faults.append("an upload sent after leaving was confirmed was accepted")
-        codes = {act.get("whole"), *act.get("saved", {}).values()} - {2, REST}
         if there or said == "saved":
             out.lands = True
-        elif codes and codes <= lab.ASK_REFUSED:
+        elif not lab.taken(act) and not lab.not_refused(act, [gate, content]):
             out.lands = False
         else:
             out.unclear = f"upload: {said}"
@@ -263,8 +259,9 @@ def friend_cases(lab) -> tuple[type, ...]:
             photo = self.fresh_name("photo")
             self.ledger[photo] = False
             request = self.ask(self.partner, "gateSave", gate=gate, tag="old", value=uuid.uuid4().hex, photo=photo)["request"]
-            out = judge_out(request, self.owner_read(), gate=gate, content=photo, before=before)
-            self.note(case + ", while out", number, out, gate, photo, request=request)
+            read = self.owner_read()
+            out = judge_out(request, read, gate=gate, content=photo, before=before)
+            self.note(case + ", while out", number, out, gate, photo, request=request, look={"read": read}, before=before)
             if out.faults:
                 return out, False
             # What a starter's app does with somebody who left: a new record state.
@@ -290,12 +287,13 @@ def friend_cases(lab) -> tuple[type, ...]:
             before = self.known[gate]
             answer = self.ask(self.partner, "gateLeaveWhile", gate=gate, tag="old", value=value, photo=photo,
                               actAfter=str(max(-offset, 0)), leaveAfter=str(max(offset, 0)))
-            result = judge_leave_race(answer, self.owner_read(), gate=gate, content=photo, value=value, before=before)
+            read = self.owner_read()
+            result = judge_leave_race(answer, read, gate=gate, content=photo, value=value, before=before)
             if not result.unclear:
                 self.known[gate] = value if result.first == "act" else before
             after = result.first == "act" and answer["act"].get("ended", 0) > answer["left"].get("ended", 0)
             self.after_leaving += after
-            self.note(case, number, result, gate, photo, offset=offset, answer=answer)
+            self.note(case, number, result, gate, photo, offset=offset, answer=answer, look={"read": read}, before=before, value=value)
             self.breathe(answer["act"])
             return result, lab.overlapped(answer["act"], answer["left"])
 
@@ -303,7 +301,7 @@ def friend_cases(lab) -> tuple[type, ...]:
             self.again()
             self.after_leaving = 0
             line, short = self.play("an upload while its sender leaves", self.person, 400, lambda number, offset:
-                                    self.race_round_leaving("race", number, offset))
+                                    self.race_round_leaving("race", number, offset), search=True)
             line = line.replace("act first", "landed").replace("gate first", "did not")
             return self.finish([line, f"landed with an answer later than the one to leaving: {self.after_leaving}"],
                                [short] if short else [])
@@ -369,8 +367,9 @@ def friend_cases(lab) -> tuple[type, ...]:
                 told, unclear = "", [str(error)]
             self.ledger[photo] = False
             request = self.ask(self.partner, "gateSave", gate=self.person, tag="old", value=uuid.uuid4().hex, photo=photo)["request"]
-            out = judge_out(request, self.owner_read(), gate=self.person, content=photo, before=self.before)
-            self.note("upload after leaving in System Settings", 1, out, self.person, photo, request=request)
+            read = self.owner_read()
+            out = judge_out(request, read, gate=self.person, content=photo, before=self.before)
+            self.note("upload after leaving in System Settings", 1, out, self.person, photo, request=request, look={"read": read}, before=self.before)
             self.faults += out.faults
             unclear += [out.unclear] if out.unclear else []
             try:
@@ -544,8 +543,9 @@ def friend_cases(lab) -> tuple[type, ...]:
             photo = self.fresh_name("photo")
             self.ledger[photo] = False
             request = self.ask(self.partner, "gateSave", gate=gate, tag="mine", value=uuid.uuid4().hex, photo=photo)["request"]
-            result = judge_out(request, self.owner_read(), gate=gate, content=photo, before=self.known[gate])
-            self.note("an upload after the removal", 1, result, gate, photo, request=request)
+            read = self.owner_read()
+            result = judge_out(request, read, gate=gate, content=photo, before=self.known[gate])
+            self.note("an upload after the removal", 1, result, gate, photo, request=request, look={"read": read}, before=self.known[gate])
             self.faults += result.faults
             self.sleep(self.settle_wait)
             return self.finish([told, self.outside("later")], [result.unclear] if result.unclear else [])
