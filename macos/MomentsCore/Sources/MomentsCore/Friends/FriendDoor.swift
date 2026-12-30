@@ -255,8 +255,9 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
             let isMember = view.people.members.contains { $0.account == person && $0.isIn }
             // iCloud should never take one half alone. If it did, the list
             // decides: `admitMembers` makes a record that is missing.
-            let isShareRefused = if case .refused? = share { true } else { false }
-            if writing?.mark == action.mark && !isShareRefused || isMember && (writing?.state == .open || share == .saved && isUsedUp) {
+            let isHalf = if case .refused? = share { record == .saved } else { false }
+            let hasLanded = writing?.mark == action.mark && view.people.version != action.shareVersion && !isHalf
+            if hasLanded || isMember && (writing?.state == .open || share == .saved) {
                 try? journal.end(action)
                 return .done
             }

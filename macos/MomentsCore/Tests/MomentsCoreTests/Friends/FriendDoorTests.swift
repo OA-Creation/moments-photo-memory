@@ -344,4 +344,18 @@ final class FriendDoorTests: XCTestCase {
         _ = try await door.admitMembers(seen: door.look())
         XCTAssertEqual(writing(ben)?.state, .open)
     }
+
+    /// The record alone landed and no answer came: the share is unchanged, so
+    /// they can't be in.
+    func testAnUnheardHalfIsNotAYes() async throws {
+        cloud.deliveries = [.never]
+        cloud.meanwhile = { [unowned self] in
+            guard case .string(let text)? = cloud.sent[0].last?.fields["name"], case .known(let half) = FriendWriting.read(text) else { return }
+            put(anna, half)
+        }
+        let outcome = try await approve(anna)
+        XCTAssertEqual(writing(anna)?.state, .open)
+        XCTAssertEqual(outcome, .notKnown(why: .wait(seconds: 0)))
+        XCTAssertEqual(try unfinished.count, 1)
+    }
 }
