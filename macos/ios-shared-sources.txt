@@ -195,6 +195,7 @@ Sharing/FriendChapterCloudSink.swift
 Sharing/FriendDoorCloudKit.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendSavedPictures.swift
+Sharing/FriendStepPictures.swift
 Sharing/FriendWordsOffer.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift
