@@ -238,7 +238,7 @@ class Device:
 
 def _redact(args: dict) -> dict:
     """The partner's account name and the links stay out of reports."""
-    return {k: ("<redacted>" if k in ("account", "url") else v) for k, v in args.items()}
+    return {k: ("<redacted>" if k in ("account", "url", "owner") else v) for k, v in args.items()}
 
 
 SHARE_LINK = re.compile(r"https://(?:www\.)?icloud\.com(?:\.cn)?/share/[^\s\"'<>\\]+")
@@ -252,6 +252,7 @@ class Redactor:
     out every link to a share too."""
 
     def __init__(self, *secrets: str):
+        self.secrets = secrets
         patterns: set[str] = set()
         for secret in secrets:
             value = (secret or "").strip()
@@ -269,6 +270,10 @@ class Redactor:
                     patterns.add(r"[\s\-().+]*".join(run_))
         ordered = sorted(patterns, key=len, reverse=True)
         self.pattern = re.compile("|".join(ordered), re.IGNORECASE) if ordered else None
+
+    def add(self, secret: str) -> None:
+        """One more, learned during the run."""
+        self.__init__(*self.secrets, secret)
 
     def text(self, value: str) -> str:
         value = SHARE_LINK.sub("<link>", value)
@@ -1691,6 +1696,7 @@ class FriendGateScenario(Scenario):
     # approved by the owner); and which copy of a share is told that people
     # may ask (`askChapter`).
     joins, requests_order = "invite", "fetched"
+    owner_id = ""  # As the owner's app said it; kept out of every report.
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1890,7 +1896,7 @@ class FriendGateScenario(Scenario):
     def step_chapter(self) -> str:
         if self.joins == "ask":
             made = self.send_retrying(self.owner, "askChapter", requests="true", order=self.requests_order, word=self.fresh_name("word"))
-            self.chapter, self.url = made["chapter"], made["url"]
+            self.chapter, self.url, self.owner_id = made["chapter"], made["url"], made.get("ownerID", "")
             self.join_by_request(self.url)
         else:
             made = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
@@ -2503,14 +2509,23 @@ ASK_REFUSED = {10, 11, 26, 28, 33}  # As REFUSED_CKERROR: iCloud says no, or tha
 ASK_DEFINITE = ASK_REFUSED | {15}  # And that the server rejects the request.
 
 
+def nothing_to_accept(opened: dict) -> bool:
+    """The link names no zone and no owner, and accepting is an invalid
+    argument (12): CloudKit stops before it asks iCloud (12-30)."""
+    return (opened.get("lookedAt"), opened.get("accepted")) == (0, 12) and bool(opened.get("toldZoneEmpty") and opened.get("toldOwnerEmpty"))
+
+
 def judge_outside(opened: dict, access: dict) -> GateRound:
     """What somebody who may not read the chapter got: opening the link with
-    `accept`, then a read. Only a plain no counts as a no."""
+    `accept`, then a read. Only a plain no counts as a no, or a link so empty
+    that CloudKit itself has nothing to accept (`nothing_to_accept`)."""
     out = GateRound()
     if opened.get("accepted") == 0:
         out.faults.append("the link let in somebody who may not")
     elif opened.get("lookedAt") == 0 and "accepted" not in opened and "status" in opened:
         out.unclear = "accepting was not tried"
+    elif nothing_to_accept(opened):
+        pass  # No answer of the server's: what can be read has to say it.
     elif opened.get("lookedAt") not in ASK_REFUSED and not (opened.get("lookedAt") == 0 and opened.get("accepted") in ASK_REFUSED):
         out.unclear = f"opening the link: {opened.get('lookedAt')}, {opened.get('accepted')}"
     if access.get("listed"):
@@ -2541,7 +2556,7 @@ class FriendLinkScenario(FriendGateScenario):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.url = self.word = self.person = ""
+        self.url = self.word = self.person = self.owner_id = ""
         self.waiting: dict | None = None  # the request the owner sees
         self.arrival = 0.0
         self.longest: float | None = None  # None: no request ever arrived
@@ -2571,6 +2586,7 @@ class FriendLinkScenario(FriendGateScenario):
         made = self.send_retrying(self.owner, "askChapter", requests="true" if requests else "false",
                                   order=self.requests_order, word=word)
         self.chapter, self.url, self.word, self.waiting = made["chapter"], made["url"], word, None
+        self.owner_id = made.pop("ownerID", "")  # An older build doesn't say it.
         if made["requestsAllowed"] != requests or not made["isPrivate"] or made["members"] or made["requesters"]:
             raise LabError(f"the new share is not what was asked for: {made}")
         if gate_text(self.read(self.owner), word) is None:
@@ -2583,7 +2599,7 @@ class FriendLinkScenario(FriendGateScenario):
         for attempt in range(3):
             opened = self.ask(self.partner, "askOpen", url=self.url, accept=self.outsider_accept)
             try:
-                access = self.ask(self.partner, "askAccess")
+                access = self.ask(self.partner, "askAccess", **({"owner": self.owner_id} if self.owner_id else {}))
             except (LabError, OSError) as error:
                 access = {"failed": str(error)}  # What opening said still counts.
             result = judge_outside(opened, access)
@@ -2602,10 +2618,12 @@ class FriendLinkScenario(FriendGateScenario):
         named = "".join(f"{text}: {'yes' if opened[key] else 'no'}, " for text, key in (
             ("zone name was the real one", "zoneNamed"), ("zone name empty", "toldZoneEmpty"),
             ("owner name empty", "toldOwnerEmpty")) if key in opened)
-        return (f"{when}: opening says {opened.get('lookedAt')}/{'NOT TRIED' if untried else opened.get('accepted')}, "
+        accepted = ("the link gives an outsider nothing to accept (12, CloudKit's own, no answer of the server)"
+                    if nothing_to_accept(opened) else "NOT TRIED" if untried else opened.get("accepted"))
+        return (f"{when}: opening says {opened.get('lookedAt')}/{accepted}, "
                 f"told: {', '.join(told) or 'nothing'}, {named}reading says {access.get('readCode', 'no such chapter')}"
-                + (f" (a zone put together from the real name, owner's ID known: {access['guessedWithOwner']})"
-                   if "guessedWithOwner" in access else "")
+                + ("" if "guessedWithOwner" not in access else " (tried with the real zone and owner name)"
+                   if access["guessedWithOwner"] else " (tried with the real zone name, the owner's unknown)")
                 + (f", by the link's own zone name: {access['toldCode']}" if "toldCode" in access else ""))
 
     def request(self) -> dict:
@@ -4957,6 +4975,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     finally:
         minutes = int((time.monotonic() - started) / 60) + 5
         try:
+            redactor.add(getattr(scenario, "owner_id", ""))
             out = write_results(lab, report, devices, redactor, log_minutes=minutes if launch else None)
         finally:
             if launch and not getattr(args, "keep_running", False):

@@ -2009,6 +2009,12 @@ class RedactorTests(unittest.TestCase):
                          '"<link>", https://example.invalid')
         self.assertEqual(lab.Redactor('').text('open https://www.icloud.com.cn/share/0abSynthetic now'), 'open <link> now')
 
+    def test_a_name_learned_during_the_run(self):
+        redactor = lab.Redactor('partner@example.invalid')
+        redactor.add('_ownersynthetic')
+        redactor.add('')
+        self.assertEqual(redactor.text('partner@example.invalid _ownersynthetic'), '<redacted> <redacted>')
+
     def test_a_record_id_with_and_without_its_prefix(self):
         redactor = lab.Redactor('userRecordID:_0ab1synthetic2')
         self.assertEqual(redactor.text('userRecordID:_0ab1synthetic2, <CKRecordID: _0ab1synthetic2>'),

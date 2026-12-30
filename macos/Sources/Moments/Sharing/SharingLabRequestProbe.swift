@@ -9,8 +9,9 @@ import MomentsCore
 /// request reaches the owner, and what can be read before and after the
 /// owner's answer. Like `SharingLabGateProbe` it only sends and reports, with
 /// none of the app's sharing code; `scripts/sharing_lab.py`
-/// (`FriendMoreScenario`) judges. Never an account, a name or an address:
-/// only whether there is one.
+/// (`FriendMoreScenario`) judges. Never a person's name or address: only
+/// whether there is one. One account ID goes out, the owner's own, for the
+/// other test account's read by real names; the script keeps it out of reports.
 @MainActor
 struct SharingLabRequestProbe {
     static let operations: Set<String> = [
@@ -115,6 +116,7 @@ struct SharingLabRequestProbe {
         var out = Self.describe(share)
         out["chapter"] = .string(zone.zoneID.zoneName)
         out["url"] = .string(url.absoluteString)
+        out["ownerID"] = .string(try await cloud.userRecordID().recordName)
         return out
     }
 
@@ -340,6 +342,8 @@ struct SharingLabRequestProbe {
     /// shared ones, and what does a read of it give. `readCode` is 0, an
     /// error's code, or missing when there was no zone to try. `toldCode`:
     /// the same for the zone as the link named it, when that was not its name.
+    /// `owner`: the owner's ID, so that somebody whom the link tells nothing
+    /// still tries with the real names, as one who learned them elsewhere.
     private func access(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let chapter = try command.argument("chapter")
         let database = cloud.sharedCloudDatabase
@@ -354,6 +358,11 @@ struct SharingLabRequestProbe {
             } catch {
                 out["toldCode"] = .int(SharingLabGateProbe.code(error))
             }
+        }
+        if listed == nil, let owner = command.args["owner"], SharingLabGateProbe.isUsable(zoneName: chapter, ownerName: owner),
+           SharingLabGateProbe.zones[chapter] == nil || SharingLabGateProbe.guessed[chapter] != nil {
+            SharingLabGateProbe.zones[chapter] = CKRecordZone.ID(zoneName: chapter, ownerName: owner)
+            SharingLabGateProbe.guessed[chapter] = true
         }
         guard let zoneID = listed ?? SharingLabGateProbe.zones[chapter] else { return out }
         if listed == nil, let ownerKnown = SharingLabGateProbe.guessed[chapter] { out["guessedWithOwner"] = .bool(ownerKnown) }

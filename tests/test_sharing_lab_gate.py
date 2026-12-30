@@ -605,7 +605,7 @@ class LinkApp:
             chapter = f'{CHAPTER}-{cloud.number}'
             share = cloud.shares[chapter] = {'requests': args['requests'] == 'true', 'asked': None, 'member': None, 'refused': False,
                                              'ended': False, 'records': [args['word']]}
-            return self.describe(share) | {'chapter': chapter, 'url': f'https://example.invalid/{cloud.number}'}
+            return self.describe(share) | {'chapter': chapter, 'url': f'https://example.invalid/{cloud.number}', 'ownerID': '_ownersynthetic'}
         if op == 'askList':
             return self.describe(share)
         if op == 'askStop':
@@ -621,7 +621,8 @@ class LinkApp:
             if self.reads(share):
                 return {'listed': True, 'readCode': 0, 'records': list(share['records'])}
             if 'name-hidden' in faults:
-                return {'listed': False, 'readCode': 26, 'guessedWithOwner': True,
+                real = {'readCode': 0 if 'real-names-read' in faults else 26, 'guessedWithOwner': True} if 'owner' in args else {}
+                return {'listed': False, **real,
                         'toldCode': 0 if 'told-name-reads' in faults else 4 if 'told-name-offline' in faults else 26}
             return {'listed': False}
         if op == 'askOpen':
@@ -633,7 +634,7 @@ class LinkApp:
                 return {'lookedAt': 0, 'accepted': 0}
             if 'name-hidden' in faults and share['requests'] and not share['ended']:
                 out = {'lookedAt': 0, 'status': 0, 'zoneNamed': False, 'toldZoneEmpty': True, 'toldOwnerEmpty': True}
-                return out | ({'accepted': 33} if args['accept'] == 'true' else {})
+                return out | ({'accepted': 12} if args['accept'] == 'true' else {})
             return {'lookedAt': 4 if 'offline-links' in faults else 11}
         if op == 'askRequest':
             if 'not-taken' in faults:
@@ -683,14 +684,26 @@ class FriendLinkTests(unittest.TestCase):
         report, steps, verdict = self.run_with('name-hidden')
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
         self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
-        self.assertIn("zone name was the real one: no, zone name empty: yes, owner name empty: yes, reading says 26 (a zone put together from the real name, "
-                      "owner's ID known: True), by the link's own zone name: 26", steps['uninvited'].detail)
+        self.assertIn("zone name was the real one: no, zone name empty: yes, owner name empty: yes, reading says 26 (tried with the real zone and "
+                      "owner name), by the link's own zone name: 26", steps['uninvited'].detail)
+        self.assertIn('0/the link gives an outsider nothing to accept (12, ', steps['uninvited'].detail)
+        self.assertNotIn('_ownersynthetic', repr(report))
+        _, steps, verdict = self.run_with('name-hidden', 'real-names-read')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('the chapter can be read', steps['uninvited'].detail)
         _, steps, verdict = self.run_with('name-hidden', 'told-name-reads')
         self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
         self.assertIn('the zone the link names can be read', steps['uninvited'].detail)
         _, steps, verdict = self.run_with('name-hidden', 'told-name-offline')
         self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
         self.assertIn('reading the zone the link names: 4', steps['uninvited'].detail)
+
+    def test_an_invalid_accept_counts_only_when_the_link_is_empty(self):
+        empty = {'lookedAt': 0, 'accepted': 12, 'status': 0, 'toldZoneEmpty': True, 'toldOwnerEmpty': True}
+        self.assertEqual(lab.judge_outside(empty, {'listed': False}).unclear, '')
+        self.assertEqual(lab.judge_outside(empty | {'toldOwnerEmpty': False}, {'listed': False}).unclear, 'opening the link: 0, 12')
+        self.assertEqual(lab.judge_outside(empty, {'listed': False, 'readCode': 4}).unclear, 'reading: 4')
+        self.assertTrue(lab.judge_outside(empty, {'listed': True}).faults)
 
     def test_without_an_outsiders_accept_the_rest_still_runs(self):
         with unittest.mock.patch.object(lab.FriendLinkScenario, 'outsider_accept', 'invited'):
