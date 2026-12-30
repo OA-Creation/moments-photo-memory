@@ -24,6 +24,7 @@ struct SharingLabRequestProbe {
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
         guard let cloud = cloud() else { throw SharingLabError.refused("iCloud is not ready") }
         guard #available(macOS 26.0, *) else { throw SharingLabError.refused("asking for access needs macOS 26") }
+        defer { Self.note(nil) }
         do {
             return try await perform(command, with: cloud)
         } catch let error as CKError {
@@ -60,10 +61,26 @@ struct SharingLabRequestProbe {
         }
     }
 
+    /// What comes next, written down before it runs: CloudKit ends the app
+    /// where it doesn't allow something, and the script reads this then
+    /// (`Device.last_step`). Nil once a command is over.
+    private static func note(_ step: String?) {
+        guard let file = SharingLab.folder?.appendingPathComponent("last-step.txt") else { return }
+        if let step {
+            try? Data(step.utf8).write(to: file)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     // MARK: The owner
 
     /// A chapter with one word in it, shared with nobody. `requests` says
-    /// whether the share lets people ask.
+    /// whether the share lets people ask. Apple: only the owner may set that,
+    /// CloudKit throws for others. On a share never saved it ended the app
+    /// (12-30), so `order` says which copy it is set on: the one iCloud
+    /// answers the first save with (`saved`), the one read after it
+    /// (`fetched`), or the `unsaved` one.
     @available(macOS 26.0, *)
     private func makeChapter(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let database = cloud.privateCloudDatabase
@@ -72,11 +89,24 @@ struct SharingLabRequestProbe {
         if case .failure(let error)? = made.saveResults[zone.zoneID] { throw error }
         let share = CKShare(recordZoneID: zone.zoneID)
         share.publicPermission = .none
-        share.allowsAccessRequests = try command.argument("requests") == "true"
+        let requests = try command.argument("requests") == "true"
+        let order = command.args["order"] ?? "fetched"
+        guard ["fetched", "saved", "unsaved"].contains(order) else { throw SharingLabError.refused("no such order: \(order)") }
+        if requests, order == "unsaved" { Self.allowRequests(on: share, order: order) }
         share[CKShare.SystemFieldKey.title] = "Synthetic chapter" as NSString
         let word = CKRecord(recordType: "Memory", recordID: CKRecord.ID(recordName: try command.argument("word"), zoneID: zone.zoneID))
         word["text"] = "Synthetic words"
-        let saved = try await save([share, word], in: cloud)
+        Self.note("the first save of the share")
+        var saved = try await save([share, word], in: cloud)
+        if requests, order != "unsaved" {
+            Self.note("reading the share again")
+            let record: CKRecord? = order == "saved" ? saved[CKRecordNameZoneWideShare]
+                : try await cloud.privateCloudDatabase.record(for: share.recordID)
+            guard let current = record as? CKShare else { throw SharingLabError.notFound("the saved share") }
+            Self.allowRequests(on: current, order: order)
+            Self.note("the second save of the share, which lets people ask (\(order))")
+            saved = try await save([current], in: cloud)
+        }
         guard let share = saved[CKRecordNameZoneWideShare] as? CKShare, let url = share.url else {
             throw SharingLabError.notFound("the share's link")
         }
@@ -85,6 +115,13 @@ struct SharingLabRequestProbe {
         out["chapter"] = .string(zone.zoneID.zoneName)
         out["url"] = .string(url.absoluteString)
         return out
+    }
+
+    @available(macOS 26.0, *)
+    private static func allowRequests(on share: CKShare, order: String) {
+        let role = share.currentUserParticipant.map { (me: CKShare.Participant) -> String in String(me.role.rawValue) } ?? "none"
+        note("allowsAccessRequests = true (\(order) share, own role \(role); 1 is the owner)")
+        share.allowsAccessRequests = true
     }
 
     private func save(_ records: [CKRecord], in cloud: CKContainer) async throws -> [String: CKRecord] {

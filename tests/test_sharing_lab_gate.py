@@ -1333,5 +1333,92 @@ class FriendEndsTests(unittest.TestCase):
                 self.expect(self.many, fault, verdict, step, words, app=ManyApp)
 
 
+class AskedApp(CaseApp):
+    """The friend asks, is approved, and only then is in."""
+
+    def send(self, op, **args):
+        if op == 'askList' and 'never-asks' in self.cloud.faults:
+            return self.describe()
+        if op == 'askOpen' and 'approved-stays-out' in self.cloud.faults:
+            return {'lookedAt': 33}
+        if op in ('gateChapter', 'gateInvite', 'gateJoin'):
+            raise AssertionError('no invitation is used')
+        if op == 'askRequest' and self.share()['member']:
+            return {'whole': 0, 'share': 0}  # Still on the list: the owner is not asked again.
+        if op == 'askRequest' and 'never-asks' in self.cloud.faults:
+            return {'whole': 2, 'share': 15}
+        return super().send(op, **args)
+
+
+class JoiningTests(unittest.TestCase):
+    run_with, green = FriendCasesTests.run_with, FriendCasesTests.green
+
+    @staticmethod
+    def ask(scenario):
+        scenario.joins = 'ask'
+
+    def test_the_friend_can_come_in_by_asking(self):
+        steps = self.green(lab.FriendGateScenario, app=AskedApp, broken=self.ask)
+        self.assertEqual(steps['chapter'].detail, 'each made its own gate')
+
+    def test_who_does_not_get_in_is_unclear_not_a_fault(self):
+        for fault, words in (('never-asks', 'the owner sees no request to join (iCloud took it: False)'),
+                             ('approved-stays-out', 'the approved friend does not get in: 33/None')):
+            with self.subTest(fault):
+                _, steps, verdict = self.run_with(lab.FriendGateScenario, fault, app=AskedApp, broken=self.ask)
+                self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+                self.assertIn(words, steps['chapter'].detail)
+
+    def test_a_refused_invitation_says_what_icloud_knew(self):
+        class Refused(FakeApp):
+            def send(self, op, **args):
+                if op == 'gateJoin':
+                    raise lab.LabError('partner gateJoin: <CKError 0x1: "Participant May Need Verification" (33/8013)>')
+                out = super().send(op, **args)
+                return out | {'known': False, 'matched': False} if op == 'gateChapter' else out
+        _, steps, _ = self.run_with(lab.FriendGateScenario, app=Refused)
+        self.assertIn('(33/8013)', steps['chapter'].detail)
+        self.assertIn('found an account: False, the saved share names one: False', steps['chapter'].detail)
+
+    def test_the_chosen_order_reaches_the_app(self):
+        seen = []
+
+        class Noting(LinkApp):
+            def send(self, op, **args):
+                if op == 'askChapter':
+                    seen.append(args['order'])
+                return super().send(op, **args)
+
+        def choose(scenario):
+            scenario.requests_order = 'saved'
+        cloud = LinkCloud(())
+        scenario = lab.FriendLinkScenario(Noting('owner', cloud), Noting('partner', cloud), 'partner@example.invalid', run_id='test')
+        choose(scenario)
+        scenario.make(requests=True)
+        self.assertEqual(seen, ['saved'])
+
+    def test_a_crash_names_the_last_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+
+            def sleep(_):
+                now[0] += 1
+            device = lab.Device('owner', Path(temp), poll=1, clock=lambda: now[0], sleep=sleep)
+            step = Path(temp) / 'last-step.txt'
+            step.write_text('of an earlier crash')
+
+            def gone():
+                if step.exists():
+                    self.assertNotIn('earlier', step.read_text())
+                step.write_text('allowsAccessRequests = true')
+                return True
+            device.gone = gone
+            with self.assertRaises(lab.LabError) as caught:
+                device.send('askChapter')
+            self.assertIn('its last step: allowsAccessRequests = true', str(caught.exception))
+            device.reset()
+            self.assertEqual(device.last_step(), '')
+
+
 if __name__ == '__main__':
     unittest.main()

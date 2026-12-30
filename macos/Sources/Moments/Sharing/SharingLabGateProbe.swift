@@ -72,9 +72,10 @@ struct SharingLabGateProbe {
         // As the app does (`savedShare`, `labAddParticipant`): the share is
         // saved alone first, the person is added in a second save. Added
         // before the first save, they could not accept: 33 six times (12-29).
-        let url = try await add(account: command.argument("account"), to: saved(share, in: cloud), in: cloud)
+        var answer = try await add(account: command.argument("account"), to: saved(share, in: cloud), in: cloud)
         Self.zones[zone.zoneID.zoneName] = zone.zoneID
-        return ["chapter": .string(zone.zoneID.zoneName), "url": .string(url.absoluteString)]
+        answer["chapter"] = .string(zone.zoneID.zoneName)
+        return answer
     }
 
     /// Invites somebody who has left once more.
@@ -89,18 +90,25 @@ struct SharingLabGateProbe {
             for person in before { share.removeParticipant(person) }
             share = try await saved(share, in: cloud)
         }
-        let url = try await add(account: command.argument("account"), to: share, in: cloud)
-        return ["url": .string(url.absoluteString)]
+        return try await add(account: command.argument("account"), to: share, in: cloud)
     }
 
-    private func add(account: String, to share: CKShare, in cloud: CKContainer) async throws -> URL {
+    /// `known`: the lookup found an iCloud account for the address;
+    /// `matched`: the saved share names one. Apple's meaning of error 33: an
+    /// invited address belongs to no iCloud account.
+    private func add(account: String, to share: CKShare, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let person: CKShare.Participant = account.contains("@")
             ? try await cloud.shareParticipant(forEmailAddress: account)
             : try await cloud.shareParticipant(forPhoneNumber: account)
         person.permission = .readWrite
         share.addParticipant(person)
-        guard let url = try await saved(share, in: cloud).url else { throw SharingLabError.notFound("the share's link") }
-        return url
+        let known = person.userIdentity.hasiCloudAccount
+        let current = try await saved(share, in: cloud)
+        guard let url = current.url else { throw SharingLabError.notFound("the share's link") }
+        let matched = current.participants.contains { (one: CKShare.Participant) -> Bool in
+            one.role != .owner && one.userIdentity.userRecordID != nil
+        }
+        return ["url": .string(url.absoluteString), "known": .bool(known), "matched": .bool(matched)]
     }
 
     private func saved(_ share: CKShare, in cloud: CKContainer) async throws -> CKShare {

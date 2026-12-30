@@ -134,8 +134,15 @@ class Device:
     def reset(self) -> None:
         """Empties the whole mailbox before the app starts."""
         self.clear()
-        if self.hello_file.exists():
-            self.hello_file.unlink()
+        self.hello_file.unlink(missing_ok=True)
+        (self.folder / "last-step.txt").unlink(missing_ok=True)
+
+    def last_step(self) -> str:
+        """What a probe was about to do when its app ended, if it said so."""
+        try:
+            return "; its last step: " + (self.folder / "last-step.txt").read_text(errors="replace")[:200]
+        except OSError:
+            return ""
 
     def read_hello(self) -> dict | None:
         """The app's hello, if it has said one. An app that will not run
@@ -195,6 +202,7 @@ class Device:
         payload = {"id": ident, "op": op, "args": {k: str(v) for k, v in args.items()}}
         temp = self.inbox / f".{ident}.json.tmp"
         temp.write_text(json.dumps(payload))
+        (self.folder / "last-step.txt").unlink(missing_ok=True)  # An earlier crash's.
         temp.rename(self.inbox / f"{ident}.json")
         answer_path = self.outbox / f"{ident}.json"
         timeout = self.answer_timeout if wait is None else wait
@@ -208,7 +216,7 @@ class Device:
                 if gone_twice >= 2 and not answer_path.exists():
                     self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "app not running"})
                     raise LabError(f"{self.name} {op}: Moments is no longer running in that test user "
-                                   "(it quit or crashed; see the crash reports in the results)")
+                                   f"(it quit or crashed; see the crash reports in the results){self.last_step()}")
             if answer_path.exists():
                 try:
                     answer = json.loads(answer_path.read_text())
@@ -1669,10 +1677,14 @@ class FriendGateScenario(Scenario):
     unanswered = 2
     stale_rounds, stale_limit = 3, 8
     late_wait = 120.0
+    # How the friend gets in: `invite` (by address) or `ask` (by request,
+    # approved by the owner); and which copy of a share is told that people
+    # may ask (`askChapter`).
+    joins, requests_order = "invite", "fetched"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.chapter = ""
+        self.chapter = self.url = ""
         self.gates: dict[Device, str] = {}
         self.ledger: dict[str, bool] = {}
         self.outcome: dict[str, str] = {}  # step → holds, does not hold, unclear
@@ -1837,9 +1849,43 @@ class FriendGateScenario(Scenario):
                     raise
                 self.sleep(5)
 
+    def join_by_request(self, url: str) -> None:
+        """Asks to join, is approved and accepts. `FriendLinkScenario`
+        measures this way; here it only lets the friend in."""
+        deadline, sent = self.clock() + 300, False
+        while not (waiting := self.ask(self.owner, "askList")["requesters"]):
+            if self.clock() >= deadline:
+                raise LabError(f"UNCLEAR: the owner sees no request to join (iCloud took it: {sent})")
+            if not sent:
+                answer = self.ask(self.partner, "askRequest", url=url)
+                sent = (answer.get("whole"), answer.get("share")) == (0, 0)
+            self.sleep(5)
+        for attempt in range(3):
+            try:
+                self.ask(self.owner, "askAnswer", answer="approve", gate=waiting[0]["gate"] or "untold")
+                break
+            except LabError as error:  # The share changed in between.
+                if attempt == 2 or not re.search(r'" \(14/', str(error)):
+                    raise
+                self.sleep(self.retry_floor)
+        deadline = self.clock() + 180
+        while (opened := self.ask(self.partner, "askOpen", url=url, accept="true")).get("accepted") != 0:
+            if self.clock() >= deadline:
+                raise LabError(f"UNCLEAR: the approved friend does not get in: {opened.get('lookedAt')}/{opened.get('accepted')}")
+            self.sleep(5)
+
     def step_chapter(self) -> str:
-        made = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
-        self.join(made["url"])
+        if self.joins == "ask":
+            made = self.send_retrying(self.owner, "askChapter", requests="true", order=self.requests_order, word=self.fresh_name("word"))
+            self.chapter, self.url = made["chapter"], made["url"]
+            self.join_by_request(self.url)
+        else:
+            made = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
+            try:
+                self.join(made["url"])
+            except LabError as error:
+                raise LabError(f"{error}; the invited address: iCloud's lookup found an account: {made.get('known')}, "
+                               f"the saved share names one: {made.get('matched')}") from error
         if self.chapter != made["chapter"]:
             raise LabError("the friend joined another chapter")
         for device in (self.owner, self.partner):
@@ -2154,8 +2200,12 @@ class FriendGateScenario(Scenario):
     def step_rejoin(self) -> str:
         gate = self.gates[self.partner]
         self.ask(self.partner, "gateLeave")
-        url = self.ask(self.owner, "gateInvite", account=self.partner_account)["url"]
-        self.join(url)
+        if self.joins == "ask":
+            # Whoever left may still be on the owner's list, and then needs no new yes.
+            if self.ask(self.partner, "askOpen", url=self.url, accept="true").get("accepted") != 0:
+                self.join_by_request(self.url)
+        else:
+            self.join(self.ask(self.owner, "gateInvite", account=self.partner_account)["url"])
         if self.ask(self.partner, "gateMe")["gate"] != gate:
             raise LabError("DOES NOT HOLD: the friend has another name after coming back")
         found = next((r for r in self.read(self.partner)["records"] if r["name"] == gate), None)
@@ -2497,7 +2547,8 @@ class FriendLinkScenario(FriendGateScenario):
 
     def make(self, requests: bool) -> dict:
         word = self.fresh_name("word")
-        made = self.send_retrying(self.owner, "askChapter", requests="true" if requests else "false", word=word)
+        made = self.send_retrying(self.owner, "askChapter", requests="true" if requests else "false",
+                                  order=self.requests_order, word=word)
         self.chapter, self.url, self.word, self.waiting = made["chapter"], made["url"], word, None
         if made["requestsAllowed"] != requests or not made["isPrivate"] or made["members"] or made["requesters"]:
             raise LabError(f"the new share is not what was asked for: {made}")
@@ -4850,6 +4901,8 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                         push_wait=args.push_wait, reopen=reopen,
                         # `scenario` runs against the apps already listening.
                         start_empty=start_empty if launch else None)
+        if isinstance(scenario, FriendGateScenario):
+            scenario.joins, scenario.requests_order = args.friend_joins, args.requests_order
         if isinstance(scenario, FriendTapScenario) and launch:
             scenario.helper = lambda role, request, argument: lab.ask(role, request, argument, timeout=180)
     report = scenario.report
@@ -4916,6 +4969,11 @@ def main(argv: list[str] | None = None) -> int:
                                 FriendLinkScenario.name, FriendTapScenario.name, *(one.name for one in (*FRIEND_CASES, *FRIEND_ENDS))),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
+        p.add_argument("--friend-joins", choices=("invite", "ask"), default="invite",
+                       help="friend-gate, -delete, -caption, -many: the friend gets in by an invitation to an "
+                            "address, or by asking and being approved")
+        p.add_argument("--requests-order", choices=("fetched", "saved", "unsaved"), default="fetched",
+                       help="which copy of the share is told that people may ask to join")
         p.add_argument("--iphone-mailbox", default=None,
                        help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")
         p.add_argument("--owner-mac-mailbox", default=None,
