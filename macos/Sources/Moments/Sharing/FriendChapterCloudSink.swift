@@ -21,8 +21,16 @@ struct FriendChapterCloudSink: FriendChapterSink {
         self.pictureFile = pictureFile
     }
 
-    func request(_ saves: [FriendSave]) throws -> [CKRecord] {
-        try Self.records(saves, in: zoneID, account: account, pictureFile: pictureFile)
+    struct Request {
+        var saves: [CKRecord]
+        var deletes: [CKRecord.ID] = []
+    }
+
+    func request(_ saves: [FriendSave], deleting names: [String]) throws -> Request {
+        Request(
+            saves: try Self.records(saves, in: zoneID, account: account, pictureFile: pictureFile),
+            deletes: names.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
+        )
     }
 
     nonisolated static func records(
@@ -59,10 +67,10 @@ struct FriendChapterCloudSink: FriendChapterSink {
         }
     }
 
-    func send(_ records: [CKRecord]) async -> FriendAnswer {
-        let names = records.map(\.recordID.recordName)
+    func send(_ request: Request) async -> FriendAnswer {
+        let names = (request.saves.map(\.recordID) + request.deletes).map(\.recordName)
         let results = OSAllocatedUnfairLock<[String: FriendAnswer.Record]>(initialState: [:])
-        let operation = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: nil)
+        let operation = CKModifyRecordsOperation(recordsToSave: request.saves, recordIDsToDelete: request.deletes)
         operation.savePolicy = .ifServerRecordUnchanged
         operation.isAtomic = true
         let configuration = CKOperation.Configuration()
@@ -72,6 +80,13 @@ struct FriendChapterCloudSink: FriendChapterSink {
         configuration.timeoutIntervalForResource = 1200
         operation.configuration = configuration
         operation.perRecordSaveBlock = { (id: CKRecord.ID, result: Result<CKRecord, any Error>) in
+            let record: FriendAnswer.Record = switch result {
+            case .success: .saved
+            case .failure(let error): .refused(Self.trouble(of: error))
+            }
+            results.withLock { $0[id.recordName] = record }
+        }
+        operation.perRecordDeleteBlock = { (id: CKRecord.ID, result: Result<Void, any Error>) in
             let record: FriendAnswer.Record = switch result {
             case .success: .saved
             case .failure(let error): .refused(Self.trouble(of: error))

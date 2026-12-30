@@ -17,12 +17,12 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
 
     public let zone: FriendChapterZone
     public let account: String
-    private let journal: FriendJournal
+    let journal: FriendJournal
     private let writing: MyWriting
-    private let source: Source
-    private let sink: Sink
+    let source: Source
+    let sink: Sink
     /// Actions that a call is working on now.
-    private var busy: Set<String> = []
+    var busy: Set<String> = []
 
     /// - Parameter account: the verified account that `journal` and `writing`
     ///   were opened for.
@@ -253,7 +253,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
     }
 }
 
-private extension FriendAction {
+extension FriendAction {
     /// It replaces words that stood there already, and does nothing else.
     var isEdit: Bool { words.contains(where: \.isEdit) }
 }
