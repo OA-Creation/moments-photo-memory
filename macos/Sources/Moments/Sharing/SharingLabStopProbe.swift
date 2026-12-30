@@ -80,19 +80,10 @@ struct SharingLabStopProbe {
 
     private func holdLink(_ command: SharingLabCommand, in container: CKContainer) async throws -> [String: SharingLabValue] {
         guard let url = URL(string: try command.argument("url")) else { throw SharingLabError.refused("not a link") }
-        let metadata: CKShare.Metadata = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
-            container.fetchShareMetadata(with: url) { metadata, error in
-                if let metadata {
-                    continuation.resume(returning: metadata)
-                } else {
-                    continuation.resume(throwing: error ?? SharingLabError.notFound("the share"))
-                }
-            }
-        }
-        let zoneID = metadata.share.recordID.zoneID
-        guard zoneID.zoneName.hasPrefix(SharingLabGateProbe.zonePrefix) else { throw SharingLabError.refused("not a chapter of this probe") }
-        SharingLabGateProbe.zones[zoneID.zoneName] = zoneID
-        Self.links[zoneID.zoneName] = metadata
+        let chapter = try command.argument("chapter")
+        let metadata = try await SharingLabGateProbe.metadata(for: url, in: container)
+        _ = try SharingLabGateProbe.isNamed(metadata, chapter: chapter)
+        Self.links[chapter] = metadata
         return ["status": .int(metadata.participantStatus.rawValue)]
     }
 

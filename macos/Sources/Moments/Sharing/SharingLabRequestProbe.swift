@@ -290,28 +290,19 @@ struct SharingLabRequestProbe {
         let url = try link(command)
         let metadata: CKShare.Metadata
         do {
-            metadata = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
-                cloud.fetchShareMetadata(with: url) { metadata, error in
-                    if let metadata {
-                        continuation.resume(returning: metadata)
-                    } else {
-                        continuation.resume(throwing: error ?? SharingLabError.notFound("the share"))
-                    }
-                }
-            }
+            metadata = try await SharingLabGateProbe.metadata(for: url, in: cloud)
         } catch {
             return ["lookedAt": .int(SharingLabGateProbe.code(error))]
         }
-        let zoneID = metadata.share.recordID.zoneID
-        guard zoneID.zoneName.hasPrefix(SharingLabGateProbe.zonePrefix) else {
-            throw SharingLabError.refused("not a chapter of this probe")
-        }
-        // Kept, so that `askAccess` can also try a zone that is not listed.
-        SharingLabGateProbe.zones[zoneID.zoneName] = zoneID
+        let chapter = try command.argument("chapter")
+        // Also keeps a zone, so that `askAccess` can try one not listed.
+        let named = try SharingLabGateProbe.isNamed(metadata, chapter: chapter)
         var out: [String: SharingLabValue] = [
             "lookedAt": .int(0),
             "status": .int(metadata.participantStatus.rawValue),
             "permission": .int(metadata.participantPermission.rawValue),
+            "zoneNamed": .bool(named),
+            "ownerIDShown": .bool(metadata.ownerIdentity.userRecordID != nil),
             "titleShown": .bool(metadata.share[CKShare.SystemFieldKey.title] != nil),
             "ownerNameShown": .bool(metadata.ownerIdentity.nameComponents != nil),
         ]
@@ -321,20 +312,37 @@ struct SharingLabRequestProbe {
             out["accepted"] = .int(0)
         } catch {
             out["accepted"] = .int(SharingLabGateProbe.code(error))
+            return out
+        }
+        do {
+            out["zoneFound"] = .bool(try await SharingLabGateProbe.entered(chapter, by: metadata, in: cloud))
+        } catch {
+            out["zoneFound"] = .bool(false)
+            out["listCode"] = .int(SharingLabGateProbe.code(error))
         }
         return out
     }
 
     /// Whether this account can read the chapter: is its zone among the
     /// shared ones, and what does a read of it give. `readCode` is 0, an
-    /// error's code, or missing when there was no zone to try.
+    /// error's code, or missing when there was no zone to try. `toldCode`:
+    /// the same for the zone as the link named it, when that was not its name.
     private func access(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let chapter = try command.argument("chapter")
         let database = cloud.sharedCloudDatabase
         let listed = try await database.allRecordZones().map { (zone: CKRecordZone) -> CKRecordZone.ID in zone.zoneID }
             .first { (id: CKRecordZone.ID) -> Bool in id.zoneName == chapter }
         var out: [String: SharingLabValue] = ["listed": .bool(listed != nil)]
+        if let told = SharingLabGateProbe.toldZones[chapter] {
+            do {
+                _ = try await database.recordZoneChanges(inZoneWith: told, since: nil)
+                out["toldCode"] = .int(0)
+            } catch {
+                out["toldCode"] = .int(SharingLabGateProbe.code(error))
+            }
+        }
         guard let zoneID = listed ?? SharingLabGateProbe.zones[chapter] else { return out }
+        if listed == nil, let ownerKnown = SharingLabGateProbe.guessed[chapter] { out["guessedWithOwner"] = .bool(ownerKnown) }
         do {
             var names: [String] = []
             var token: CKServerChangeToken?
@@ -348,6 +356,7 @@ struct SharingLabRequestProbe {
             out["records"] = .array(names.sorted().map { (name: String) -> SharingLabValue in .string(name) })
             // For `gateSave` and `gateRead` once this account is in.
             SharingLabGateProbe.zones[chapter] = zoneID
+            SharingLabGateProbe.guessed[chapter] = nil
         } catch {
             out["readCode"] = .int(SharingLabGateProbe.code(error))
         }

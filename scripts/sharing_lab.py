@@ -237,15 +237,19 @@ class Device:
 
 
 def _redact(args: dict) -> dict:
-    """The partner's account name stays out of reports."""
-    return {k: ("<redacted>" if k == "account" else v) for k, v in args.items()}
+    """The partner's account name and the links stay out of reports."""
+    return {k: ("<redacted>" if k in ("account", "url") else v) for k, v in args.items()}
+
+
+SHARE_LINK = re.compile(r"https://(?:www\.)?icloud\.com(?:\.cn)?/share/[^\s\"'<>\\]+")
 
 
 class Redactor:
     """Takes an account (email address, phone number or record ID) out of text:
     as written, in any letter case, and a phone number's digits with any
     spacing (the full number, and its last ten digits without the country
-    code). Apple's error messages and the app's log may quote it."""
+    code). Apple's error messages and the app's log may quote it. Takes
+    out every link to a share too."""
 
     def __init__(self, *secrets: str):
         patterns: set[str] = set()
@@ -267,6 +271,7 @@ class Redactor:
         self.pattern = re.compile("|".join(ordered), re.IGNORECASE) if ordered else None
 
     def text(self, value: str) -> str:
+        value = SHARE_LINK.sub("<link>", value)
         return self.pattern.sub("<redacted>", value) if self.pattern else value
 
     def folder(self, folder: Path) -> None:
@@ -1843,11 +1848,11 @@ class FriendGateScenario(Scenario):
 
     # Setup
 
-    def join(self, url: str) -> None:
+    def join(self, url: str, chapter: str) -> None:
         # A new invitation answers 33, "may need verification", for a while.
         for attempt in range(6):
             try:
-                self.chapter = self.send_retrying(self.partner, "gateJoin", url=url)["chapter"]
+                self.chapter = self.send_retrying(self.partner, "gateJoin", url=url, chapter=chapter)["chapter"]
                 return
             except LabError as error:
                 if attempt == 5 or REFUSED_CKERROR.search(str(error)) is None:
@@ -1878,6 +1883,9 @@ class FriendGateScenario(Scenario):
             if self.clock() >= deadline:
                 raise LabError(f"UNCLEAR: the approved friend does not get in: {opened.get('lookedAt')}/{opened.get('accepted')}")
             self.sleep(5)
+        if opened.get("zoneFound") is False:
+            raise LabError("UNCLEAR: the approved friend accepted, but the chapter is not among the shared ones "
+                           f"(listing them: {opened.get('listCode', 0)})")
 
     def step_chapter(self) -> str:
         if self.joins == "ask":
@@ -1887,7 +1895,7 @@ class FriendGateScenario(Scenario):
         else:
             made = self.send_retrying(self.owner, "gateChapter", account=self.partner_account)
             try:
-                self.join(made["url"])
+                self.join(made["url"], made["chapter"])
             except LabError as error:
                 raise LabError(f"{error}; the invited address: iCloud's lookup found an account: {made.get('known')}, "
                                f"the saved share names one: {made.get('matched')}") from error
@@ -2210,7 +2218,7 @@ class FriendGateScenario(Scenario):
             if self.ask(self.partner, "askOpen", url=self.url, accept="true").get("accepted") != 0:
                 self.join_by_request(self.url)
         else:
-            self.join(self.ask(self.owner, "gateInvite", account=self.partner_account)["url"])
+            self.join(self.ask(self.owner, "gateInvite", account=self.partner_account)["url"], self.chapter)
         if self.ask(self.partner, "gateMe")["gate"] != gate:
             raise LabError("DOES NOT HOLD: the friend has another name after coming back")
         found = next((r for r in self.read(self.partner)["records"] if r["name"] == gate), None)
@@ -2505,10 +2513,15 @@ def judge_outside(opened: dict, access: dict) -> GateRound:
         out.unclear = f"opening the link: {opened.get('lookedAt')}, {opened.get('accepted')}"
     if access.get("listed"):
         out.faults.append("the chapter is among the shared ones")
+    if access.get("toldCode") == 0:
+        out.faults.append("the zone the link names can be read")
     if access.get("readCode") == 0:
         out.faults.append(f"the chapter can be read ({len(access.get('records', []))} records)")
     elif "listed" not in access or access.get("readCode", 26) not in ASK_REFUSED:
         out.unclear = out.unclear or f"reading: {access.get('readCode')}"
+    # 12: iCloud takes the told name for no zone at all.
+    if access.get("toldCode", 26) not in {0, 12} | ASK_DEFINITE:
+        out.unclear = out.unclear or f"reading the zone the link names: {access['toldCode']}"
     return out
 
 
@@ -2578,9 +2591,14 @@ class FriendLinkScenario(FriendGateScenario):
             self.sleep(self.retry_floor)
         if result.unclear and not result.faults:
             raise LabError(f"UNCLEAR: {when}: {result.unclear}")
-        told = [name for name, key in (("title", "titleShown"), ("owner's name", "ownerNameShown")) if opened.get(key)]
+        told = [name for name, key in (("title", "titleShown"), ("owner's name", "ownerNameShown"),
+                                       ("owner's ID", "ownerIDShown")) if opened.get(key)]
+        named = f"zone name was the real one: {'yes' if opened['zoneNamed'] else 'no'}, " if "zoneNamed" in opened else ""
         return (f"{when}: opening says {opened.get('lookedAt')}/{opened.get('accepted')}, "
-                f"told: {', '.join(told) or 'nothing'}, reading says {access.get('readCode', 'no such chapter')}")
+                f"told: {', '.join(told) or 'nothing'}, {named}reading says {access.get('readCode', 'no such chapter')}"
+                + (f" (a zone put together from the real name, owner's ID known: {access['guessedWithOwner']})"
+                   if "guessedWithOwner" in access else "")
+                + (f", by the link's own zone name: {access['toldCode']}" if "toldCode" in access else ""))
 
     def request(self) -> dict:
         answer = self.ask(self.partner, "askRequest", url=self.url)

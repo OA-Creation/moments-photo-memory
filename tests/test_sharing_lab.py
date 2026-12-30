@@ -1526,6 +1526,7 @@ class ScenarioTests(unittest.TestCase):
         text = json.dumps(owner.transcript)
         self.assertNotIn('partner@example.invalid', text)
         self.assertIn('<redacted>', text)
+        self.assertNotIn('icloud.com/share', json.dumps(partner.transcript))
 
     def test_unknown_field_kept_across_save_passes(self):
         owner, partner = self.start()
@@ -2002,6 +2003,11 @@ class RedactorTests(unittest.TestCase):
         redactor = lab.Redactor('Partner@Example.invalid')
         self.assertEqual(redactor.text('PARTNER@EXAMPLE.INVALID and partner@example.invalid'),
                          '<redacted> and <redacted>')
+
+    def test_links_to_shares_go_too_even_without_an_account(self):
+        self.assertEqual(lab.Redactor('').text('"https://www.icloud.com/share/0abSynthetic#Title", https://example.invalid'),
+                         '"<link>", https://example.invalid')
+        self.assertEqual(lab.Redactor('').text('open https://www.icloud.com.cn/share/0abSynthetic now'), 'open <link> now')
 
     def test_a_record_id_with_and_without_its_prefix(self):
         redactor = lab.Redactor('userRecordID:_0ab1synthetic2')

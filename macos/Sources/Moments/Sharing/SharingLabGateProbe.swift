@@ -118,20 +118,82 @@ struct SharingLabGateProbe {
 
     private func join(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         guard let url = URL(string: try command.argument("url")) else { throw SharingLabError.refused("not a link") }
-        let metadata: CKShare.Metadata = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
+        let chapter = try command.argument("chapter")
+        let metadata = try await Self.metadata(for: url, in: cloud)
+        _ = try Self.isNamed(metadata, chapter: chapter)
+        _ = try await cloud.accept(metadata)
+        guard try await Self.entered(chapter, by: metadata, in: cloud) else { throw SharingLabError.notFound("the chapter just joined") }
+        return ["chapter": .string(chapter)]
+    }
+
+    // MARK: A link, before this account is in
+
+    /// Zones as links named them when that was not the chapter's own name.
+    static var toldZones: [String: CKRecordZone.ID] = [:]
+    /// Chapters whose zone in `zones` is only put together, from the name the
+    /// command gives; the value: whether the link told the owner's ID.
+    static var guessed: [String: Bool] = [:]
+
+    static func metadata(for url: URL, in cloud: CKContainer) async throws -> CKShare.Metadata {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
             cloud.fetchShareMetadata(with: url) { metadata, error in
                 if let metadata {
                     continuation.resume(returning: metadata)
                 } else {
-                    continuation.resume(throwing: error ?? SharingLabError.notFound("the invitation"))
+                    continuation.resume(throwing: error ?? SharingLabError.notFound("the share"))
                 }
             }
         }
-        let zoneID = metadata.share.recordID.zoneID
-        guard zoneID.zoneName.hasPrefix(Self.zonePrefix) else { throw SharingLabError.refused("not a chapter of this probe") }
-        _ = try await cloud.accept(metadata)
-        Self.zones[zoneID.zoneName] = zoneID
-        return ["chapter": .string(zoneID.zoneName)]
+    }
+
+    /// Whether the link names the chapter's zone as it is called. To somebody
+    /// who is not in, iCloud gives another name (12-30), so the chapter is
+    /// known by the command: the script sends the link and the chapter that
+    /// the owner's app answered together. Refuses every space the app itself
+    /// makes, any other chapter, and a title no probe gives.
+    static func isNamed(_ metadata: CKShare.Metadata, chapter: String) throws -> Bool {
+        let told = metadata.share.recordID.zoneID
+        guard chapter.hasPrefix(zonePrefix) else { throw SharingLabError.refused("not a chapter of this probe") }
+        if told.zoneName == chapter {
+            zones[chapter] = told
+            guessed[chapter] = nil
+            return true
+        }
+        let title = metadata.share[CKShare.SystemFieldKey.title] as? String
+        guard !told.zoneName.hasPrefix("moments"), title?.hasPrefix("Synthetic chapter") ?? true else {
+            throw SharingLabError.refused("the link belongs to another space")
+        }
+        toldZones[chapter] = told
+        // The best try somebody has who learned the name another way.
+        let owner = metadata.ownerIdentity.userRecordID?.recordName
+        if zones[chapter] == nil || (guessed[chapter] == false && owner != nil) {
+            zones[chapter] = CKRecordZone.ID(zoneName: chapter, ownerName: owner ?? told.ownerName)
+            guessed[chapter] = owner != nil
+        }
+        return false
+    }
+
+    /// After accepting: finds the chapter's zone among the shared ones, for up
+    /// to 30 s, when the link did not name it.
+    static func entered(_ chapter: String, by metadata: CKShare.Metadata, in cloud: CKContainer) async throws -> Bool {
+        if metadata.share.recordID.zoneID.zoneName == chapter { return true }
+        var failure: Error?
+        for attempt in 0..<15 {
+            if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
+            do {
+                let shared = try await cloud.sharedCloudDatabase.allRecordZones()
+                failure = nil
+                if let zone = shared.first(where: { (one: CKRecordZone) -> Bool in one.zoneID.zoneName == chapter }) {
+                    zones[chapter] = zone.zoneID
+                    guessed[chapter] = nil
+                    return true
+                }
+            } catch {
+                failure = error
+            }
+        }
+        if let failure { throw failure }
+        return false
     }
 
     private func leave(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {

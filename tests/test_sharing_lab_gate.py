@@ -101,6 +101,7 @@ class FakeApp:
         if op == 'gateInvite':
             return {'url': 'https://example.invalid'}
         if op == 'gateJoin':
+            assert args['chapter'] == CHAPTER, 'the app knows its chapter by this name'
             return {'chapter': CHAPTER}
         if op == 'gateMe':
             return {'gate': f'gate-of-{self.name}'}
@@ -619,13 +620,19 @@ class LinkApp:
                 return {'listed': False, 'readCode': 4}
             if self.reads(share):
                 return {'listed': True, 'readCode': 0, 'records': list(share['records'])}
+            if 'name-hidden' in faults:
+                return {'listed': False, 'readCode': 26, 'guessedWithOwner': True,
+                        'toldCode': 0 if 'told-name-reads' in faults else 4 if 'told-name-offline' in faults else 26}
             return {'listed': False}
         if op == 'askOpen':
+            assert args['chapter'].startswith(CHAPTER), 'the app knows its chapter by this name'
             if share['member'] and not share['ended'] and 'approved-stays-out' not in faults:
                 share['member'] = 'in'
                 return {'lookedAt': 0, 'accepted': 0, 'titleShown': True}
             if 'opens-for-all' in faults and share['member'] is None:
                 return {'lookedAt': 0, 'accepted': 0}
+            if 'name-hidden' in faults and share['requests'] and not share['ended']:
+                return {'lookedAt': 0, 'accepted': 33, 'zoneNamed': False}
             return {'lookedAt': 4 if 'offline-links' in faults else 11}
         if op == 'askRequest':
             if 'not-taken' in faults:
@@ -670,6 +677,19 @@ class FriendLinkTests(unittest.TestCase):
                                           run_id='test', clock=lambda: cloud.now, sleep=sleep)
         report = scenario.run()
         return report, {s.name: s for s in report.steps}, report.notes[0]
+
+    def test_a_hidden_zone_name_is_said_and_no_fault(self):
+        report, steps, verdict = self.run_with('name-hidden')
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+        self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
+        self.assertIn("zone name was the real one: no, reading says 26 (a zone put together from the real name, "
+                      "owner's ID known: True), by the link's own zone name: 26", steps['uninvited'].detail)
+        _, steps, verdict = self.run_with('name-hidden', 'told-name-reads')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
+        self.assertIn('the zone the link names can be read', steps['uninvited'].detail)
+        _, steps, verdict = self.run_with('name-hidden', 'told-name-offline')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        self.assertIn('reading the zone the link names: 4', steps['uninvited'].detail)
 
     def test_a_link_that_keeps_strangers_out_passes(self):
         for faults in ((), ('untold',), ('early',), ('refused-once',), ('told-no-but-landed',)):
@@ -1368,6 +1388,15 @@ class JoiningTests(unittest.TestCase):
                 _, steps, verdict = self.run_with(lab.FriendGateScenario, fault, app=AskedApp, broken=self.ask)
                 self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
                 self.assertIn(words, steps['chapter'].detail)
+
+    def test_a_friend_whose_chapter_never_shows_is_unclear(self):
+        class Lost(AskedApp):
+            def send(self, op, **args):
+                out = super().send(op, **args)
+                return out | {'zoneFound': False} if op == 'askOpen' and out.get('accepted') == 0 else out
+        _, steps, verdict = self.run_with(lab.FriendGateScenario, app=Lost, broken=self.ask)
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        self.assertIn('not among the shared ones', steps['chapter'].detail)
 
     def test_a_refused_invitation_says_what_icloud_knew(self):
         class Refused(FakeApp):
