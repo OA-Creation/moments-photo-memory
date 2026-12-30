@@ -30,8 +30,7 @@ public enum FriendNotMade: Error, Equatable, Sendable {
     case needsNewerSystem
     case noName
     case wrongAccount
-    /// This one is being worked on, or its name was used before. Every try
-    /// needs a new zone.
+    /// It was set up or tried before. Every try needs a new zone.
     case notNew
 }
 
@@ -73,8 +72,20 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
     private let source: Source
     private let host: Host
     private var isWorking = false
+    /// Its zone's name was made here and nothing was sent to it.
+    private var isNew = false
 
+    /// For a new chapter, in a zone of its own.
     /// - Parameter account: the verified account that `journal` was opened for.
+    public convenience init?(
+        newChapterOf account: String, journal: FriendJournal, source: (FriendChapterZone) -> Source, host: (FriendChapterZone) -> Host
+    ) {
+        guard let zone = FriendChapterZone(zoneOwnerName: account) else { return nil }
+        self.init(zone: zone, account: account, journal: journal, source: source(zone), host: host(zone))
+        isNew = true
+    }
+
+    /// For one that was set up before, whole or not.
     public init(zone: FriendChapterZone, account: String, journal: FriendJournal, source: Source, host: Host) {
         self.zone = zone
         self.account = account
@@ -90,16 +101,16 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw FriendNotMade.noName }
         guard isMine else { throw FriendNotMade.wrongAccount }
-        guard !isWorking else { throw FriendNotMade.notNew }
+        guard isNew, !isWorking else { throw FriendNotMade.notNew }
         isWorking = true
         defer { isWorking = false }
         guard try await source.account() == account else { throw FriendNotMade.wrongAccount }
         try Task.checkCancellation()
-        guard try notes().isEmpty else { throw FriendNotMade.notNew }
 
         let action = FriendAction(
             .create, in: zone, person: account, records: [FriendRecordName.heading, writerName]
         )
+        isNew = false
         try journal.begin(action)
         return await speaking {
             try await journal.waiting(for: action) { try await host.createZone() }
@@ -133,16 +144,20 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
         guard isMine else { return .outdated }
         guard !isWorking else { return .unfinished(why: nil) }
         isWorking = true
+        isNew = false
         defer { isWorking = false }
         return await speaking {
             do {
-                guard try await isEmpty() else { return .notEmpty }
+                // A post of this device may be under way.
+                guard try !hasOtherNotes(), try await isEmpty() else { return .notEmpty }
                 try await checkBeforeSending()
+                guard try !hasOtherNotes() else { return .notEmpty }
                 try await host.deleteZone()
                 try await checkAccount()
             } catch FriendReadFailure.notThere {
                 // Its zone may still arrive, but nothing else: the share and
                 // the name are only sent once the zone is confirmed.
+                try await checkAccount()
             }
             for action in try notes() where action.kind == .create { try journal.end(action) }
             return .notThere
@@ -156,6 +171,7 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
         guard isMine else { throw FriendNotMade.wrongAccount }
         guard !isWorking else { return .notKnown(why: nil) }
         isWorking = true
+        isNew = false
         defer { isWorking = false }
         guard try await source.account() == account else { throw FriendNotMade.wrongAccount }
         try Task.checkCancellation()
@@ -196,6 +212,8 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
         try journal.contents().actions.filter { $0.zoneName == zone.zoneName }
     }
 
+    private func hasOtherNotes() throws -> Bool { try notes().contains { $0.kind != .create && $0.kind != .stop } }
+
     private func save(_ name: String, _ text: String) -> FriendSave {
         FriendSave(type: "Trip", name: name, systemFields: nil, fields: ["name": .string(text)])
     }
@@ -224,6 +242,8 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
         do { whole = try await journal.waiting(for: action) { try await read() } } catch FriendReadFailure.notThere {
             guard action.phase == .settled else { return .unfinished(why: nil) }
             // It was there: somebody removed or stopped it on another device.
+            // For another account "not there" would say nothing.
+            try await journal.waiting(for: action) { try await checkAccount() }
             try journal.end(action)
             return .notThere
         } catch FriendReadFailure.nothingThere {

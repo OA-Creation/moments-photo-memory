@@ -10,11 +10,15 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     var me: String
     /// How the next requests travel; `.now` once it is empty.
     var deliveries: [Server.Delivery] = []
+    /// iCloud answers for an account that has no such zone.
+    var isElsewhere = false
     /// Changes the next answer on its way.
     var answering: ((FriendAnswer) -> FriendAnswer)?
     /// Runs while a request is under way.
     var meanwhile: () async -> Void = {}
     var unread: Set<String> = []
+    /// Runs when a page is asked for, after the account was checked.
+    var beforePage: () -> Void = {}
     var sent: [[FriendSave]] = []
     var tickets: [Int] = []
     var reads = 0
@@ -27,9 +31,10 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     func account() async throws -> String { me }
 
     func page(after token: Int?, withPictures: Bool, check: () throws -> Void) async throws -> FriendReadPage<Int> {
+        beforePage()
         reads += 1
         let page: Server.Page
-        do { page = try server.page(for: me, after: token ?? 0, limit: 2) } catch {
+        do { page = try (isElsewhere ? Server(owner: me) : server).page(for: me, after: token ?? 0, limit: 2) } catch {
             throw error as? Server.ReadFailure == .offline ? FriendReadFailure.wait(seconds: 0) : .notThere
         }
         try check()

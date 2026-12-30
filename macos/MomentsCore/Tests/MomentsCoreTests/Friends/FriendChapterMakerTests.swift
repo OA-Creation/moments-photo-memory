@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class FriendChapterMakerTests: XCTestCase {
     private let starter = "_starter", anna = "_anna"
-    private let zone = FriendChapterZone(zoneOwnerName: "_starter")!
+    private var zone = FriendChapterZone(zoneOwnerName: "_starter")!
     private var root: URL!
     private var server: FriendTestServer!
     private var cloud: FriendTestCloud!
@@ -28,16 +28,23 @@ final class FriendChapterMakerTests: XCTestCase {
         FriendChapterMaker(zone: zone ?? self.zone, account: starter, journal: journal, source: cloud, host: cloud)
     }
 
+    /// Of a new chapter, which is `zone` from now on.
+    private func newMaker() -> FriendChapterMaker<FriendTestCloud, FriendTestCloud> {
+        let maker = FriendChapterMaker(newChapterOf: starter, journal: journal, source: { _ in cloud }, host: { _ in cloud })!
+        zone = maker.zone
+        return maker
+    }
+
     private var kinds: [FriendAction.Kind] { get throws { try journal.contents().actions.map(\.kind) } }
 
     private func makeReady() async throws -> FriendWholeChapter {
-        guard case .ready(let chapter) = try await maker().create(name: "Lisbon") else { throw FriendNotMade.notNew }
+        guard case .ready(let chapter) = try await newMaker().create(name: "Lisbon") else { throw FriendNotMade.notNew }
         return chapter
     }
 
     private func assertNotMade(_ expected: FriendNotMade, name: String = "Lisbon", line: UInt = #line) async throws {
         do {
-            _ = try await maker().create(name: name)
+            _ = try await newMaker().create(name: name)
             XCTFail("It was made", line: line)
         } catch { XCTAssertEqual(error as? FriendNotMade, expected, line: line) }
         XCTAssertEqual(cloud.steps, [], line: line)
@@ -47,7 +54,7 @@ final class FriendChapterMakerTests: XCTestCase {
     // MARK: Setting up
 
     func testANewChapterHoldsItsNameAndTheStartersOwnRecord() async throws {
-        let chapter = try await maker().create(name: " Lisbon\n")
+        let chapter = try await newMaker().create(name: " Lisbon\n")
         guard case .ready(let whole) = chapter else { return XCTFail("\(chapter)") }
         XCTAssertEqual(whole.reading.title, "Lisbon")
         XCTAssertEqual(whole.reading.writers.keys.sorted(), [starter])
@@ -72,7 +79,7 @@ final class FriendChapterMakerTests: XCTestCase {
     func testNothingIsSentIfItCannotBeNoted() async throws {
         journal.close()
         do {
-            _ = try await maker().create(name: "Lisbon")
+            _ = try await newMaker().create(name: "Lisbon")
             XCTFail("It was made")
         } catch { XCTAssertEqual(error as? FriendJournal.Trouble, .closed) }
         XCTAssertEqual(cloud.steps, [])
@@ -84,20 +91,19 @@ final class FriendChapterMakerTests: XCTestCase {
             server.stop()
             cloud.steps = []
             cloud.deliveries = Array(repeating: .now, count: lost) + [.answerLost]
-            let zone = FriendChapterZone(zoneOwnerName: starter)!
-            let outcome = try await maker(zone).create(name: "Lisbon")
+            let outcome = try await newMaker().create(name: "Lisbon")
             XCTAssertEqual(outcome, .unfinished(why: .wait(seconds: 0)))
             XCTAssertEqual(cloud.steps.count, lost + 1)
             XCTAssertEqual(try kinds, [.create])
 
             open()
-            let found = await maker(zone).look()
+            let found = await maker().look()
             XCTAssertEqual(cloud.steps.count, lost + 1, "Looking sends nothing")
             if isWhole {
                 guard case .ready = found else { return XCTFail("\(found)") }
             } else {
                 XCTAssertEqual(found, .unfinished(why: nil))
-                let removed = await maker(zone).remove()
+                let removed = await maker().remove()
                 XCTAssertEqual(removed, .notThere)
                 XCTAssertTrue(server.isStopped)
             }
@@ -105,20 +111,60 @@ final class FriendChapterMakerTests: XCTestCase {
         }
     }
 
+    /// A deletion that is still under way would end the second one.
     func testTheSameZoneIsNeverUsedTwice() async throws {
+        func assertUsed(_ maker: FriendChapterMaker<FriendTestCloud, FriendTestCloud>, line: UInt = #line) async {
+            let before = cloud.steps
+            do {
+                _ = try await maker.create(name: "Again")
+                XCTFail("It was made", line: line)
+            } catch { XCTAssertEqual(error as? FriendNotMade, .notNew, line: line) }
+            XCTAssertEqual(cloud.steps, before, line: line)
+        }
+        let removed = newMaker()
         cloud.deliveries = [.answerLost]
-        _ = try await maker().create(name: "Lisbon")
-        cloud.steps = []
-        do {
-            _ = try await maker().create(name: "Lisbon")
-            XCTFail("It was made")
-        } catch { XCTAssertEqual(error as? FriendNotMade, .notNew) }
-        XCTAssertEqual(cloud.steps, [])
+        _ = try await removed.create(name: "Lisbon")
+        await assertUsed(removed)
+        _ = await removed.remove()
+        await assertUsed(removed)
+        await assertUsed(maker())
+
+        server.stop()
+        let stopped = newMaker()
+        _ = try await stopped.create(name: "Lisbon")
+        _ = try await stopped.stop()
+        await assertUsed(stopped)
+    }
+
+    func testNotThereForAnotherAccountKeepsTheNote() async throws {
+        cloud.deliveries = [.now, .now, .answerLost]
+        _ = try await newMaker().create(name: "Lisbon")
+        cloud.beforePage = { [cloud, anna] in
+            cloud?.me = anna
+            cloud?.isElsewhere = true
+        }
+        let look = await maker().look()
+        XCTAssertEqual(look, .unfinished(why: .wrongAccount))
+        cloud.me = starter
+        let remove = await maker().remove()
+        XCTAssertEqual(remove, .unfinished(why: .wrongAccount))
+        XCTAssertEqual(try kinds, [.create])
+        XCTAssertFalse(server.isStopped)
+    }
+
+    func testAPostUnderWayIsNotRemovedWithTheChapter() async throws {
+        let chapter = try await makeReady()
+        let writer = FriendAction.Writer(systemFields: Data("1".utf8), writing: .admitted())
+        let post = FriendAction(.post, in: zone, person: starter, period: chapter.reading.writers[starter]?.period, writer: writer)
+        cloud.beforePage = { [journal] in try? journal?.begin(post) }
+        let outcome = await maker().remove()
+        XCTAssertEqual(outcome, .notEmpty)
+        XCTAssertFalse(server.isStopped)
     }
 
     func testAZoneThatArrivesLateIsEmptyAndCanBeRemoved() async throws {
         cloud.deliveries = [.held]
-        let outcome = try await maker().create(name: "Lisbon")
+        let outcome = try await newMaker().create(name: "Lisbon")
         XCTAssertEqual(outcome, .unfinished(why: .wait(seconds: 0)))
         let look = await maker().look()
         XCTAssertEqual(look, .unfinished(why: nil), "It may still arrive")
@@ -134,14 +180,14 @@ final class FriendChapterMakerTests: XCTestCase {
 
     func testTheAccountIsCheckedBeforeEveryStep() async throws {
         cloud.meanwhile = { [cloud, anna] in cloud?.me = anna }
-        let outcome = try await maker().create(name: "Lisbon")
+        let outcome = try await newMaker().create(name: "Lisbon")
         XCTAssertEqual(outcome, .unfinished(why: .wrongAccount))
         XCTAssertEqual(cloud.steps, ["zone"])
     }
 
     func testAClosedJournalEndsASetupSilently() async throws {
         cloud.meanwhile = { [weak self] in self?.journal.close() }
-        let outcome = try await maker().create(name: "Lisbon")
+        let outcome = try await newMaker().create(name: "Lisbon")
         XCTAssertEqual(outcome, .outdated)
         XCTAssertEqual(cloud.steps, ["zone"])
         open()
