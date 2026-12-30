@@ -35,6 +35,16 @@ final class FriendChapterCloudSinkTests: XCTestCase {
         XCTAssertEqual(writer["name"] as? String, "1 open")
     }
 
+    /// The iPhone asks this for each record. A starter's own zone has two spellings.
+    func testThePhoneMayNotEndAChapterForEverybody() {
+        for owner in ["_starter", CKCurrentUserDefaultName] {
+            let zone = CKRecordZone.ID(zoneName: zoneID.zoneName, ownerName: owner)
+            XCTAssertThrowsError(try Sink.checkPhone([], deleting: [FriendRecordName.share], in: zone, account: "_starter"), owner)
+        }
+        XCTAssertNoThrow(try Sink.checkPhone([], deleting: [FriendRecordName.share], in: zoneID, account: "_anna"))
+        XCTAssertThrowsError(try Sink.checkPhone([save("Trip", "chapter1", [:])], deleting: [], in: zoneID, account: "_starter"))
+    }
+
     /// An old version that can't be used never turns into a new record.
     func testAMissingPictureOrABadOldVersionIsAnError() {
         let other = CloudKitRecordCoding.encodeSystemFields(CKRecord(recordType: "Trip", recordID: id("writer1_b")))
