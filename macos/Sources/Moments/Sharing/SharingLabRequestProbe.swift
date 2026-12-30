@@ -64,7 +64,7 @@ struct SharingLabRequestProbe {
     /// What comes next, written down before it runs: CloudKit ends the app
     /// where it doesn't allow something, and the script reads this then
     /// (`Device.last_step`). Nil once a command is over.
-    private static func note(_ step: String?) {
+    static func note(_ step: String?) {
         guard let file = SharingLab.folder?.appendingPathComponent("last-step.txt") else { return }
         if let step {
             try? Data(step.utf8).write(to: file)
@@ -258,6 +258,10 @@ struct SharingLabRequestProbe {
     }
 
     nonisolated private static func participant(for info: CKUserIdentity.LookupInfo, in cloud: CKContainer) async throws -> CKShare.Participant {
+        // Read off somebody who only asks: nothing in it is promised.
+        guard info.emailAddress != nil || info.phoneNumber != nil || info.userRecordID != nil else {
+            throw SharingLabError.notFound("a way to look up the person who asked")
+        }
         let found = Found()
         let operation = CKFetchShareParticipantsOperation(userIdentityLookupInfos: [info])
         operation.qualityOfService = .userInitiated
@@ -284,7 +288,8 @@ struct SharingLabRequestProbe {
     }
 
     /// Opens the link in code: what iCloud tells about the share, and, with
-    /// `accept`, whether it lets this account in. `lookedAt` and `accepted`
+    /// `accept`, whether it lets this account in: `invited` tries only when
+    /// the link shows a yes, `true` always. `lookedAt` and `accepted`
     /// are 0 or the error's code.
     private func open(_ command: SharingLabCommand, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
         let url = try link(command)
@@ -296,17 +301,25 @@ struct SharingLabRequestProbe {
         }
         let chapter = try command.argument("chapter")
         // Also keeps a zone, so that `askAccess` can try one not listed.
+        let told = metadata.share.recordID.zoneID
+        let looks = "the link names the chapter: \(told.zoneName == chapter), zone name empty: \(told.zoneName.isEmpty), "
+            + "owner name empty: \(told.ownerName.isEmpty), status \(metadata.participantStatus.rawValue)"
+        Self.note("taking in what the link says (\(looks))")
         let named = try SharingLabGateProbe.isNamed(metadata, chapter: chapter)
         var out: [String: SharingLabValue] = [
             "lookedAt": .int(0),
             "status": .int(metadata.participantStatus.rawValue),
             "permission": .int(metadata.participantPermission.rawValue),
             "zoneNamed": .bool(named),
-            "ownerIDShown": .bool(metadata.ownerIdentity.userRecordID != nil),
+            "toldZoneEmpty": .bool(told.zoneName.isEmpty),
+            "toldOwnerEmpty": .bool(told.ownerName.isEmpty),
+            "ownerIDShown": .bool(metadata.ownerIdentity.userRecordID?.recordName.isEmpty == false),
             "titleShown": .bool(metadata.share[CKShare.SystemFieldKey.title] != nil),
             "ownerNameShown": .bool(metadata.ownerIdentity.nameComponents != nil),
         ]
-        guard command.args["accept"] == "true" else { return out }
+        let accept = command.args["accept"]
+        guard accept == "true" || (accept == "invited" && SharingLabGateProbe.isInvited(metadata)) else { return out }
+        Self.note("accepting (\(looks))")
         do {
             _ = try await cloud.accept(metadata)
             out["accepted"] = .int(0)
@@ -335,6 +348,7 @@ struct SharingLabRequestProbe {
         var out: [String: SharingLabValue] = ["listed": .bool(listed != nil)]
         if let told = SharingLabGateProbe.toldZones[chapter] {
             do {
+                Self.note("reading the zone the link names")
                 _ = try await database.recordZoneChanges(inZoneWith: told, since: nil)
                 out["toldCode"] = .int(0)
             } catch {
@@ -344,6 +358,7 @@ struct SharingLabRequestProbe {
         guard let zoneID = listed ?? SharingLabGateProbe.zones[chapter] else { return out }
         if listed == nil, let ownerKnown = SharingLabGateProbe.guessed[chapter] { out["guessedWithOwner"] = .bool(ownerKnown) }
         do {
+            Self.note("reading the chapter's zone (listed: \(listed != nil))")
             var names: [String] = []
             var token: CKServerChangeToken?
             while true {

@@ -22,6 +22,7 @@ struct SharingLabStopProbe {
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
         guard let container = cloud() else { throw SharingLabError.refused("iCloud is not ready") }
+        defer { if command.op == "stopHoldLink" { SharingLabRequestProbe.note(nil) } }
         do {
             switch command.op {
             case "stopWhile": return try await stopWhile(command, in: container)

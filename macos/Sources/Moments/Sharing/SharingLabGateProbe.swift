@@ -35,6 +35,7 @@ struct SharingLabGateProbe {
 
     func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
         guard let cloud = cloud() else { throw SharingLabError.refused("iCloud is not ready") }
+        defer { if command.op == "gateJoin" { SharingLabRequestProbe.note(nil) } }
         switch command.op {
         case "gateChapter": return try await makeChapter(command, in: cloud)
         case "gateInvite": return try await invite(command, in: cloud)
@@ -121,6 +122,11 @@ struct SharingLabGateProbe {
         let chapter = try command.argument("chapter")
         let metadata = try await Self.metadata(for: url, in: cloud)
         _ = try Self.isNamed(metadata, chapter: chapter)
+        guard Self.isInvited(metadata) else {
+            // In the form the script tries again after.
+            throw SharingLabError.refused("<CKError code: \"said by the probe: the link does not show the invitation yet\" (33/0)>")
+        }
+        SharingLabRequestProbe.note("accepting an invitation")
         _ = try await cloud.accept(metadata)
         guard try await Self.entered(chapter, by: metadata, in: cloud) else { throw SharingLabError.notFound("the chapter just joined") }
         return ["chapter": .string(chapter)]
@@ -135,7 +141,8 @@ struct SharingLabGateProbe {
     static var guessed: [String: Bool] = [:]
 
     static func metadata(for url: URL, in cloud: CKContainer) async throws -> CKShare.Metadata {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
+        SharingLabRequestProbe.note("reading what a link says")
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKShare.Metadata, Error>) in
             cloud.fetchShareMetadata(with: url) { metadata, error in
                 if let metadata {
                     continuation.resume(returning: metadata)
@@ -146,6 +153,20 @@ struct SharingLabGateProbe {
         }
     }
 
+    /// Apple: accept when the status is pending. What CloudKit does with the
+    /// emptied metadata of somebody who is not in is only for `askOpen` to try.
+    static func isInvited(_ metadata: CKShare.Metadata) -> Bool {
+        metadata.participantStatus == .pending || metadata.participantStatus == .accepted
+    }
+
+    /// Whether another person's zone can be asked for by this ID. To somebody
+    /// who is not in, iCloud gives an empty owner name, and `CKRecordZone.ID`
+    /// ends the app on an empty name: an Objective-C exception, which Swift
+    /// can't catch (12-30). Nothing a link says goes into an ID without this.
+    static func isUsable(zoneName: String, ownerName: String) -> Bool {
+        !zoneName.isEmpty && !ownerName.isEmpty && ownerName != CKCurrentUserDefaultName
+    }
+
     /// Whether the link names the chapter's zone as it is called. To somebody
     /// who is not in, iCloud gives another name (12-30), so the chapter is
     /// known by the command: the script sends the link and the chapter that
@@ -154,21 +175,26 @@ struct SharingLabGateProbe {
     static func isNamed(_ metadata: CKShare.Metadata, chapter: String) throws -> Bool {
         let told = metadata.share.recordID.zoneID
         guard chapter.hasPrefix(zonePrefix) else { throw SharingLabError.refused("not a chapter of this probe") }
+        let usable = isUsable(zoneName: told.zoneName, ownerName: told.ownerName)
         if told.zoneName == chapter {
-            zones[chapter] = told
-            guessed[chapter] = nil
+            if usable {
+                zones[chapter] = told
+                guessed[chapter] = nil
+            }
             return true
         }
         let title = metadata.share[CKShare.SystemFieldKey.title] as? String
         guard !told.zoneName.hasPrefix("moments"), title?.hasPrefix("Synthetic chapter") ?? true else {
             throw SharingLabError.refused("the link belongs to another space")
         }
-        toldZones[chapter] = told
+        toldZones[chapter] = usable ? told : nil
         // The best try somebody has who learned the name another way.
-        let owner = metadata.ownerIdentity.userRecordID?.recordName
-        if zones[chapter] == nil || (guessed[chapter] == false && owner != nil) {
-            zones[chapter] = CKRecordZone.ID(zoneName: chapter, ownerName: owner ?? told.ownerName)
-            guessed[chapter] = owner != nil
+        let known = metadata.ownerIdentity.userRecordID?.recordName ?? ""
+        let ownerKnown = isUsable(zoneName: chapter, ownerName: known)
+        let owner = ownerKnown ? known : told.ownerName
+        if isUsable(zoneName: chapter, ownerName: owner), zones[chapter] == nil || (guessed[chapter] == false && ownerKnown) {
+            zones[chapter] = CKRecordZone.ID(zoneName: chapter, ownerName: owner)
+            guessed[chapter] = ownerKnown
         }
         return false
     }
@@ -176,7 +202,8 @@ struct SharingLabGateProbe {
     /// After accepting: finds the chapter's zone among the shared ones, for up
     /// to 30 s, when the link did not name it.
     static func entered(_ chapter: String, by metadata: CKShare.Metadata, in cloud: CKContainer) async throws -> Bool {
-        if metadata.share.recordID.zoneID.zoneName == chapter { return true }
+        let told = metadata.share.recordID.zoneID
+        if told.zoneName == chapter, isUsable(zoneName: told.zoneName, ownerName: told.ownerName) { return true }
         var failure: Error?
         for attempt in 0..<15 {
             if attempt > 0 { try await Task.sleep(for: .seconds(2)) }

@@ -632,7 +632,8 @@ class LinkApp:
             if 'opens-for-all' in faults and share['member'] is None:
                 return {'lookedAt': 0, 'accepted': 0}
             if 'name-hidden' in faults and share['requests'] and not share['ended']:
-                return {'lookedAt': 0, 'accepted': 33, 'zoneNamed': False}
+                out = {'lookedAt': 0, 'status': 0, 'zoneNamed': False, 'toldZoneEmpty': True, 'toldOwnerEmpty': True}
+                return out | ({'accepted': 33} if args['accept'] == 'true' else {})
             return {'lookedAt': 4 if 'offline-links' in faults else 11}
         if op == 'askRequest':
             if 'not-taken' in faults:
@@ -682,7 +683,7 @@ class FriendLinkTests(unittest.TestCase):
         report, steps, verdict = self.run_with('name-hidden')
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
         self.assertTrue(verdict.startswith('FACTS ALL HOLD'), verdict)
-        self.assertIn("zone name was the real one: no, reading says 26 (a zone put together from the real name, "
+        self.assertIn("zone name was the real one: no, zone name empty: yes, owner name empty: yes, reading says 26 (a zone put together from the real name, "
                       "owner's ID known: True), by the link's own zone name: 26", steps['uninvited'].detail)
         _, steps, verdict = self.run_with('name-hidden', 'told-name-reads')
         self.assertTrue(verdict.startswith('FACTS NOT ALL HOLD'), verdict)
@@ -690,6 +691,14 @@ class FriendLinkTests(unittest.TestCase):
         _, steps, verdict = self.run_with('name-hidden', 'told-name-offline')
         self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
         self.assertIn('reading the zone the link names: 4', steps['uninvited'].detail)
+
+    def test_without_an_outsiders_accept_the_rest_still_runs(self):
+        with unittest.mock.patch.object(lab.FriendLinkScenario, 'outsider_accept', 'invited'):
+            _, steps, verdict = self.run_with('name-hidden')
+        self.assertTrue(verdict.startswith('FACTS NOT ALL CLEAR'), verdict)
+        self.assertEqual([n for n, s in steps.items() if s.status != 'passed'], ['uninvited'])
+        self.assertIn('was left out', steps['uninvited'].detail)
+        self.assertIn('0/NOT TRIED', steps['ask'].detail)
 
     def test_a_link_that_keeps_strangers_out_passes(self):
         for faults in ((), ('untold',), ('early',), ('refused-once',), ('told-no-but-landed',)):
@@ -890,7 +899,7 @@ class CaseApp(FakeApp):
             if not known:
                 return {'lookedAt': 11}
             out = {'lookedAt': 0, 'status': share['member']}
-            if args.get('accept') == 'true':
+            if args.get('accept') in ('true', 'invited'):
                 share['member'], out['accepted'] = 2, 0
             return out
         if op == 'askAccess':

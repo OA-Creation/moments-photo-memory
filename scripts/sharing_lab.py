@@ -233,7 +233,7 @@ class Device:
                 return result
             self.sleep(self.poll)
         self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
-        raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s")
+        raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s{self.last_step()}")
 
 
 def _redact(args: dict) -> dict:
@@ -1879,7 +1879,7 @@ class FriendGateScenario(Scenario):
                     raise
                 self.sleep(self.retry_floor)
         deadline = self.clock() + 180
-        while (opened := self.ask(self.partner, "askOpen", url=url, accept="true")).get("accepted") != 0:
+        while (opened := self.ask(self.partner, "askOpen", url=url, accept="invited")).get("accepted") != 0:
             if self.clock() >= deadline:
                 raise LabError(f"UNCLEAR: the approved friend does not get in: {opened.get('lookedAt')}/{opened.get('accepted')}")
             self.sleep(5)
@@ -2215,7 +2215,7 @@ class FriendGateScenario(Scenario):
         self.ask(self.partner, "gateLeave")
         if self.joins == "ask":
             # Whoever left may still be on the owner's list, and then needs no new yes.
-            if self.ask(self.partner, "askOpen", url=self.url, accept="true").get("accepted") != 0:
+            if self.ask(self.partner, "askOpen", url=self.url, accept="invited").get("accepted") != 0:
                 self.join_by_request(self.url)
         else:
             self.join(self.ask(self.owner, "gateInvite", account=self.partner_account)["url"], self.chapter)
@@ -2509,6 +2509,8 @@ def judge_outside(opened: dict, access: dict) -> GateRound:
     out = GateRound()
     if opened.get("accepted") == 0:
         out.faults.append("the link let in somebody who may not")
+    elif opened.get("lookedAt") == 0 and "accepted" not in opened and "status" in opened:
+        out.unclear = "accepting was not tried"
     elif opened.get("lookedAt") not in ASK_REFUSED and not (opened.get("lookedAt") == 0 and opened.get("accepted") in ASK_REFUSED):
         out.unclear = f"opening the link: {opened.get('lookedAt')}, {opened.get('accepted')}"
     if access.get("listed"):
@@ -2535,6 +2537,7 @@ class FriendLinkScenario(FriendGateScenario):
     core = ("uninvited", "ask", "refuse", "approve", "closed", "stop")
     beside = ("ask-again", "leave")
     request_wait, settle_wait, access_wait = 300.0, 30.0, 180.0
+    outsider_accept = "true"  # "invited": somebody who is not in does not try to accept.
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -2578,12 +2581,15 @@ class FriendLinkScenario(FriendGateScenario):
     def outside(self, when: str) -> str:
         """The person with the link tries everything; must get nothing."""
         for attempt in range(3):
-            opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
+            opened = self.ask(self.partner, "askOpen", url=self.url, accept=self.outsider_accept)
             try:
                 access = self.ask(self.partner, "askAccess")
             except (LabError, OSError) as error:
                 access = {"failed": str(error)}  # What opening said still counts.
             result = judge_outside(opened, access)
+            untried = self.outsider_accept != "true" and result.unclear == "accepting was not tried"
+            if untried:
+                result.unclear = ""
             self.report.rounds.append({"case": when, "round": attempt + 1, "opened": opened, "access": access, **result.__dict__})
             self.faults += [f"{when}: {fault}" for fault in result.faults]
             if result.faults or not result.unclear:
@@ -2593,8 +2599,10 @@ class FriendLinkScenario(FriendGateScenario):
             raise LabError(f"UNCLEAR: {when}: {result.unclear}")
         told = [name for name, key in (("title", "titleShown"), ("owner's name", "ownerNameShown"),
                                        ("owner's ID", "ownerIDShown")) if opened.get(key)]
-        named = f"zone name was the real one: {'yes' if opened['zoneNamed'] else 'no'}, " if "zoneNamed" in opened else ""
-        return (f"{when}: opening says {opened.get('lookedAt')}/{opened.get('accepted')}, "
+        named = "".join(f"{text}: {'yes' if opened[key] else 'no'}, " for text, key in (
+            ("zone name was the real one", "zoneNamed"), ("zone name empty", "toldZoneEmpty"),
+            ("owner name empty", "toldOwnerEmpty")) if key in opened)
+        return (f"{when}: opening says {opened.get('lookedAt')}/{'NOT TRIED' if untried else opened.get('accepted')}, "
                 f"told: {', '.join(told) or 'nothing'}, {named}reading says {access.get('readCode', 'no such chapter')}"
                 + (f" (a zone put together from the real name, owner's ID known: {access['guessedWithOwner']})"
                    if "guessedWithOwner" in access else "")
@@ -2638,7 +2646,7 @@ class FriendLinkScenario(FriendGateScenario):
             if opens:
                 self.sleep(5)
             opens += 1
-            opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
+            opened = self.ask(self.partner, "askOpen", url=self.url, accept="invited")
         self.first_status = opened.get("status")  # What the link said before accepting.
         inside = self.inside()
         while not inside and self.clock() < deadline:
@@ -2700,7 +2708,10 @@ class FriendLinkScenario(FriendGateScenario):
         return "one word in it, no members"
 
     def step_uninvited(self) -> str:
-        return self.outside("never invited")
+        text = self.outside("never invited")
+        if self.outsider_accept != "true":
+            raise LabError(f"UNCLEAR: accepting with the link alone was left out (--outsider-accept no); {text}")
+        return text
 
     def step_ask(self) -> str:
         taken = self.taken()
@@ -2758,7 +2769,7 @@ class FriendLinkScenario(FriendGateScenario):
             raise LabError(f"UNCLEAR: still reads {self.access_wait:.0f} s after leaving")
         share = self.ask(self.owner, "askList")
         member = next((m for m in share["members"] if m["gate"] == self.person), None)
-        opened = self.ask(self.partner, "askOpen", url=self.url, accept="true")
+        opened = self.ask(self.partner, "askOpen", url=self.url, accept=self.outsider_accept)
         access = self.ask(self.partner, "askAccess")
         self.report.rounds.append({"case": "left", "share": share, "opened": opened, "access": access})
         return (f"in the owner's list after leaving: {member}; the link then says {opened.get('lookedAt')}/{opened.get('accepted')} "
@@ -4926,6 +4937,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                         start_empty=start_empty if launch else None)
         if isinstance(scenario, FriendGateScenario):
             scenario.joins, scenario.requests_order = args.friend_joins, args.requests_order
+            scenario.outsider_accept = "true" if args.outsider_accept == "yes" else "invited"
         if isinstance(scenario, FriendTapScenario) and launch:
             scenario.helper = lambda role, request, argument: lab.ask(role, request, argument, timeout=180)
     report = scenario.report
@@ -4997,6 +5009,8 @@ def main(argv: list[str] | None = None) -> int:
                             "address, or by asking and being approved")
         p.add_argument("--requests-order", choices=("fetched", "saved", "unsaved"), default="fetched",
                        help="which copy of the share is told that people may ask to join")
+        p.add_argument("--outsider-accept", choices=("yes", "no"), default="yes",
+                       help="friend-link, -tap: whether somebody who is not in also tries to accept; no if that ends the app")
         p.add_argument("--iphone-mailbox", default=None,
                        help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")
         p.add_argument("--owner-mac-mailbox", default=None,
