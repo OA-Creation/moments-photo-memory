@@ -2,6 +2,8 @@
 ones that break one rule each: the run may only be green for the first."""
 import importlib.util
 import sys
+import plistlib
+import contextlib
 import tempfile
 import threading
 import unittest
@@ -1091,9 +1093,28 @@ class FriendCasesTests(unittest.TestCase):
             scenario.seen = seen
         return broken
 
+    @contextlib.contextmanager
+    def settings_files(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.multiple(
+                self.settings, seen_file=Path(folder) / 'seen', click_file=Path(folder) / 'Click me.webloc'):
+            yield Path(folder)
+
+    def test_the_link_to_click_is_there_only_while_somebody_looks(self):
+        found = []
+        with self.settings_files() as folder:
+            def look(scenario):
+                found.append((plistlib.loads(scenario.click_file.read_bytes())['URL'], scenario.url))
+                return 'Safari, then Moments'
+            steps = self.green(self.settings, broken=self.person(look))
+            self.assertEqual(found[0][0], found[0][1])
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertNotIn(found[0][1], steps['settings'].detail)
+            with unittest.mock.patch.object(self.settings, 'click_file', folder / 'missing' / 'x.webloc'):
+                self.green(self.settings, broken=self.person(lambda _: 'nothing'))
+
     def test_leaving_in_system_settings(self):
         leaves = self.person(lambda scenario: scenario.partner.leave())
-        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(self.settings, 'seen_file', Path(folder) / 'seen'):
+        with self.settings_files() as folder:
             steps = self.green(self.settings, broken=leaves)
             self.assertIn('left there', steps['settings'].detail)
             self.assertIn("the link says 1 and the starter's list 1", steps['after'].detail)
@@ -1114,7 +1135,7 @@ class FriendCasesTests(unittest.TestCase):
                         raise lab.LabError('partner askAccess: offline')
                 return send(op, **args)
             scenario.partner.send = failing
-        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(self.settings, 'seen_file', Path(folder) / 'seen'):
+        with self.settings_files() as folder:
             self.green(self.settings, broken=broken)
 
             def no_trace(scenario):

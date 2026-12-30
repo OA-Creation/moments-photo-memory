@@ -7,9 +7,11 @@ size; `sharing_lab.py` calls `friend_cases` with itself.
 """
 from __future__ import annotations
 
+import plistlib
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 IN = 2  # CKShare.ParticipantAcceptanceStatus.accepted (1 is pending, 3 removed)
 
@@ -324,6 +326,9 @@ def friend_cases(lab) -> tuple[type, ...]:
             ]
 
         seen_file = lab.DEFAULT_ROOT / "settings-seen.txt"
+        # The chapter's link as a file a person can double-click in the friend's
+        # user (`friend-tap` can't show what a page or panel then offers).
+        click_file = Path(lab.DEFAULT_SHARED) / "Click me.webloc"
 
         def seen(self) -> str | None:
             """What the person says they saw, written down by whoever runs this; ends the wait."""
@@ -336,6 +341,20 @@ def friend_cases(lab) -> tuple[type, ...]:
             self.seen_file.unlink(missing_ok=True)
             self.hold(self.partner, self.person)
             self.before = self.known[self.person]
+            try:
+                self.click_file.write_bytes(plistlib.dumps({"URL": self.url}))
+                self.click_file.chmod(0o644)
+            except OSError as error:  # Only the look at the link falls away.
+                print(f"No file to click on: {error}", flush=True)
+            try:
+                return self.wait_for_person()
+            finally:
+                try:
+                    self.click_file.unlink(missing_ok=True)
+                except OSError as error:
+                    self.report.notes.append(f"{self.click_file.name} is still there: {error.strerror}")
+
+        def wait_for_person(self) -> str:
             print(f"The person can look now. When they are done without leaving: write what they saw into {self.seen_file}", flush=True)
             deadline = self.clock() + self.person_wait
             failed = 0

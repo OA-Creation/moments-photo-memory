@@ -246,7 +246,7 @@ Three more (`scripts/sharing_lab_friend_cases.py`), with the same probes:
 `friend-leave`: after an approved requester leaves in the app, what the link says before it is accepted again and what stands in the starter's list, the return, and uploads held across it (`gateLeaveWhile`);
 `friend-approve`: approving and removing together with a change of the person's record in one request, with either half old and with both current (`askHold`, `askTouch`, `askMixed`), and a removed person with the old link;
 `friend-caption`: a word posted under a photo while the photo is deleted;
-`friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there;
+`friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there; meanwhile `/Users/Shared/MomentsLab/Click me.webloc` holds the link, to be double-clicked in the partner's user;
 `friend-stop`: posts, an approval and a joining under way while the owner deletes the chapter's zone (`stopWhile`), then every held upload, answer and link again; when the yes itself already lets the person in, there is no joining to try and the step says so;
 `friend-many`: 1, 30 and 60 made-up pictures of 400 to 800 KB with a word each in one request (`manySave`), given up on the way, and beside another person's writing. It sends and loads about 80 MB each way.
 Two more (`scripts/sharing_lab_friend_next.py`):
