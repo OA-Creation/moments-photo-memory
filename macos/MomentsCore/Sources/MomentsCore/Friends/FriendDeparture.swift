@@ -119,8 +119,11 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
     }
 
     /// Goes on with a note that is still in the journal, after a restart or
-    /// when the person asks. A wish that never arrived ends as `changed`. If they came back meanwhile, nothing of the new
-    /// stay is touched, and they aren't put out again.
+    /// when the person asks. A wish that never arrived ends as `changed`. If
+    /// they came back meanwhile and began a new stay, nothing of it is
+    /// touched, and they aren't put out again. Until they do, a leave that
+    /// had closed the old stay looks like any interrupted one and is
+    /// finished; the old link lets them in again.
     public func finish(_ action: FriendAction) async -> FriendDepartureOutcome { await run(action, isAskedNow: false) }
 
     private func run(_ action: FriendAction, isAskedNow: Bool) async -> FriendDepartureOutcome {
