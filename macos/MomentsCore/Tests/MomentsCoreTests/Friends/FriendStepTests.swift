@@ -202,8 +202,14 @@ final class FriendStepTests: XCTestCase {
     func testOnesOwnSameWordsAreShownAsThereAndNotDoubled() async throws {
         _ = try await send(step(["m1", "c1"]))
         let chapter = try await seen().reading
-        XCTAssertEqual(try step().wordsAlreadyThere(in: chapter), ["m1", "c1"])
-        try await assertNotSent(step(["m1"]), .alreadyThere)
+        // Its photo may be the same one, by whatever time: only the person knows.
+        XCTAssertEqual(try step().standing(in: chapter), .init(already: ["c1"], maybe: ["m1"]))
+        try await assertNotSent(step(["m1"]), .mayBeThere)
+        var placed = try step(["m1"])
+        placed.photos = []
+        placed.places = ["m1": .photo(try XCTUnwrap(chapter.photos.first?.id))]
+        XCTAssertEqual(placed.standing(in: chapter), .init(already: ["m1", "c1"], maybe: []))
+        try await assertNotSent(placed, .alreadyThere)
         try await assertNotSent(step(["m2", "c1"]), .alreadyThere)
         _ = try await send(step(["m2"]))
         let texts = try await texts()
@@ -218,11 +224,14 @@ final class FriendStepTests: XCTestCase {
             .init(type: "Memory", name: FriendRecordName.newEntry(), tag: nil, fields: ["text": .string("Text c1")])
         ]))
         let chapter = try await seen().reading
-        XCTAssertEqual(try step(texts: same).wordsAlreadyThere(in: chapter), ["m1"])
-        XCTAssertEqual(try step().wordsAlreadyThere(in: chapter), [])
-        // Without a date nobody can tell whether it is the same photo.
-        let undated = FriendStep(photos: [photo("p2", nil)], offer: try offer(same))
-        XCTAssertEqual(undated.wordsAlreadyThere(in: chapter), ["m2"])
+        XCTAssertEqual(try step(texts: same).standing(in: chapter), .init(already: [], maybe: ["m1", "m2", "c1"]))
+        XCTAssertEqual(try step().standing(in: chapter), .init())
+        // The person says that it is another one.
+        var other = FriendStep(photos: [both[1]], offer: try offer(same), ticked: ["m2"])
+        try await assertNotSent(other, .mayBeThere)
+        other.notThere = ["m2"]
+        let outcome = try await send(other)
+        XCTAssertEqual(outcome, .added(notThereNow: []))
     }
 
     func testWhatCouldNotBeReadStopsTheWordsOnly() async throws {
@@ -230,7 +239,7 @@ final class FriendStepTests: XCTestCase {
         cloud.unread = [try XCTUnwrap(cloud.sent[0].first { $0.type == "Memory" }?.name)]
         cloud.unreadHaveNoCreator = true
         let chapter = try await seen().reading
-        XCTAssertNil(try step().wordsAlreadyThere(in: chapter))
+        XCTAssertNil(try step().standing(in: chapter))
         try await assertNotSent(step(["m2"]), .unread)
         let outcome = try await send(step([]))
         XCTAssertEqual(outcome, .added(notThereNow: []))
