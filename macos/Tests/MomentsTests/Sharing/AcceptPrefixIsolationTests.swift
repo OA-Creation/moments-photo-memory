@@ -759,6 +759,145 @@ final class AcceptPrefixIsolationTests: XCTestCase {
 
     // MARK: - Forged prefixes and nested reserved zone names
 
+    private let friendZone = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
+
+    private func assertUnknownRefusal(_ name: String, on controller: SharingController, circles: Bool) async {
+        let outcome = await controller.routeAndAccept(
+            .init(zoneName: name, zoneOwnerName: "02", ownerAccountID: "02"),
+            dailyCirclesEnabled: circles,
+            acceptCloudShare: { XCTFail() },
+            refreshAccountAfterAccept: { XCTFail() },
+            rebuildAndSync: { _ in XCTFail() }
+        )
+        XCTAssertEqual(outcome, .refusedUnknownZone(zoneName: name))
+        XCTAssertEqual(controller.lastErrorCode, "Sharing/unknownInvitationZone")
+        XCTAssertFalse((controller.lastError ?? "").isEmpty)
+        XCTAssertEqual(controller.joining, .failed(controller.lastError))
+    }
+
+    func testFriendRefusalMatchesUnknownAndPreservesPairOnRetryWithEitherFlag() async throws {
+        let future = friendZone.replacingOccurrences(of: "-v1-", with: "-v2-")
+        for enabled in [false, true] {
+            try await FriendChapterFlag.$testOverride.withValue(enabled) {
+                XCTAssertEqual(FriendChapterFlag.isEnabled, enabled)
+                for circles in [false, true] {
+                    let (controller, store) = try inviting(role: .participant, name: UUID().uuidString)
+                    controller.testFetchOwnerShareOverride = { _ in XCTFail(); return nil }
+                    let settings = controller.testSettingsSnapshot
+                    await assertUnknownRefusal("00", on: controller, circles: circles)
+                    let message = try XCTUnwrap(controller.lastError)
+                    for name in [friendZone, friendZone, future, "moments-circle-" + friendZone] {
+                        controller.dismissJoinFailure()
+                        await assertUnknownRefusal(name, on: controller, circles: circles)
+                        XCTAssertEqual(controller.lastError, message)
+                        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+                        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+                        XCTAssertEqual(store.loadSettings(), settings)
+                    }
+                }
+            }
+        }
+    }
+
+    func testFriendRefusalDuringPartnerInvitationDoesNotInterruptPairing() async throws {
+        let (controller, store) = try inviting(role: nil, name: UUID().uuidString)
+        let settingsFile = store.folder.appendingPathComponent("settings.json")
+        let original = try Data(contentsOf: settingsFile)
+        defer { controller.testSavedShareOverride = nil }
+        controller.testRoleDiscoverySnapshot = { _ in XCTFail(); throw CancellationError() }
+        controller.testOnRebuildEngines = { _ in }
+        controller.testPlanParticipantsOverride = { _ in
+            [.init(id: "03", isOwner: false, hasAccepted: true, isWaiting: false, hasOneTimeLink: false)]
+        }
+        controller.testSavedShareOverride = {
+            let before = controller.testSettingsSnapshot
+            await self.assertUnknownRefusal(self.friendZone, on: controller, circles: true)
+            XCTAssertEqual(controller.testSettingsSnapshot, before)
+            XCTAssertEqual(try Data(contentsOf: settingsFile), original)
+            return self.ownShare()
+        }
+        _ = await controller.invitationLink(tripIDs: ["01"])
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+        XCTAssertEqual(store.loadSettings().role, .owner)
+    }
+
+    func testFriendLinkDuringJoiningLeavesThatJoinRunning() async throws {
+        let (controller, store) = try inviting(role: nil, name: UUID().uuidString)
+        let outcome = await controller.routeAndAccept(
+            partnerInvitation,
+            acceptCloudShare: {
+                XCTAssertEqual(controller.joining, .inProgress)
+                let refused = await controller.routeAndAccept(
+                    .init(zoneName: self.friendZone, zoneOwnerName: "02"),
+                    acceptCloudShare: { XCTFail() }, refreshAccountAfterAccept: { XCTFail() }, rebuildAndSync: { _ in XCTFail() }
+                )
+                XCTAssertEqual(refused, .refusedUnknownZone(zoneName: self.friendZone))
+                XCTAssertEqual(controller.joining, .inProgress)
+            },
+            refreshAccountAfterAccept: {},
+            rebuildAndSync: { _ in }
+        )
+        XCTAssertEqual(outcome, .acceptedPartnerShare)
+        XCTAssertNil(controller.joining)
+        XCTAssertEqual(store.loadSettings().role, .participant)
+    }
+
+    func testCancelledFriendInvitationPreservesOfflineExitProblem() async throws {
+        let (controller, store) = try inviting(role: .owner, name: UUID().uuidString)
+        let settings = controller.testSettingsSnapshot
+        controller.testConfigureExitProblem(.offline, lastError: "01", lastErrorCode: "02")
+        controller.testFetchOwnerShareOverride = { _ in XCTFail(); throw CancellationError() }
+        let invitation = SharingController.IncomingInvitation(zoneName: friendZone, zoneOwnerName: "03")
+        let attempt = Task { @MainActor in
+            XCTAssertTrue(Task.isCancelled)
+            return await controller.routeAndAccept(
+                invitation,
+                acceptCloudShare: { XCTFail() },
+                refreshAccountAfterAccept: { XCTFail() },
+                rebuildAndSync: { _ in XCTFail() }
+            )
+        }
+        attempt.cancel()
+        let outcome = await attempt.value
+        XCTAssertEqual(outcome, .refusedUnknownZone(zoneName: friendZone))
+        XCTAssertEqual(controller.exitProblem, .offline)
+        XCTAssertEqual(controller.lastError, "01")
+        XCTAssertEqual(controller.lastErrorCode, "02")
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+        XCTAssertEqual(store.loadSettings(), settings)
+        guard case .failed(let message) = controller.joining else { return XCTFail() }
+        XCTAssertFalse((message ?? "").isEmpty)
+        XCTAssertNotEqual(message, controller.lastError)
+    }
+
+    func testFriendRefusalAfterAccountSwitchAndReloadKeepsBothPairs() async throws {
+        let (controller, firstStore) = try inviting(role: .owner, name: UUID().uuidString)
+        let first = controller.testSettingsSnapshot
+        await assertUnknownRefusal(friendZone, on: controller, circles: false)
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let secondFolder = folder.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let second = SyncStateStore.Settings(
+            scope: .selectedTrips(["05"]), partnerAccountID: "04", role: .participant,
+            zoneOwnerName: "04", sharingSince: t0
+        )
+        try SyncStateStore(folder: secondFolder).saveSettings(second)
+        for session in [controller, SharingController(phonePushOnly: false)] {
+            let store = try SyncStateStore(folder: secondFolder)
+            let restored = store.loadSettings()
+            XCTAssertEqual(restored, second)
+            session.testConfigureAccountSwitchState(
+                container: container, accountID: "03", settingsStore: store, settings: restored
+            )
+            session.testFetchOwnerShareOverride = { _ in XCTFail(); throw CancellationError() }
+            await assertUnknownRefusal(friendZone, on: session, circles: true)
+            XCTAssertEqual(session.testSettingsSnapshot, second)
+            XCTAssertEqual(store.loadSettings(), second)
+            XCTAssertEqual(firstStore.loadSettings(), first)
+        }
+    }
+
     func testForgedPrefixesAndNestedReservedZoneNamesAreAlwaysRefusedRegardlessOfFlag() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(container)
