@@ -4,7 +4,7 @@ maple 2026-12-28 看过设计页（<https://claude.ai/artifact/Pirs6HKvBTmXVvxRm
 取代 2026-12-25 定的「信纸」。
 选卡片的页面和德语文字，他同一天在决定卡上选了「就按图里这样」（cmsg_012rzeJjXKwq9qxU6pf1fJuK9YPzPi7TnFjc8dwCrdiMUq）；德语六张见 /mnt/project-files/design/share-cards/german.png。
 
-给微信用的新文字和带网页的二维码，他 2026-12-28 16:28 看过图说「可以」（cmsg_015tdHUkRYFe7z8So3mFxjbrPEVPyoCyetjpMpBUFiGDUP）；网页和按钮测好以前先关着（`InvitationPage.address`），发出去的还是上面那种卡片。
+给微信用的新文字和带网页的二维码，他 2026-12-28 16:28 看过图说「可以」（cmsg_015tdHUkRYFe7z8So3mFxjbrPEVPyoCyetjpMpBUFiGDUP）；网页的地址他 2026-12-29 定了用免费的（cmsg_015tdHUkRYFe7z8So3mFxjbrGdpiUP6b6XP7k3HxcYNZBT）。打开以后，六张的小字都以 iphone-invitation-card.page 那一行为准。
 
 <!-- approved: macos/Sources/Moments/Sharing/InvitationCard.swift macos/Sources/Moments/Sharing/InvitationCardView.swift macos/Sources/MomentsPhone/Settings/PhoneInvitationCardPage.swift -->
 
@@ -18,4 +18,4 @@ maple 2026-12-28 看过设计页（<https://claude.ai/artifact/Pirs6HKvBTmXVvxRm
 | iphone-invitation-card.fridge | 发出去的卡片 · 6 冰箱门 | 浅绿冰箱门，黄便条上手写「给你贴了几张」「路过的时候看一眼。」，两张画出来的小照片，右边白纸上是二维码；小字「存到「照片」，按住二维码打开。要先装 Moments。」；没有用户的照片、篇章名和名字；深色里也一样 | 2026-12-28 | /mnt/project-files/design/share-cards/cards/06-fridge.png | — 巡检只截默认的和换过的一张，六张都由单元测试画出来 | `MomentsTests/InvitationCardTests/testTheCodeInTheFinishedPictureIsExactlyTheLink` |
 | iphone-invitation-card.send | 设置 › 共享 · 点「邀请对方…」以后 | 「邀请对方」：先看到整张卡片，大卡片下面一排六张小图，左右滑，点一下就换，选中的外面有强调色圈；每次打开都先选好第一张「纸箱里的猫」，换卡片不换链接；两句小字：「卡片上没有你的照片、篇章名和你的名字。只发给对方一个人：第一个打开的人就会加入。」「对方要在 Mac 上打开的话，把链接也发过去。」「发卡片…」，下面「发链接…」；发完还停在这页 | 2026-12-28 | /mnt/project-files/design/share-cards/pick-iphone.png | 08-10 | — 页面的样子靠巡检站 08-10、08-11 的截图人工比对 |
 | iphone-invitation-card.send-dark | 同一页 · 深色 | 页面用 iPhone 的深色，卡片不变 | 2026-12-25 | /mnt/project-files/design/invite-card/06-letter-send-dark.png | 08-10 | `MomentsPhoneTests/PhoneSharingManageTests/testInvitationCardIsTheSameInDarkMode` |
-| iphone-invitation-card.page | 发出去的卡片 · 六张都一样 · 网页打开以后 | 画和标题不变，小字换成 15 号的「按住二维码，就能看照片。」（散落的照片、门没锁、嘿、冰箱门上分两行）；深棕色二维码里是网页地址和邀请 | 2026-12-28 | /mnt/project-files/design/share-cards/wechat/in-chat.png | — 网页没上线前 App 里看不到，图由单元测试附上 | `MomentsTests/InvitationCardTests/testTheCodeOfAPageCardSurvivesAChatApp` |
+| iphone-invitation-card.page | 发出去的卡片 · 六张都一样 · 网页打开以后 | 画和标题不变，小字换成 15 号的「按住二维码，就能看照片。」（散落的照片、门没锁、嘿、冰箱门上分两行）；深棕色二维码里是网页地址和邀请 | 2026-12-28 | /mnt/project-files/design/share-cards/wechat/in-chat.png | 08-10 | `MomentsTests/InvitationCardTests/testTheCodeOfAPageCardSurvivesAChatApp` |

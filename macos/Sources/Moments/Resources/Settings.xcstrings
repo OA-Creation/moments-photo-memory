@@ -1219,24 +1219,24 @@
         }
       }
     },
-    "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library." : {
+    "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library. The invitation page is on GitHub too. GitHub sees the IP address of anyone who opens it, but not the invitation." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht deine IP-Adresse, aber nichts aus deiner Mediathek."
+            "value" : "Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht deine IP-Adresse, aber nichts aus deiner Mediathek. Auch die Einladungsseite liegt bei GitHub. GitHub sieht die IP-Adresse aller, die sie öffnen, aber nicht die Einladung."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library."
+            "value" : "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library. The invitation page is on GitHub too. GitHub sees the IP address of anyone who opens it, but not the invitation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 地址，看不到你的资料库。"
+            "value" : "Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 地址，看不到你的资料库。邀请网页也放在 GitHub 上。GitHub 会看到打开网页的人的 IP 地址，看不到邀请。"
           }
         }
       }

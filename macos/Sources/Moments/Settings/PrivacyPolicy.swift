@@ -48,7 +48,7 @@ enum PrivacyPolicy {
             ),
             Part(
                 title: String(localized: "Downloads", table: "Settings"),
-                text: String(localized: "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library.", table: "Settings")
+                text: String(localized: "Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library. The invitation page is on GitHub too. GitHub sees the IP address of anyone who opens it, but not the invitation.", table: "Settings")
             ),
             Part(
                 title: String(localized: "Deleting your data", table: "Settings"),
