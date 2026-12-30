@@ -194,8 +194,13 @@ final class FriendTestServer {
     }
 
     private func putShare(_ members: Set<String>) {
-        put(FriendStoredRecord(type: "cloudkit.share", name: Self.shareName, creator: owner, modifier: owner, created: nil,
-                               fields: Self.share(members, tag: nil).fields))
+        var fields = records[Self.shareName]?.record.fields ?? [:]
+        fields.merge(Self.share(members, tag: nil).fields) { $1 }
+        putShare(fields)
+    }
+
+    private func putShare(_ fields: [String: SyncValue]) {
+        put(FriendStoredRecord(type: "cloudkit.share", name: Self.shareName, creator: owner, modifier: owner, created: nil, fields: fields))
     }
 
     private func mayWrite(_ account: String) -> Bool { account == owner || members.contains(account) }
@@ -221,9 +226,20 @@ final class FriendTestServer {
     var takesRequests: Bool { records[Self.shareName]?.record.fields["takesRequests"] != nil }
 
     func allowRequests() {
-        guard var share = records[Self.shareName]?.record else { return }
-        share.fields["takesRequests"] = .string("yes")
-        put(share)
+        guard var fields = records[Self.shareName]?.record.fields else { return }
+        fields["takesRequests"] = .string("yes")
+        putShare(fields)
+    }
+
+    /// Somebody asks with the link. The share changes with it.
+    func ask(_ account: String) {
+        guard takesRequests, !members.contains(account), var fields = records[Self.shareName]?.record.fields else { return }
+        fields["askers"] = .string(Self.names(fields["askers"]).union([account]).sorted().joined(separator: " "))
+        putShare(fields)
+    }
+
+    static func names(_ field: SyncValue?) -> Set<String> {
+        Set((field?.stringValue ?? "").split(separator: " ").map(String.init))
     }
 
     // MARK: Reading

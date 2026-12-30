@@ -75,11 +75,15 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// chapter, it proves that the request landed.
     public let mark: String?
     public let words: [Words]
+    /// The version of the share that an approval quotes. While the share is
+    /// still that one, the approval can land.
+    public let shareVersion: String?
     public internal(set) var phase: Phase
 
     public init(
         _ kind: Kind, in zone: FriendChapterZone, person: String, period: String? = nil, records: [String] = [],
-        writer: Writer? = nil, mark: String? = nil, words: [Words] = [], clearing: [String]? = nil
+        writer: Writer? = nil, mark: String? = nil, words: [Words] = [], clearing: [String]? = nil,
+        shareVersion: String? = nil
     ) {
         id = FriendRecordName.newRandom()
         self.kind = kind
@@ -92,6 +96,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         self.writer = writer
         self.mark = mark
         self.words = words
+        self.shareVersion = shareVersion
         phase = clearing.map(Phase.clearing) ?? .unanswered
     }
 
