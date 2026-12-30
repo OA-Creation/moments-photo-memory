@@ -42,13 +42,29 @@ public struct FriendPost: Equatable, Sendable {
     }
 }
 
+/// How many photos may go out in one post.
+public struct FriendPostLimit: Equatable, Sendable {
+    public let photos: Int
+    public let bytes: Int
+
+    /// The most that was ever sent in one go: 60 pictures, 35 MB, in 330 s,
+    /// from a Mac on a home network (12-30). NOT measured on an iPhone, nor
+    /// with one that gets locked meanwhile.
+    public static let measured = FriendPostLimit(photos: 60, bytes: 35_000_000)
+
+    public func allows(_ pictures: [SyncAssetRef]) -> Bool {
+        pictures.count <= photos && pictures.reduce(0) { $0 + $1.byteCount } <= bytes
+    }
+}
+
 /// Why a post was not sent. Nothing left the device.
 public enum FriendNotSent: Error, Equatable, Sendable {
     /// This person's stay isn't open for posts, or the chapter was read by
     /// somebody else.
     case notOpen
     case empty
-    /// More than one request can hold. Send less at a time.
+    /// More than one request can hold, or more than `FriendPostLimit.measured`.
+    /// Send less at a time.
     case tooMany
     /// The photo was taken out; new words can't go under it.
     case photoGone
@@ -63,6 +79,16 @@ public enum FriendNotSent: Error, Equatable, Sendable {
     /// anything sent with it.
     case editNotAlone
     case wrongAccount
+    /// A ticked text isn't in the offer, or its photo doesn't go along.
+    case notOffered
+    /// A ticked text stands in the chapter already. Show the words anew.
+    case alreadyThere
+    /// One of this person's texts in the chapter couldn't be read just now, so
+    /// nobody can tell what stands there already. Read again.
+    case unread
+    /// The offer isn't the same any more, or couldn't be checked. Show the
+    /// words anew.
+    case wordsChanged
 }
 
 /// One record of a request. Nothing else may be made of it: with
@@ -206,4 +232,12 @@ public enum FriendPostOutcome: Equatable, Sendable {
     case notKnown(mayStillAppear: Bool, why: FriendSendTrouble?)
     /// The account changed meanwhile, or somebody else ended it. Say nothing.
     case outdated
+
+    /// Then the person gets one plain message, and nothing else is done.
+    public var isStorageFull: Bool {
+        switch self {
+        case .notThere(_, let why), .notKnown(_, let why): why == .storageFull
+        case .added, .outdated: false
+        }
+    }
 }

@@ -226,8 +226,8 @@ final class FriendDepartureTests: XCTestCase {
     }
 
     func testOnlyTheRestIsSentAgain() async throws {
-        try await post(anna, photos: 399)
-        try await post(anna, photos: 2)
+        // 401, in posts of the size that may go out.
+        for count in Array(repeating: 60, count: 6) + [41] { try await post(anna, photos: count) }
         clouds[anna]!.deliveries = [.now, .now, .never]
         let outcome = try await leave(anna)
         XCTAssertEqual(outcome, .notKnown(.clearing(left: 1), why: .wait(seconds: 0)))
