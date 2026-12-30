@@ -172,8 +172,10 @@ Recent/DailyReplyDraft.swift
 Settings/PrivacyPolicy.swift
 
 # Sharing
+Sharing/ChapterPictureCopies.swift
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+FriendZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
@@ -191,6 +193,7 @@ Sharing/FriendChapterCloud.swift
 Sharing/FriendChapterCloudSink.swift
 Sharing/FriendDoorCloudKit.swift
 Sharing/FriendLinkCloudKit.swift
+Sharing/FriendSavedPictures.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift
 Sharing/NotificationCategories.swift
