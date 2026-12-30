@@ -157,11 +157,10 @@ final class FriendTakeOutTests: XCTestCase {
         let old = try await seen(anna)
         _ = try await takeOut([ids[0]], as: starter)
         let outcome = try await sender(anna).takeOut(Set(ids), seen: old)
-        // iCloud refused the whole request for the one that was gone.
-        XCTAssertEqual(outcome, .notKnown(left: [ids[1]], why: .gone))
-        let note = try XCTUnwrap(unfinished(anna).first)
-        let again = await sender(anna).finishTakingOut(note)
-        XCTAssertEqual(again, .takenOut)
+        // iCloud refuses the whole request for the one that was gone.
+        XCTAssertEqual(outcome, .takenOut)
+        XCTAssertNil(server.contents[ids[1]])
+        XCTAssertEqual(try unfinished(anna), [])
     }
 
     func testManyGoInSeveralRequestsAndOnlyTheRestIsLeft() async throws {
@@ -203,10 +202,14 @@ final class FriendTakeOutTests: XCTestCase {
 
     // MARK: Taking back a post
 
-    private func unknownPost(_ delivery: Server.Delivery) async throws -> FriendAction {
+    private func unknownPost(_ delivery: Server.Delivery, photos: Int = 0) async throws -> FriendAction {
         let seen = try await seen(anna)
         clouds[anna]!.deliveries = [delivery, .never]
-        let outcome = try await sender(anna).post(FriendPost(words: [.init(writingID: "w", text: "Oh", target: .newInChapter)]), seen: seen)
+        let picture = SyncAssetRef(sha256: "h", byteCount: 1, pixelWidth: 1, pixelHeight: 1)
+        let ids = FriendPhotoID.newGroup(
+            Array(repeating: .undated(added: nil), count: photos), period: try XCTUnwrap(seen.reading.writers[anna]?.period)
+        )
+        let outcome = try await sender(anna).post(FriendPost(photos: ids.map { .init(id: $0, picture: picture) }, words: [.init(writingID: "w", text: "Oh", target: .newInChapter)]), seen: seen)
         XCTAssertEqual(outcome, .notKnown(mayStillAppear: true, why: .wait(seconds: 0)))
         return try XCTUnwrap(unfinished(anna).first)
     }
@@ -221,6 +224,34 @@ final class FriendTakeOutTests: XCTestCase {
             XCTAssertEqual(entries, [])
             XCTAssertEqual(try unfinished(anna), [])
         }
+    }
+
+    func testAPhotoThatCannotBeReadIsTakenBackToo() async throws {
+        let action = try await unknownPost(.answerLost, photos: 2)
+        let photos = action.records.filter { $0.hasPrefix("photo") }
+        clouds[anna]!.unread = Set(photos)
+        let outcome = try await sender(anna).withdraw(action)
+        XCTAssertEqual(outcome, .takenOut)
+        XCTAssertEqual(photos.filter { server.contents[$0] != nil }, [])
+    }
+
+    /// The words are gone and another device posted since, so nothing proves
+    /// any more that the post landed. Its photos stand there all the same.
+    func testPhotosAreTakenBackWhenTheirWordsAreGone() async throws {
+        server.facts.deletingTwiceIsFine = false
+        let action = try await unknownPost(.answerLost, photos: 2)
+        let other = try await seen(anna)
+        let elsewhere = FriendSender(
+            zone: zone(anna), account: anna, journal: FriendJournal(root: root.appendingPathComponent("mac"), accountID: anna),
+            writing: writing(anna), source: clouds[anna]!, sink: clouds[anna]!
+        )
+        _ = try await elsewhere.post(FriendPost(words: [.init(writingID: "m", text: "Mac", target: .newInChapter)]), seen: other)
+        _ = try await takeOut(action.records.filter { $0.hasPrefix("entry") }, as: starter)
+        let outcome = try await sender(anna).withdraw(action)
+        XCTAssertEqual(outcome, .takenOut)
+        let chapter = try await seen(anna).reading
+        XCTAssertEqual(chapter.photos, [])
+        XCTAssertEqual(chapter.entries.map(\.text), ["Mac"])
     }
 
     func testAPostThatMayStillAppearIsNotCalledTakenBack() async throws {

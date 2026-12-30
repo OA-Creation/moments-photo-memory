@@ -42,12 +42,7 @@ extension FriendSender {
         guard names.allSatisfy({ makers[$0] != nil }) else { throw FriendNotTakenOut.notThere }
         let isStarter = zone.database == .privateDatabase && seen.reading.starter == account
         guard isStarter || names.allSatisfy({ makers[$0] == .some(account) }) else { throw FriendNotTakenOut.notYours }
-        guard try await source.account() == account else { throw FriendNotTakenOut.wrongAccount }
-        try Task.checkCancellation()
-
-        let action = FriendAction(.takeOut, in: zone, person: account, clearing: names.sorted())
-        try journal.begin(action)
-        return await finishTakingOut(action)
+        return try await takeOut(named: Array(names))
     }
 
     /// Goes on with a take-out that is still in the journal, after a restart
@@ -59,25 +54,32 @@ extension FriendSender {
         defer { busy.remove(action.id) }
         var action = action, left = targets, why: FriendSendTrouble?
         do {
-            for start in stride(from: 0, to: targets.count, by: Self.mostRecords) {
-                let part = Array(targets[start..<min(start + Self.mostRecords, targets.count)])
-                try Task.checkCancellation()
-                let request = try sink.request([], deleting: part)
-                guard try await journal.waiting(for: action, { try await source.account() }) == account else {
-                    throw FriendSendTrouble.wrongAccount
+            // One that was gone already can hold up the others, so the rest is
+            // sent a second time.
+            for _ in 0..<2 where !left.isEmpty {
+                why = nil
+                let round = left
+                for start in stride(from: 0, to: round.count, by: Self.mostRecords) {
+                    let part = Array(round[start..<min(start + Self.mostRecords, round.count)])
+                    try Task.checkCancellation()
+                    let request = try sink.request([], deleting: part)
+                    guard try await journal.waiting(for: action, { try await source.account() }) == account else {
+                        throw FriendSendTrouble.wrongAccount
+                    }
+                    let answer = try await journal.waiting(for: action) { await sink.send(request) }
+                    let gone = Set(part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) })
+                    left.removeAll(where: gone.contains)
+                    action = try journal.advance(action, to: .clearing(left))
+                    if gone.count < part.count { why = .telling([why, answer.trouble].compactMap { $0 }) }
                 }
-                let answer = try await journal.waiting(for: action) { await sink.send(request) }
-                let gone = part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) }
-                left.removeAll(where: Set(gone).contains)
-                action = try journal.advance(action, to: .clearing(left))
-                if gone.count < part.count { why = .telling([why, answer.trouble].compactMap { $0 }) }
-            }
-            if !left.isEmpty {
-                // An answer got lost, or one refusal held up the others.
+                guard !left.isEmpty else { break }
                 let reader = FriendChapterReader(zone: zone, account: account, source: source)
-                let there = Self.makers(in: try await journal.waiting(for: action) { try await reader.read() }.reading)
-                left.removeAll { there[$0] == nil }
+                let chapter = try await journal.waiting(for: action) { try await reader.read() }.reading
+                // By every name in it, also of what couldn't be read.
+                let there = Self.names(in: chapter)
+                left.removeAll { !there.contains($0) }
                 action = try journal.advance(action, to: .clearing(left))
+                guard why == .gone else { break }
             }
             guard left.isEmpty else { return .notKnown(left: Set(left), why: why) }
             try? journal.end(action)
@@ -89,21 +91,28 @@ extension FriendSender {
     }
 
     /// Takes back a new post whose end isn't known: first it is made sure
-    /// that it can't land any more, then whatever of it did is deleted.
+    /// that it can't land any more, then whatever of it did is deleted. If it
+    /// throws, the post may stand in the chapter, to be taken out there.
     public func withdraw(_ action: FriendAction) async throws -> FriendTakeOutOutcome {
         guard !action.isEdit else { throw FriendNotTakenOut.isEdit }
         switch await finish(action) {
         case .outdated: return .outdated
-        case .notThere: return .takenOut
+        case .notThere(wasNever: true, _): return .takenOut
         case .notKnown(_, let why): return .mayStillAppear(why: why)
-        case .added:
-            // From here on it is an ordinary post: whatever fails now, it
-            // stands in the chapter and can be taken out there.
-            let chapter = try await FriendChapterReader(zone: zone, account: account, source: source).read()
-            let makers = Self.makers(in: chapter.reading)
-            let names = Set(action.records.filter { makers[$0] == .some(account) })
-            return names.isEmpty ? .takenOut : try await takeOut(names, seen: chapter)
+        case .added, .notThere:
+            // Also when it seems to be gone: a part of it may stand there. By
+            // their names, which this post alone was given, so it doesn't
+            // matter what a read could make of them.
+            return try await takeOut(named: action.records)
         }
+    }
+
+    private func takeOut(named names: [String]) async throws -> FriendTakeOutOutcome {
+        guard try await source.account() == account else { throw FriendNotTakenOut.wrongAccount }
+        try Task.checkCancellation()
+        let action = FriendAction(.takeOut, in: zone, person: account, clearing: names.sorted())
+        try journal.begin(action)
+        return await finishTakingOut(action)
     }
 
     /// Photos and entries with the account that made them, also those that

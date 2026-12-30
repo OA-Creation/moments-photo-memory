@@ -143,7 +143,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
         }
     }
 
-    private static func names(in chapter: FriendChapterReading) -> Set<String> {
+    static func names(in chapter: FriendChapterReading) -> Set<String> {
         Set(chapter.photos.map(\.id.name) + chapter.entries.map(\.name) + chapter.unavailable.map(\.name))
     }
 
