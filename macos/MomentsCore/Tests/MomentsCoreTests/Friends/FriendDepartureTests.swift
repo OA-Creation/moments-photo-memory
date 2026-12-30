@@ -133,7 +133,7 @@ final class FriendDepartureTests: XCTestCase {
         XCTAssertEqual(empty, .done(unclear: 0))
         server.send(.init(sender: starter, deletes: [recordName(ben)]))
         let none = try await leave(ben)
-        XCTAssertEqual(none, .done(unclear: 0))
+        XCTAssertEqual(none, .out)
         XCTAssertEqual(server.members, [])
     }
 
@@ -205,7 +205,7 @@ final class FriendDepartureTests: XCTestCase {
                     // With the record closed it can't tell whether they came
                     // back, so they are asked once more.
                     if (delivery, step) == (.answerLost, 2) || (delivery, step) == (.never, 3) {
-                        XCTAssertEqual(outcome, .stillIn)
+                        XCTAssertEqual(outcome, .stillIn(unclear: 0))
                         outcome = try await leave(anna)
                     }
                     XCTAssertEqual(outcome, .done(unclear: 0), "\(delivery) \(step)")
@@ -480,7 +480,7 @@ final class FriendDepartureTests: XCTestCase {
             server.remove(anna)
             server.add(anna)
             let outcome = try await finish(anna)
-            XCTAssertEqual(outcome, .stillIn, "\(phase)")
+            XCTAssertEqual(outcome, .stillIn(unclear: 0), "\(phase)")
             XCTAssertEqual(server.members, [anna, ben])
             XCTAssertEqual(try unfinished(anna), [])
         }
@@ -525,5 +525,27 @@ final class FriendDepartureTests: XCTestCase {
         XCTAssertEqual(photos(of: anna), [])
         XCTAssertEqual(writing(anna)?.state, .closed(.removed))
         XCTAssertEqual(server.members, [ben])
+    }
+
+    /// Leaving by oneself never turns into having been removed.
+    func testCloseIsOnlyForAnOpenStay() async throws {
+        _ = try await leave(anna)
+        let door = door(), view = try await door.look()
+        do {
+            _ = try await door.close(anna, seen: view, then: departure(starter))
+            XCTFail("Closed")
+        } catch { XCTAssertEqual(error as? FriendNotLeft, .nothingToDo) }
+        XCTAssertEqual(writing(anna)?.state, .closed(.left))
+    }
+
+    /// Out before the app was opened again: it can't look any more.
+    func testOutUnheardSaysNothingAboutWhatIsLeft() async throws {
+        try await post(anna, photos: 1)
+        clouds[anna]!.deliveries = [.now, .now, .now, .never]
+        _ = try await leave(anna)
+        server.remove(anna)
+        let outcome = try await finish(anna)
+        XCTAssertEqual(outcome, .out)
+        XCTAssertEqual(try unfinished(anna), [])
     }
 }

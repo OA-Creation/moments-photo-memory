@@ -32,7 +32,7 @@ public enum FriendDepartureOutcome: Equatable, Sendable {
     /// or in again: iCloud lets them back with the old link, and from here
     /// both look the same. Nobody is put out for an old wish; ask them, then
     /// `leave` with a new look.
-    case stillIn
+    case stillIn(unclear: Int)
     /// Something else came first, such as a post from another device, another
     /// stay, or another change of the list of people. Look again and ask again.
     case changed
@@ -89,7 +89,8 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
             try await checkAccount()
             let now = try await FriendChapterReader(zone: zone, account: account, source: source).read()
             guard try writer(of: account, in: now) == nil else { return .changed }
-            // Without a record there is only the way out.
+            // Without a record there is only the way out. One made after this
+            // read can't be seen, so it doesn't say that nothing is left.
             return try await withoutNote { try await self.goOut() }
         }
         return try await begin(.leave, of: account, writer)
@@ -190,8 +191,10 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
         let chapter: FriendWholeChapter
         do { chapter = try await read(action) } catch FriendReadFailure.notThere where !isStarter {
             guard try await isSameAccount(action) else { throw FriendSendTrouble.wrongAccount }
-            // Out, by an earlier try or by the starter. The photos went before.
-            return done(action, unclear: 0)
+            // By an earlier try or by the starter. The chosen photos went
+            // before; whether there were unclear ones can't be seen any more.
+            _ = done(action, unclear: 0)
+            return .out
         }
         guard let writing = chapter.reading.writers[action.person], let period = action.period else {
             return .notKnown(.leaving, why: nil)
@@ -212,7 +215,7 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
             guard answer.records[writerName(action.person)] == .saved else { return .notKnown(.leaving, why: answer.trouble) }
         } else if !isStarter, !isAskedNow {
             try? journal.end(action)
-            return .stillIn
+            return .stillIn(unclear: photos.unclear.count)
         }
         if !isStarter, let left = try await journal.waiting(for: action, { try await goOut() }) { return left }
         return done(action, unclear: photos.unclear.count)
@@ -238,7 +241,7 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
 
     /// Without a note, trying again by hand is all there is.
     private func withoutNote(_ work: () async throws -> FriendDepartureOutcome?) async throws -> FriendDepartureOutcome {
-        do { return try await work() ?? .done(unclear: 0) } catch {
+        do { return try await work() ?? .out } catch {
             guard journal.isOpen, let trouble = FriendSendTrouble(error) else { return .outdated }
             return .notKnown(.leaving, why: trouble)
         }
@@ -375,7 +378,7 @@ extension FriendDoor {
             throw FriendNotLeft.lookAgain
         }
         guard let writer = try view.chapter.writer(of: person, zoneName: zone.zoneName), let before = writer.writing,
-              let next = before.after(.remove, by: account, writer: person, starter: account) else { throw FriendNotLeft.nothingToDo }
+              before.state == .open, let next = before.after(.remove, by: account, writer: person, starter: account) else { throw FriendNotLeft.nothingToDo }
         _ = try claim(view)
         let request = try cloud.request([save(next, of: person, over: writer.systemFields)])
         return try await end(person, writer, before, next, request, departure)
