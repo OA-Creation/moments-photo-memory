@@ -9,7 +9,7 @@ struct FriendLinkCloudKit: FriendLinkCloud {
     let container: CKContainer
 
     var canAsk: Bool {
-        if #available(macOS 26.0, iOS 26.0, *) { return true }
+        if #available(macOS 26.0, iOS 26.0, *) { return FriendChapterFlag.isEnabled }
         return false
     }
 
@@ -60,7 +60,7 @@ struct FriendLinkCloudKit: FriendLinkCloud {
     /// Measured (12-30): iCloud answers yes also for a chapter that was
     /// stopped. Both the link's own answer and the whole one must be yes.
     func ask(with link: FriendChapterLink) async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         let own = OSAllocatedUnfairLock<FriendAnswer.Record?>(initialState: nil)
         let operation = CKShareRequestAccessOperation(shareURLs: [link.url])
         operation.qualityOfService = .userInitiated

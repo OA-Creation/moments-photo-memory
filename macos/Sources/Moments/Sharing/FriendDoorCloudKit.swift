@@ -20,12 +20,12 @@ struct FriendDoorCloudKit: FriendDoorCloud {
     }
 
     var canTakeRequests: Bool {
-        if #available(macOS 26.0, iOS 26.0, *) { return true }
+        if #available(macOS 26.0, iOS 26.0, *) { return FriendChapterFlag.isEnabled }
         return false
     }
 
     func people() async throws -> FriendPeople<CKShare> {
-        guard #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         do {
             let id = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
             guard let share = try await container.privateCloudDatabase.record(for: id) as? CKShare,
@@ -63,7 +63,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
     }
 
     func approval(of asker: FriendAsker, in share: CKShare, saving writer: FriendSave?) async throws -> [CKRecord] {
-        guard #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         let records = try FriendChapterCloudSink.records(
             [writer].compactMap { $0 }, in: share.recordID.zoneID, account: account, pictureFile: { _ in nil }
         )
@@ -82,7 +82,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
     }
 
     func refusal(of asker: FriendAsker, in share: CKShare) throws -> [CKRecord] {
-        guard #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
+        guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         share.denyRequesters([try Self.requester(asker, in: share, me: account)])
         return [share]
     }
