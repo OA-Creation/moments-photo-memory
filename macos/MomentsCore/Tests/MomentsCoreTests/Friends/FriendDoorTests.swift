@@ -321,4 +321,27 @@ final class FriendDoorTests: XCTestCase {
         XCTAssertEqual(outcome, .notDone(why: .conflict))
         XCTAssertEqual(writing(ben)?.state, .closed(.removed))
     }
+
+    /// iCloud took one half of a yes, as it did (12-30) with two spellings of
+    /// the zone in one request. The list decides whether they are in.
+    func testHalfAYesIsToldAsItIs() async throws {
+        server.facts.isAtomic = false
+        let door = door(), old = try await door.look()
+        server.ask(ben)
+        let recordOnly = try await door.approve(asker(anna, in: old), seen: old)
+        XCTAssertEqual(server.members, [])
+        XCTAssertEqual(writing(anna)?.state, .open)
+        XCTAssertEqual(recordOnly, .notDone(why: .conflict))
+        XCTAssertEqual(try unfinished, [])
+
+        put(ben, .removed())
+        let view = try await door.look()
+        put(ben, .removed())
+        let shareOnly = try await door.approve(asker(ben, in: view), seen: view)
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(shareOnly, .done, "They are in; the record is made like any missing one")
+        XCTAssertEqual(try unfinished, [])
+        _ = try await door.admitMembers(seen: door.look())
+        XCTAssertEqual(writing(ben)?.state, .open)
+    }
 }

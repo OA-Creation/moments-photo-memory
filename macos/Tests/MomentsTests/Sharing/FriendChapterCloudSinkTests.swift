@@ -71,6 +71,18 @@ final class FriendChapterCloudSinkTests: XCTestCase {
         }
     }
 
+    /// iCloud takes such a request apart, and still calls it a success.
+    func testTwoSpellingsAreNeverSentTogether() throws {
+        let own = CKRecordZone.ID(zoneName: zoneID.zoneName, ownerName: CKCurrentUserDefaultName)
+        let share = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: own)
+        XCTAssertNoThrow(try Sink.checkOneZone([share, CKRecord.ID(recordName: "writer1_a", zoneID: own)]))
+        XCTAssertThrowsError(try Sink.checkOneZone([share, id("writer1_a")])) {
+            XCTAssertEqual($0 as? FriendSendTrouble, .other("zone spelling"))
+        }
+        let zone = try XCTUnwrap(FriendChapterZone(zoneName: zoneID.zoneName, zoneOwnerName: "_starter", database: .privateDatabase))
+        XCTAssertEqual(zone.cloudID, own)
+    }
+
     func testAnswersAreJoinedPerRecord() {
         let partial = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [
             id("a"): CKError(.serverRecordChanged), id("b"): CKError(.batchRequestFailed)

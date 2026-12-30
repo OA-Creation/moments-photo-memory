@@ -25,6 +25,14 @@ public struct FriendChapterZone: Hashable, Sendable {
         self.database = database
     }
 
+    /// The owner as iCloud is to be asked for the zone. Whoever is signed in
+    /// is called by the placeholder there: under the account's own name
+    /// CloudKit gives the share another spelling than the records, and splits
+    /// a request that has both (measured 12-30).
+    public var cloudOwnerName: String {
+        database == .privateDatabase ? FriendWriting.currentUser : zoneOwnerName
+    }
+
     public enum NameKind: Equatable, Sendable {
         case current
         case unsupportedVersion

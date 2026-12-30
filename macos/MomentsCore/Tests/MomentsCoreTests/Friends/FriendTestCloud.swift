@@ -70,7 +70,9 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
         case .done: for save in saves { answer.records[save.name] = .saved }
         case .unknown: answer.whole = .wait(seconds: 0)
         case .refused(let why):
-            for save in saves {
+            // Without all or nothing, what isn't refused was taken.
+            for save in saves where why[save.name] == nil && !server.facts.isAtomic { answer.records[save.name] = .saved }
+            for save in saves where answer.records[save.name] == nil {
                 let trouble: FriendSendTrouble = switch why[save.name] {
                 case .conflict: .conflict
                 case .gone: .gone

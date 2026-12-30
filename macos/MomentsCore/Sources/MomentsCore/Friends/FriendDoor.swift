@@ -190,7 +190,7 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
                 try? journal.end(action)
                 return .done
             }
-            return await finish(action, isUsedUp: answer.records[save.name] == .refused(.conflict), first: answer.trouble)
+            return await finish(action, after: answer)
         } catch {
             guard let trouble = FriendSendTrouble(error) else { return .outdated }
             return .notKnown(why: trouble)
@@ -229,7 +229,7 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
     /// Sends nothing.
     public func finish(_ action: FriendAction) async -> FriendDoorOutcome {
         guard action.kind == .approve, action.zone == zone else { return .outdated }
-        return await finish(action, isUsedUp: false, first: nil)
+        return await finish(action, after: nil)
     }
 
     /// Whether the list of people is still the one of that look, so that the
@@ -244,13 +244,19 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
 
     // MARK: Steps
 
-    private func finish(_ action: FriendAction, isUsedUp: Bool, first: FriendSendTrouble?) async -> FriendDoorOutcome {
+    private func finish(_ action: FriendAction, after answer: FriendAnswer?) async -> FriendDoorOutcome {
+        let first = answer?.trouble
+        let share = answer?.records[FriendRecordName.share], record = answer?.records[action.records.first ?? ""]
+        let isUsedUp = [share, record].contains(.refused(.conflict))
         do {
             let view = try await journal.waiting(for: action) { try await look() }
             let person = action.person
             let writing = view.chapter.reading.writers[person]
             let isMember = view.people.members.contains { $0.account == person && $0.isIn }
-            if writing?.mark == action.mark || (isMember && writing?.state == .open) {
+            // iCloud should never take one half alone. If it did, the list
+            // decides: `admitMembers` makes a record that is missing.
+            let isShareRefused = if case .refused? = share { true } else { false }
+            if writing?.mark == action.mark && !isShareRefused || isMember && (writing?.state == .open || share == .saved && isUsedUp) {
                 try? journal.end(action)
                 return .done
             }
