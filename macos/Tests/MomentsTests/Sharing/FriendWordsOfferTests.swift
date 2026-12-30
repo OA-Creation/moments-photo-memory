@@ -199,7 +199,7 @@ final class FriendWordsOfferTests: XCTestCase {
     private let zone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
     private let key = SyncRecordKey(.trip, "chapter")
     private let nameKey = Data(repeating: 0x33, count: 32)
-    private var name: String { OwnZoneRecordName.make(type: .trip, wireID: "chapter", key: nameKey) }
+    private var tripRecord: String { OwnZoneRecordName.make(type: .trip, wireID: "chapter", key: nameKey) }
 
     private func tagged(_ tag: String, _ name: String) throws -> CKRecord {
         let base = CKRecord(recordType: "OwnTrip", recordID: CKRecord.ID(recordName: name, zoneID: zone))
@@ -225,14 +225,14 @@ final class FriendWordsOfferTests: XCTestCase {
         await engine.start()
         let store = await engine.testStateStore(for: .own)
         let record = SyncRecord(type: .trip, id: "chapter", fields: ["name": .string("Synthetic"), "updatedAt": .date(t0)])
-        try XCTUnwrap(store).setBase(record, recordName: name, systemFields: nil, recordChangeTag: "one")
+        try XCTUnwrap(store).setBase(record, recordName: tripRecord, systemFields: nil, recordChangeTag: "one")
         await engine.testMarkZoneComplete(for: .own)
         return engine
     }
 
     func testTheReadComparesWithICloud() async throws {
         let cases: [(CKRecord?, FriendWordsRead.Answer)] = [
-            (try tagged("one", name), .same), (try tagged("two", name), .changed), (nil, .gone)
+            (try tagged("one", tripRecord), .same), (try tagged("two", tripRecord), .changed), (nil, .gone)
         ]
         for (record, expected) in cases {
             let engine = try await engine(FakeCloudSyncBackend(initialZones: [zone], initialRecords: record.map { [$0] } ?? []))
@@ -242,7 +242,7 @@ final class FriendWordsOfferTests: XCTestCase {
             XCTAssertEqual(zones.first?.isOwn, true)
             XCTAssertEqual(zones.first?.records, [key: expected])
         }
-        let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [try tagged("one", name)])
+        let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [try tagged("one", tripRecord)])
         fake.omitPointReads(true)
         let silent = try await engine(fake)
         let zones = await silent.readForFriendWords([key]) { _ in .init() }
@@ -250,7 +250,7 @@ final class FriendWordsOfferTests: XCTestCase {
     }
 
     func testNewsLeavesTheReadIncomplete() async throws {
-        let known = try tagged("one", name), changed = try tagged("two", name)
+        let known = try tagged("one", tripRecord), changed = try tagged("two", tripRecord)
         let unknown = try tagged("one", OwnZoneRecordName.make(type: .trip, wireID: "unheard", key: nameKey))
         let cases: [(String, CloudSyncEngine.ZoneNews?, Bool)] = [
             ("nothing", .init(), true),
@@ -270,7 +270,7 @@ final class FriendWordsOfferTests: XCTestCase {
     }
 
     func testAFailedReadIsNotComplete() async throws {
-        let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [try tagged("one", name)])
+        let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [try tagged("one", tripRecord)])
         let engine = try await engine(fake)
         let offline = await engine.readForFriendWords([key]) { _ in throw CKError(.networkFailure) }
         XCTAssertEqual(offline.map(\.isComplete), [false])
