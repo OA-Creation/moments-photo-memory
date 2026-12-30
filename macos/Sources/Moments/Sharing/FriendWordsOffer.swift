@@ -11,6 +11,8 @@ struct FriendWordsOffer {
     let container: ModelContainer
     let chapterID: String
     let photoIDs: [String]
+    /// For a chapter that is shared already, by whoever brings the words.
+    var isBringing = false
     /// Asked anew each time (``LibraryAccounts``).
     let history: () -> FriendChapterWords.AccountHistory
     /// Reads iCloud (`SharingController.readForFriendWords`); nil if that
@@ -145,7 +147,7 @@ struct FriendWordsOffer {
         return FriendChapterWords(
             chapterID: chapterID, starterID: MomentsAccount.localID, onlyCurrentAccount: history(),
             photos: photos, notePhotos: Dictionary(rows.notes.map { ($0.id, $0.mediaID) }, uniquingKeysWith: { first, _ in first }),
-            candidates: candidates
+            candidates: candidates, isBringing: isBringing
         )
     }
 

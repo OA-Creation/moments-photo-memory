@@ -82,6 +82,19 @@ final class FriendWordsOfferTests: XCTestCase {
         XCTAssertEqual(reasons.map(\.reason), [.notOwn])
     }
 
+    /// The partner's photo may stand in the chapter that the words go to.
+    func testWordsUnderThePartnersPhotoAreOfferedOnlyForBringing() async throws {
+        photo.ownerAccountID = "_partner"
+        try context.save()
+        let ordinary = await offer { Self.clear($0) }.make()
+        XCTAssertEqual(texts(ordinary), ["about it"])
+        var bringing: FriendWordsOffer = offer { Self.clear($0) }
+        bringing.isBringing = true
+        let words = await bringing.make()
+        XCTAssertEqual(texts(words), ["mine", "a comment", "about it"])
+        XCTAssertEqual(words?.photos.map(\.photo.isOwn), [false])
+    }
+
     func testWithoutACompleteReadNothingIsOffered() async {
         let none = await offer { _ in nil }.make()
         XCTAssertNil(none)
