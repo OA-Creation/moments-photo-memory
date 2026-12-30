@@ -939,7 +939,7 @@ final class PhoneSession {
 
     static func outcome(of route: SharingController.AcceptRouteOutcome?, sharing: SharingController) -> AcceptOutcome {
         switch route {
-        case .ownInvitation?, .refusedWhileOwner?:
+        case .ownInvitation?, .refusedWhileOwner?, .handedToFriends?:
             // Nothing to join or to wait for. Why a link was refused is told by
             // `sharing.joining` alone, which ends with the own share.
             return .unavailable

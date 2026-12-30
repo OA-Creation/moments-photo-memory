@@ -226,6 +226,39 @@ final class FriendDoorTests: XCTestCase {
         }
     }
 
+    /// They left without having posted, for example in the system settings.
+    func testAnUnusedStayIsReplaced() async throws {
+        let old = FriendWriting.admitted()
+        put(anna, old)
+        let outcome = try await approve(anna)
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(writing(anna)?.state, .open)
+        XCTAssertNotEqual(writing(anna)?.period, old.period)
+    }
+
+    func testAMemberGetsTheMissingRecordOnce() async throws {
+        cloud.hidesAccounts = true
+        _ = try await approve(anna)
+        let left = FriendWriting(state: .closed(.left), period: FriendRecordName.newRandom(), isUsed: true)
+        put(ben, left)
+        server.add(ben)
+        let door = door()
+        let hidden = try await door.admitMembers(seen: door.look())
+        XCTAssertEqual(hidden, .done)
+        XCTAssertNil(writing(anna))
+        cloud.hidesAccounts = false
+        let view = try await door.look()
+        let first = try await door.admitMembers(seen: view)
+        XCTAssertEqual(first, .done)
+        let made = writing(anna)
+        XCTAssertEqual(made?.state, .open)
+        XCTAssertEqual(writing(ben), left)
+        // The other Mac does the same.
+        let second = try await door.admitMembers(seen: view)
+        XCTAssertEqual(second, .notDone(why: .conflict))
+        XCTAssertEqual(writing(anna), made)
+    }
+
     func testSomebodyWithoutAnAccountGetsInWithoutARecord() async throws {
         cloud.hidesAccounts = true
         let outcome = try await approve(anna)
