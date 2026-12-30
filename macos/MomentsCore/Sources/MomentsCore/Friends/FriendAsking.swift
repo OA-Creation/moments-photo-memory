@@ -155,6 +155,9 @@ public final class FriendRequestNotes {
         }
     }
 
+    /// When the chapter behind this link is there.
+    public func forget(_ link: FriendChapterLink) throws { try forget(link.fingerprint) }
+
     func save(_ note: FriendRequestNote) throws {
         try attempt {
             try FriendJournal.keepOutOfBackups(folder)
