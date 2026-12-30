@@ -91,7 +91,7 @@ public final class FriendEntering<Cloud: FriendLinkCloud, Source: FriendChapterS
     }
 
     private func speaking(_ work: () async throws -> FriendEntry) async -> FriendEntry {
-        do { return try await work() } catch FriendSendTrouble.gone { return .leadsNowhere } catch {
+        do { return try await work() } catch FriendSendTrouble.gone { return isOpen ? .leadsNowhere : .outdated } catch {
             guard isOpen, let trouble = FriendSendTrouble(error) else { return .outdated }
             return .notKnown(why: trouble)
         }
