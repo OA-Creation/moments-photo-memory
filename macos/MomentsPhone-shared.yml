@@ -140,6 +140,7 @@ targets:
       - path: Sources/Moments/Sharing/DailySendQueue.swift
       - path: Sources/Moments/Sharing/DailySentPhotos.swift
       - path: Sources/Moments/Sharing/FriendChapterCloud.swift
+      - path: Sources/Moments/Sharing/FriendChapterCloudSink.swift
       - path: Sources/Moments/Sharing/InvitationCard.swift
       - path: Sources/Moments/Sharing/InvitationCardView.swift
       - path: Sources/Moments/Sharing/NotificationCategories.swift
