@@ -24,13 +24,16 @@ public struct FriendAsker: Equatable, Sendable, Identifiable, CustomStringConver
 }
 
 /// Somebody in the share besides the starter. To show, as `FriendAsker`.
-public struct FriendMember: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct FriendMember: Equatable, Sendable, Identifiable, CustomStringConvertible, CustomDebugStringConvertible {
+    /// Only for the look it came with.
+    public let id: Int
     public let account: String?
     public let name: String?
     /// They can read the chapter. If false, they left, or have yet to come.
     public let isIn: Bool
 
-    public init(account: String?, name: String?, isIn: Bool) {
+    public init(id: Int, account: String?, name: String?, isIn: Bool) {
+        self.id = id
         self.account = account
         self.name = name
         self.isIn = isIn
@@ -73,6 +76,9 @@ public protocol FriendDoorCloud {
     /// Nothing is sent yet.
     func approval(of asker: FriendAsker, in share: Share, saving writer: FriendSave?) async throws -> Request
     func refusal(of asker: FriendAsker, in share: Share) throws -> Request
+    /// Takes this person out of the share and saves their writer's record
+    /// with it, all or nothing.
+    func removal(of member: FriendMember, in share: Share, saving writer: FriendSave?) throws -> Request
     /// Without the share.
     func request(_ saves: [FriendSave]) throws -> Request
 
@@ -125,9 +131,9 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
 
     public let zone: FriendChapterZone
     public let account: String
-    private let journal: FriendJournal
-    private let source: Source
-    private let cloud: Cloud
+    let journal: FriendJournal
+    let source: Source
+    let cloud: Cloud
     private var used: Set<UUID> = []
 
     /// - Parameter account: the verified account that `journal` was opened for.
@@ -247,7 +253,7 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
 
     /// For what has no note: a refusal leaves nothing behind that would have
     /// to be found out later.
-    private func answer(to request: Cloud.Request, for names: [String]) async -> FriendDoorOutcome {
+    func answer(to request: Cloud.Request, for names: [String]) async -> FriendDoorOutcome {
         let answer = await cloud.send(request)
         guard journal.isOpen else { return .outdated }
         if answer.saved(all: names) { return .done }
@@ -260,22 +266,24 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
     }
 
     private func check(_ asker: FriendAsker, in view: View) throws {
-        guard !used.contains(view.id), view.people.askers.contains(asker) else { throw FriendNotAnswered.lookAgain }
+        guard isUnused(view), view.people.askers.contains(asker) else { throw FriendNotAnswered.lookAgain }
     }
 
     private func checkAccount() async throws {
         guard journal.isOpen, try await source.account() == account, journal.isOpen else { throw FriendNotAnswered.wrongAccount }
     }
 
+    func isUnused(_ view: View) -> Bool { !used.contains(view.id) }
+
     /// The share, for one answer. CloudKit's share is changed in place, so
     /// after a try that failed it could still hold the first person when the
     /// next one is let in.
-    private func claim(_ view: View) throws -> Cloud.Share {
+    func claim(_ view: View) throws -> Cloud.Share {
         guard used.insert(view.id).inserted else { throw FriendNotAnswered.lookAgain }
         return view.people.share
     }
 
-    private func beforeSending() async throws {
+    func beforeSending() async throws {
         try await checkAccount()
         try Task.checkCancellation()
     }
