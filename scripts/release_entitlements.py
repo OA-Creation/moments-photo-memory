@@ -5,7 +5,9 @@ The app may only make a link that lets one person in, without knowing their
 Apple account, when it is signed with
 `com.apple.developer.icloud-extended-share-access` = InProcessOneTimeLinks and
 its provisioning profile allows that. Without it the app still builds, and the
-partner cannot join: nobody would notice before the invitation fails.
+partner cannot join: nobody would notice before the invitation fails. The same
+key's InProcessShareAccessRequests lets a chapter for friends take requests to
+join; without it CloudKit ends the app there.
 
 The app's own entitlements file decides. When it asks for the key, the profile
 must allow it (checked before the build) and the signed app must carry it
