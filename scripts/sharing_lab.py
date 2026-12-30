@@ -242,7 +242,7 @@ def _redact(args: dict) -> dict:
 
 
 class Redactor:
-    """Takes a sign-in name (email address or phone number) out of text:
+    """Takes an account (email address, phone number or record ID) out of text:
     as written, in any letter case, and a phone number's digits with any
     spacing (the full number, and its last ten digits without the country
     code). Apple's error messages and the app's log may quote it."""
@@ -254,6 +254,11 @@ class Redactor:
             if len(value) < 3:
                 continue
             patterns.add(re.escape(value))
+            if value.startswith("userRecordID:"):  # CloudKit quotes the bare ID.
+                bare = value.removeprefix("userRecordID:")
+                if len(bare) >= 3:
+                    patterns.add(re.escape(bare))
+                continue
             digits = "".join(ch for ch in value if ch.isdigit())
             if "@" not in value and len(digits) >= 6:
                 for run_ in {digits, digits[-10:]}:

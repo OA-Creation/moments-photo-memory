@@ -4758,10 +4758,7 @@ extension SharingController {
 
     private func labAddParticipant(account: String, to initialShare: CKShare, in cloud: CKContainer) async throws -> URL {
         var share = initialShare
-        let userRecordPrefix = "userRecordID:"
-        let userRecordID = account.hasPrefix(userRecordPrefix)
-            ? String(account.dropFirst(userRecordPrefix.count))
-            : nil
+        let userRecordID = Self.labUserRecordID(account)
         let isEmail = userRecordID == nil && account.contains("@")
         let wanted = isEmail ? account.lowercased() : Self.labDigits(account)
         let alreadyIn = share.participants.contains { participant in
@@ -4775,20 +4772,31 @@ extension SharingController {
                 : lookup.phoneNumber.map(Self.labDigits) == wanted
         }
         if !alreadyIn {
-            let participant: CKShare.Participant
-            if let userRecordID {
-                participant = try await cloud.shareParticipant(forUserRecordID: CKRecord.ID(recordName: userRecordID))
-            } else if isEmail {
-                participant = try await cloud.shareParticipant(forEmailAddress: account)
-            } else {
-                participant = try await cloud.shareParticipant(forPhoneNumber: account)
-            }
+            let participant = try await Self.labParticipant(account: account, in: cloud)
             participant.permission = .readWrite
             share.addParticipant(participant)
             share = try await saveShare(share, in: cloud)
         }
         guard let url = share.url else { throw SharingError.notReady }
         return url
+    }
+
+    /// The person behind an account as the lab's config writes it:
+    /// `userRecordID:…`, an email address or a phone number. Every lab
+    /// invitation asks here: a record ID looked up as a phone number is found
+    /// as nobody, and the person can't accept (33).
+    static func labParticipant(account: String, in cloud: CKContainer) async throws -> CKShare.Participant {
+        if let userRecordID = labUserRecordID(account) {
+            return try await cloud.shareParticipant(forUserRecordID: CKRecord.ID(recordName: userRecordID))
+        }
+        return account.contains("@")
+            ? try await cloud.shareParticipant(forEmailAddress: account)
+            : try await cloud.shareParticipant(forPhoneNumber: account)
+    }
+
+    nonisolated private static func labUserRecordID(_ account: String) -> String? {
+        let prefix = "userRecordID:"
+        return account.hasPrefix(prefix) ? String(account.dropFirst(prefix.count)) : nil
     }
 
     nonisolated private static func labDigits(_ phone: String) -> String {

@@ -2003,6 +2003,11 @@ class RedactorTests(unittest.TestCase):
         self.assertEqual(redactor.text('PARTNER@EXAMPLE.INVALID and partner@example.invalid'),
                          '<redacted> and <redacted>')
 
+    def test_a_record_id_with_and_without_its_prefix(self):
+        redactor = lab.Redactor('userRecordID:_0ab1synthetic2')
+        self.assertEqual(redactor.text('userRecordID:_0ab1synthetic2, <CKRecordID: _0ab1synthetic2>'),
+                         '<redacted>, <CKRecordID: <redacted>>')
+
 
 class DeviceTests(unittest.TestCase):
     def test_no_answer_times_out_with_the_operation_named(self):

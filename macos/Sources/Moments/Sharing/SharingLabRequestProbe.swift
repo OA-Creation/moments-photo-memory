@@ -77,8 +77,9 @@ struct SharingLabRequestProbe {
 
     /// A chapter with one word in it, shared with nobody. `requests` says
     /// whether the share lets people ask. Apple: only the owner may set that,
-    /// CloudKit throws for others. On a share never saved it ended the app
-    /// (12-30), so `order` says which copy it is set on: the one iCloud
+    /// CloudKit throws for others. Without `InProcessShareAccessRequests` in
+    /// the entitlements CloudKit ends the app here (12-30), whichever copy it
+    /// is set on. `order` says which copy that is: the one iCloud
     /// answers the first save with (`saved`), the one read after it
     /// (`fetched`), or the `unsaved` one.
     @available(macOS 26.0, *)

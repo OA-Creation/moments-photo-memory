@@ -70,8 +70,7 @@ struct SharingLabGateProbe {
         share.publicPermission = .none
         share[CKShare.SystemFieldKey.title] = "Synthetic chapter" as NSString
         // As the app does (`savedShare`, `labAddParticipant`): the share is
-        // saved alone first, the person is added in a second save. Added
-        // before the first save, they could not accept: 33 six times (12-29).
+        // saved alone first, the person is added in a second save.
         var answer = try await add(account: command.argument("account"), to: saved(share, in: cloud), in: cloud)
         Self.zones[zone.zoneID.zoneName] = zone.zoneID
         answer["chapter"] = .string(zone.zoneID.zoneName)
@@ -97,9 +96,7 @@ struct SharingLabGateProbe {
     /// `matched`: the saved share names one. Apple's meaning of error 33: an
     /// invited address belongs to no iCloud account.
     private func add(account: String, to share: CKShare, in cloud: CKContainer) async throws -> [String: SharingLabValue] {
-        let person: CKShare.Participant = account.contains("@")
-            ? try await cloud.shareParticipant(forEmailAddress: account)
-            : try await cloud.shareParticipant(forPhoneNumber: account)
+        let person = try await SharingController.labParticipant(account: account, in: cloud)
         person.permission = .readWrite
         share.addParticipant(person)
         let known = person.userIdentity.hasiCloudAccount
