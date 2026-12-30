@@ -842,6 +842,12 @@ struct SyncModelApplier {
         let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
         let payload = r.string("memberPersonIDs") ?? ""
 
+        if FriendSavedPictures.isKey(decisionKey) {
+            // An entry only says that it is there: an empty one takes nothing away.
+            try writeDecision(key: decisionKey, value: FriendSavedPictures.entryValue, updatedAt: stamp)
+            return
+        }
+
         if decisionKey == CrossDeviceSyncKeys.personRecipientBindingsKey {
             let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -1353,6 +1359,9 @@ struct SyncModelApplier {
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
+            // The list of saved friends' pictures only grows: this entry stays
+            // and is sent again.
+            if FriendSavedPictures.isKey(decisionKey) { return [] }
             guard CrossDeviceSyncKeys.isSyncedDecisionKey(
                 decisionKey,
                 dailyCirclesEnabled: dailyCirclesEnabled,
@@ -2415,6 +2424,8 @@ enum OwnZoneGhostEviction {
             ) {
                 // Never delete pre-import user-written drafts.
                 if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
+                // Nor what keeps friends' saved pictures out of the library.
+                if FriendSavedPictures.isKey(row.key) { continue }
                 let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)
                 guard ownZoneBaseKeys.contains(SyncRecordKey(.peopleGroup, recordID)) else { continue }
                 deleteDecision(row)

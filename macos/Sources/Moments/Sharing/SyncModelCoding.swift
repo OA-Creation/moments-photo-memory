@@ -626,6 +626,8 @@ enum SyncModelCoding {
     }
 
     private static func encodedDecisionPayload(forKey key: String, rawValue: Any?) -> String? {
+        // Its key says everything: a damaged value never takes the entry out.
+        if FriendSavedPictures.isKey(key) { return FriendSavedPictures.entryValue }
         guard let rawValue else { return nil }
         if key == CrossDeviceSyncKeys.personRecipientBindingsKey {
             let decoded: PersonRecipientBindings?
@@ -982,6 +984,7 @@ enum CrossDeviceSyncKeys {
             || key.hasPrefix(filmAvailablePrefix)
             || key.hasPrefix(photosCloudIDShardPrefix)
             || key.hasPrefix(partnerAssetBindingShardPrefix)
+            || FriendSavedPictures.isKey(key)
     }
 
     static func encodeStringSet(_ ids: [String]) -> String? {
