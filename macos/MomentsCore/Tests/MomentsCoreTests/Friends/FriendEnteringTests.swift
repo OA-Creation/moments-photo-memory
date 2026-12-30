@@ -10,6 +10,8 @@ final class FriendEnteringTests: XCTestCase {
     private let zone = FriendChapterZone(zoneName: zoneName, zoneOwnerName: "_starter", database: .sharedDatabase)!
     private var server: FriendTestServer!
     private var cloud: Cloud!
+    private var journal: FriendJournal!
+    private var root: URL!
 
     /// A link as iCloud answers for it, person by person.
     @MainActor
@@ -60,10 +62,16 @@ final class FriendEnteringTests: XCTestCase {
             .init(type: "Trip", name: FriendRecordName.heading, tag: nil, fields: ["name": .string("Lisbon")])
         ]))
         cloud = Cloud(server)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("FriendEnteringTests-\(UUID().uuidString)")
+        journal = FriendJournal(root: root, accountID: "_anna")
     }
 
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    private var notes: [FriendAction] { get throws { try journal.contents().actions } }
+
     private func entering() -> FriendEntering<Cloud, FriendTestCloud> {
-        FriendEntering(account: "_anna", cloud: cloud) { [server] _ in FriendTestCloud(server!, me: "_anna") }
+        FriendEntering(account: "_anna", journal: journal, cloud: cloud) { [server] _ in FriendTestCloud(server!, me: "_anna") }
     }
 
     private func assertIn(_ entry: FriendEntry, line: UInt = #line) {
@@ -86,6 +94,7 @@ final class FriendEnteringTests: XCTestCase {
         assertIn(await entering().open(link))
         assertIn(await entering().accept(link))
         XCTAssertEqual(cloud.accepted, 0)
+        XCTAssertEqual(try notes, [])
     }
 
     func testWhoeverMayComeBackIsAskedFirst() async {
@@ -93,8 +102,10 @@ final class FriendEnteringTests: XCTestCase {
         let opened = await entering().open(link)
         XCTAssertEqual(opened, .mayAccept(zone))
         XCTAssertEqual(cloud.accepted, 0)
+        XCTAssertEqual(try notes, [])
         assertIn(await entering().accept(link))
         XCTAssertEqual(cloud.accepted, 1)
+        XCTAssertEqual(try notes.map(\.kind), [.enter])
     }
 
     func testALostAnswerToAcceptingIsLookedUp() async {
@@ -104,11 +115,12 @@ final class FriendEnteringTests: XCTestCase {
         XCTAssertEqual(failed, .notKnown(why: .wait(seconds: 0)))
         cloud.answer = .lost
         assertIn(await entering().accept(link))
+        XCTAssertEqual(try notes.count, 1)
     }
 
     func testTheStartersOwnLinkOpensTheirChapter() async {
         cloud.me = "_starter"
-        let entry = await FriendEntering(account: "_starter", cloud: cloud) { [server] _ in FriendTestCloud(server!, me: "_starter") }
+        let entry = await FriendEntering(account: "_starter", journal: FriendJournal(root: root, accountID: "_starter"), cloud: cloud) { [server] _ in FriendTestCloud(server!, me: "_starter") }
             .accept(link)
         XCTAssertEqual(entry, .own(FriendChapterZone(zoneName: Self.zoneName, zoneOwnerName: "_starter", database: .privateDatabase)!))
         XCTAssertEqual(cloud.accepted, 0)

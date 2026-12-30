@@ -93,6 +93,8 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     var canTakeRequests = true
     /// iCloud doesn't say who somebody is.
     var hidesAccounts = false
+    /// People on the list who aren't in, as iCloud shows whoever left.
+    var namelessOutside = 0
     /// What reached iCloud's door, in order.
     var steps: [String] = []
 
@@ -143,7 +145,7 @@ extension FriendTestCloud: FriendDoorCloud {
             },
             members: Server.names(share.record.fields["members"]).sorted().enumerated().map {
                 FriendMember(id: $0, account: hidesAccounts ? nil : $1, name: nil, isIn: true)
-            }
+            } + (0..<namelessOutside).map { FriendMember(id: 100 + $0, account: nil, name: nil, isIn: false) }
         )
     }
 

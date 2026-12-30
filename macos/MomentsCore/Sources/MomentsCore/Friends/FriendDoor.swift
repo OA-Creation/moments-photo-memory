@@ -206,15 +206,20 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
 
     /// Gives a writer's record to whoever is in without ever having had one:
     /// when the starter let them in, iCloud didn't say who they were. This is
-    /// part of that yes, so it needs no new one. A record that is there,
-    /// however old, is never touched.
+    /// part of that yes, so it needs no new one. So does somebody who was
+    /// removed before: being in after it takes a yes. Any other record that
+    /// is there, however old, is never touched.
     public func admitMembers(seen view: View) async throws -> FriendDoorOutcome {
         let chapter = view.chapter.reading
         let saves = Set(view.people.members.filter(\.isIn).compactMap(\.account)).sorted().compactMap { person -> FriendSave? in
-            guard person != account, person != FriendWriting.currentUser, chapter.writers[person] == nil else { return nil }
+            guard person != account, person != FriendWriting.currentUser else { return nil }
+            if let state = chapter.writers[person]?.state, state != .closed(.removed) { return nil }
             return try? admission(of: person, in: view.chapter).1
         }
         guard !saves.isEmpty else { return .done }
+        // The list was read before the records: a removal in between would
+        // look like a yes after it.
+        guard try await isSameList(view) else { return .notDone(why: .conflict) }
         let request = try cloud.request(saves)
         try await beforeSending()
         return await answer(to: request, for: saves.map(\.name))
@@ -225,6 +230,15 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
     public func finish(_ action: FriendAction) async -> FriendDoorOutcome {
         guard action.kind == .approve, action.zone == zone else { return .outdated }
         return await finish(action, isUsedUp: false, first: nil)
+    }
+
+    /// Whether the list of people is still the one of that look, so that the
+    /// records in it are neither older nor newer.
+    func isSameList(_ view: View) async throws -> Bool {
+        try await checkAccount()
+        let now = try await cloud.people()
+        try await checkAccount()
+        return now.version == view.people.version
     }
 
     // MARK: Steps
