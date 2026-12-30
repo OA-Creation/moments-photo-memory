@@ -210,6 +210,24 @@ final class PhonePageDataTests: XCTestCase {
         XCTAssertTrue(library.isExcludedFromBackup)
     }
 
+    /// Words written for chapters with friends have no other copy, so the
+    /// phone's backup may take them, and a library set aside leaves them.
+    func testWordsForFriendsAreBesideTheLibraryAndMayBeBackedUp() throws {
+        let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder().appending(path: "Moments"))
+        try library.prepare()
+        let root: URL = MyWriting.root(besideLibrary: library.folder)
+        let writing: MyWriting = MyWriting(root: root, accountID: "account-A")
+        try writing.keepDraft("mine", id: "a", place: MyWriting.Place(chapterID: "chapter"))
+
+        let files: [URL] = try FileManager.default.subpathsOfDirectory(atPath: root.path).map { root.appending(path: $0) }
+        XCTAssertEqual(files.filter { $0.pathExtension == "json" }.count, 1)
+        for url in files + [root] {
+            XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, false, url.lastPathComponent)
+        }
+        try FileManager.default.removeItem(at: library.folder)
+        XCTAssertEqual(try writing.contents().entries.first?.draft?.text, "mine")
+    }
+
     func testAnotherAccountMovesTheLibraryAndItsSyncStateAside() throws {
         let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder())
         try library.prepare()
