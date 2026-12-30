@@ -119,7 +119,7 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
     }
 
     /// Goes on with a note that is still in the journal, after a restart or
-    /// when the person asks. If they came back meanwhile, nothing of the new
+    /// when the person asks. A wish that never arrived ends as `changed`. If they came back meanwhile, nothing of the new
     /// stay is touched, and they aren't put out again.
     public func finish(_ action: FriendAction) async -> FriendDepartureOutcome { await run(action, isAskedNow: false) }
 
@@ -171,11 +171,10 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
         let now = action
         var why: FriendSendTrouble?
         // A removal was sent with the share; only the starter's next decision
-        // may send that again. Closing can be repeated: it quotes the same old
-        // version and holds nothing.
-        // Somebody who was gone may be in again since the starter was asked.
-        let isOldDecision = isStarter && !isAskedNow
-        if before.state == .open, action.kind != .remove, !isOldDecision {
+        // may send that again.
+        // An old wish that never arrived isn't sent later: they may have left
+        // another way and come back since, here or on another device.
+        if before.state == .open, action.kind != .remove, isAskedNow {
             guard let next = before.after(.leave, by: account, writer: action.person, starter: starter) else { return .outdated }
             let request = try sink.request([save(next, of: action.person, over: old.systemFields)])
             try await checkBeforeSending(now)
@@ -192,8 +191,8 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
         }
         if !isEnded {
             // Still the version that the request quotes: it can land.
-            // For an old decision the question is simply asked again.
-            guard writing.mark != before.mark || isOldDecision && action.kind == .leave else { return .notKnown(.asked, why: why) }
+            // For an old wish the question is simply asked again.
+            guard writing.mark != before.mark || !isAskedNow && action.kind != .remove else { return .notKnown(.asked, why: why) }
             return changed(action)
         }
         // The end is the newest change of that record and came after every

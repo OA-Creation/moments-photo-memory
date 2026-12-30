@@ -174,7 +174,12 @@ final class FriendReturnTests: XCTestCase {
                     guard case .notKnown = first else { return XCTFail("\(first) \(step)") }
                     open(anna)
                     let note = try XCTUnwrap(unfinished(anna).first { $0.kind == .comeBack })
-                    let outcome = await departure(anna).finish(note)
+                    var outcome = await departure(anna).finish(note)
+                    if (delivery, step) == (.never, 0) {
+                        XCTAssertEqual(outcome, .changed)
+                        XCTAssertEqual(photos(of: anna).count, 2)
+                        outcome = try await comeBack(anna)
+                    }
                     XCTAssertEqual(outcome, .back(unclear: 0), "\(delivery) \(step)")
                 }
                 XCTAssertEqual([anna, ben].map { photos(of: $0).count }, [0, 1])
@@ -381,5 +386,42 @@ final class FriendReturnTests: XCTestCase {
         XCTAssertEqual(outcome, .changed)
         XCTAssertEqual(photos(of: anna).count, 1)
         XCTAssertEqual(try unfinished(starter), [])
+    }
+
+    /// A wish from before they left outside the app. They came back on
+    /// another device, so this one's journal still has the note.
+    func testAnOldWishDeletesNothingAfterAReturn() async throws {
+        for isLeave in [true, false] {
+            try await tearDown()
+            try await setUp()
+            try await post(anna, photos: 2)
+            clouds[anna]!.deliveries = [.never]
+            if isLeave { _ = try await leave(anna) } else { _ = try await comeBack(anna) }
+            server.remove(anna)
+            server.add(anna)
+            let outcome = try await finish(anna)
+            XCTAssertEqual(outcome, .changed)
+            XCTAssertEqual(photos(of: anna).count, 2)
+            XCTAssertEqual(server.members, [anna, ben])
+            XCTAssertEqual(try unfinished(anna), [])
+        }
+    }
+
+    /// Whether coming back changes the share's version isn't measured.
+    func testSomebodyBackUnderTheSameVersionIsNotGone() async throws {
+        try await post(anna, photos: 1)
+        server.remove(anna)
+        clouds[starter]!.fixedVersion = "same"
+        let door = door(), view = try await door.look(), person = try await door.gone(in: view)[0]
+        var isFirst = true
+        clouds[starter]!.beforePage = { [server, anna] in
+            if isFirst { server!.add(anna) }
+            isFirst = false
+        }
+        let outcome = try await door.takeOutPhotos(ofGone: person, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(photos(of: anna).count, 1)
+        let gone = try await door.gone(in: view)
+        XCTAssertEqual(gone, [])
     }
 }

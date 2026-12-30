@@ -55,8 +55,11 @@ public final class FriendEntering<Cloud: FriendLinkCloud, Source: FriendChapterS
             let told = try await look(at: link)
             guard case .invited(let zone) = told.meaning else { return try await entry(told.meaning) }
             try Task.checkCancellation()
-            // First, so that the question isn't lost if the app ends here.
-            let before = try journal.contents().actions.filter { $0.kind == .enter && $0.zone == zone && $0.person == account }
+            // First, so that the question isn't lost if the app ends here. An
+            // older wish to leave is over: they are out, and want in.
+            let before = try journal.contents().actions.filter {
+                [.enter, .leave, .comeBack].contains($0.kind) && $0.zone == zone && $0.person == account
+            }
             try journal.begin(FriendAction(.enter, in: zone, person: account), insteadOf: before)
             var why: FriendSendTrouble?
             do { try await cloud.accept(told.invitation) } catch { why = FriendSendTrouble(error) }

@@ -153,4 +153,15 @@ final class FriendEnteringTests: XCTestCase {
         let stopped = await entering().open(link)
         XCTAssertEqual(stopped, .leadsNowhere)
     }
+
+    /// They are out already, and now they want in.
+    func testGoingInEndsAnOlderWishToLeave() async throws {
+        let writer = FriendAction.Writer(systemFields: Data(), writing: .admitted())
+        for kind in [FriendAction.Kind.leave, .comeBack] {
+            try journal.begin(FriendAction(kind, in: zone, person: "_anna", period: writer.writing?.period, writer: writer))
+        }
+        cloud.isPending = true
+        assertIn(await entering().accept(link))
+        XCTAssertEqual(try notes.map(\.kind), [.enter])
+    }
 }

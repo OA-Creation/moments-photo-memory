@@ -238,7 +238,8 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         try await checkAccount()
         let now = try await cloud.people()
         try await checkAccount()
-        return now.version == view.people.version
+        // Whether coming back changes the version isn't measured.
+        return now.version == view.people.version && now.members == view.people.members
     }
 
     // MARK: Steps
