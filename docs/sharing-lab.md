@@ -249,6 +249,9 @@ Three more (`scripts/sharing_lab_friend_cases.py`), with the same probes:
 `friend-settings`: somebody stays in until a person has looked for the share in System Settings and, where possible, left there;
 `friend-stop`: posts, an approval and a joining under way while the owner deletes the chapter's zone (`stopWhile`), then every held upload, answer and link again; when the yes itself already lets the person in, there is no joining to try and the step says so;
 `friend-many`: 1, 30 and 60 made-up pictures of 400 to 800 KB with a word each in one request (`manySave`), given up on the way, and beside another person's writing. It sends and loads about 80 MB each way.
+Two more (`scripts/sharing_lab_friend_next.py`):
+`friend-again`: whether the share and a person's record name the zone's owner alike (as the placeholder or as the account's ID) after a first yes, after leaving and coming back, and after a removal and a new yes, and what iCloud does with both in one request (`spellLook`, `spellSend`). The result's last sentence says "SAME SPELLING"; a difference is an answer, not a fault;
+`friend-engine`: a `CKSyncEngine` of the probe's own that names its zones as the library's engines do (`engineFetch`): is the deletion of a named chapter reported, does a chapter come completely that was left out before, and what does a named chapter do that does not exist yet. It syncs only when told, the app's engines also do so by themselves.
 
 `scripts/photos_probe.py` asks another question, without Moments or its iCloud container: does a picture saved to Apple Photos keep its file name, a mark inside the file and its cloud ID on a second device, before and after an edit in Photos.
 Its program (`scripts/photos_probe.swift`) runs in two test users that share one test account with iCloud Photos on, never the lab's owner side, and stops at the first picture it did not make.

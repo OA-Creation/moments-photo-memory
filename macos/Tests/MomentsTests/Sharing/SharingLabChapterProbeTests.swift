@@ -130,7 +130,11 @@ final class SharingLabChapterProbeTests: XCTestCase {
                 mailbox: SharingLabMailbox(folder: root.appending(path: "mailbox")), sharing: SharingController(),
                 container: container, originals: root, previews: nil, environment: { () -> String in environment }
             )
-            for op in SharingLabChapterProbe.operations.union(SharingLabGateProbe.operations).union(SharingLabRequestProbe.operations) {
+            let probes = [
+                SharingLabChapterProbe.operations, SharingLabGateProbe.operations, SharingLabRequestProbe.operations,
+                SharingLabStopProbe.operations, SharingLabSpellingProbe.operations, SharingLabEngineProbe.operations,
+            ]
+            for op in probes.reduce(Set<String>(), { (all: Set<String>, one: Set<String>) -> Set<String> in all.union(one) }) {
                 do {
                     _ = try await remote.perform(SharingLabCommand(id: "1", op: op))
                     XCTFail("\(op) ran in \(environment)")

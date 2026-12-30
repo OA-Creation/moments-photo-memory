@@ -237,6 +237,16 @@ final class SharingLabRemote {
             let sharing = self.sharing
             return try await SharingLabStopProbe(cloud: { sharing.labCloud }).perform(command)
         }
+        if SharingLabSpellingProbe.operations.contains(command.op) {
+            try requireDevelopment()
+            let sharing = self.sharing
+            return try await SharingLabSpellingProbe(cloud: { sharing.labCloud }).perform(command)
+        }
+        if SharingLabEngineProbe.operations.contains(command.op) {
+            try requireDevelopment()
+            let sharing = self.sharing
+            return try await SharingLabEngineProbe(cloud: { sharing.labCloud }).perform(command)
+        }
         if SharingLabRequestProbe.operations.contains(command.op) {
             try requireDevelopment()
             let sharing = self.sharing

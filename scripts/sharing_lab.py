@@ -2944,9 +2944,11 @@ class FriendTapScenario(FriendLinkScenario):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sharing_lab_friend_cases import friend_cases  # noqa: E402
 from sharing_lab_friend_ends import friend_ends  # noqa: E402
+from sharing_lab_friend_next import friend_next  # noqa: E402
 
 FRIEND_CASES = friend_cases(sys.modules[__name__])
 FRIEND_ENDS = friend_ends(sys.modules[__name__])
+FRIEND_NEXT = friend_next(sys.modules[__name__])
 
 
 class OwnZoneMacIPhoneScenario:
@@ -4974,7 +4976,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       wait_timeout=args.wait, poll=step_poll)
     else:
         kind = {one.name: one for one in (InviteLinkScenario, FriendGateScenario, FriendDeleteScenario,
-                                          FriendLinkScenario, FriendTapScenario, *FRIEND_CASES, *FRIEND_ENDS)}.get(selected_scenario, Scenario)
+                                          FriendLinkScenario, FriendTapScenario, *FRIEND_CASES, *FRIEND_ENDS, *FRIEND_NEXT)}.get(selected_scenario, Scenario)
         scenario = kind(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                         push_wait=args.push_wait, reopen=reopen,
                         # `scenario` runs against the apps already listening.
@@ -5046,7 +5048,7 @@ def main(argv: list[str] | None = None) -> int:
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
                                 DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name,
                                 InviteLinkScenario.name, FriendGateScenario.name, FriendDeleteScenario.name,
-                                FriendLinkScenario.name, FriendTapScenario.name, *(one.name for one in (*FRIEND_CASES, *FRIEND_ENDS))),
+                                FriendLinkScenario.name, FriendTapScenario.name, *(one.name for one in (*FRIEND_CASES, *FRIEND_ENDS, *FRIEND_NEXT))),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--friend-joins", choices=("invite", "ask"), default="invite",

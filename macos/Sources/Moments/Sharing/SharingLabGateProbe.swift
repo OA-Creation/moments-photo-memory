@@ -22,7 +22,7 @@ struct SharingLabGateProbe {
         "gateChapter", "gateInvite", "gateJoin", "gateLeave", "gateMe", "gateRead", "gateSave", "gateRace",
         "gateLeaveWhile",
     ]
-    static let zonePrefix = SharingController.labChapterZonePrefix + "gate-"
+    nonisolated static let zonePrefix = SharingController.labChapterZonePrefix + "gate-"
 
     /// The app's own iCloud container; nil while signed out.
     let cloud: () -> CKContainer?
@@ -441,7 +441,7 @@ struct SharingLabGateProbe {
         return outcome
     }
 
-    private static func archived(_ record: CKRecord) -> Data {
+    static func archived(_ record: CKRecord) -> Data {
         let archiver = NSKeyedArchiver(requiringSecureCoding: true)
         record.encodeSystemFields(with: archiver)
         archiver.finishEncoding()
@@ -457,6 +457,10 @@ struct SharingLabGateProbe {
 
     private static func record(held label: String) throws -> CKRecord {
         guard let data = held[label] else { throw SharingLabError.notFound("a gate held as \(label)") }
+        return try unarchived(data)
+    }
+
+    static func unarchived(_ data: Data) throws -> CKRecord {
         let coder = try NSKeyedUnarchiver(forReadingFrom: data)
         coder.requiresSecureCoding = true
         defer { coder.finishDecoding() }
