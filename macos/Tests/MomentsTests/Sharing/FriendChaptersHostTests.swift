@@ -35,15 +35,65 @@ final class FriendChaptersHostTests: XCTestCase {
         let anna = FriendCoverFiles(caches: caches, account: "_anna"), bea = FriendCoverFiles(caches: caches, account: "_bea")
         XCTAssertNotEqual(anna.folder, bea.folder)
         let annas = try write(anna, photo), beas = try write(bea, photo)
-        bea.keepOnly(nil)
+        FriendCoverFiles.removeOthers(in: caches, account: "_bea")
         XCTAssertFalse(FileManager.default.fileExists(atPath: annas.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: beas.path), "Nothing is known yet about the own ones")
+    }
+
+    /// Also if the pages of chapters are never opened after that, and those
+    /// from before a start.
+    func testSigningOutLeavesNoPictureOfAFriend() throws {
+        let photo = photos(1)[0], chapter = try zone("7")
+        let cover = FriendCoverFiles(caches: caches, account: "_anna")
+        let pictures = FriendPictureFiles(caches: caches, account: "_anna").pictures(of: chapter)
+        let host = FriendChaptersHost(caches: caches)
+        let kept = [try write(cover, photo), try write(pictures, photo)]
+        host.settle("_anna")
+        for file in kept { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
+        host.settle(nil)
+        for file in kept { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), file.path) }
+        let again = [try write(cover, photo), try write(pictures, photo)]
+        host.settle("_bea")
+        for file in again { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), file.path) }
+    }
+
+    /// A page that is open somewhere behind is closed first, or a picture that
+    /// still arrives would be kept after the clearing.
+    func testSigningOutClosesWhatStillLoads() async throws {
+        let zone = try zone("7"), photo = photos(1)[0]
+        var closed = 0
+        let host = FriendChaptersHost(caches: caches)
+        let files = FriendPictureFiles(caches: caches, account: "_anna").pictures(of: zone)
+        host.demoAccountID = "_anna"
+        host.follow()
+        let seen: FriendChapterReading = chapter(zone)
+        host.use(
+            FriendChaptersTools(
+                canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { [] }, forget: { _ in },
+                open: { _ in .canAsk }, accept: { _ in .outdated }, ask: { _ in throw FriendNotAsked.leadsNowhere }, picture: { _, _ in nil }
+            ),
+            reading: { (_: FriendChapterZone) -> FriendReadingTools in
+                FriendReadingTools(read: { seen }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: { closed += 1 })
+            }
+        )
+        host.openReading(card(zone))
+        try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+        let source = caches.appending(path: "download", directoryHint: .notDirectory)
+        try Data([1]).write(to: source)
+        let saved: URL? = await files.save(source, as: photo) {
+            host.demoAccountID = nil
+            host.settle(nil)
+            return closed == 0
+        }
+        XCTAssertEqual(closed, 1)
+        XCTAssertNil(saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.folder.path))
     }
 
     func testACoverThatIsNotListedAnyMoreGoes() throws {
         let files = FriendCoverFiles(caches: caches, account: "_anna"), two = photos(2)
         let kept = try write(files, two[0]), gone = try write(files, two[1])
-        files.keepOnly([two[0]])
+        files.keepPhotos([two[0]])
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
     }
@@ -360,7 +410,7 @@ final class FriendChaptersHostTests: XCTestCase {
         let annas = try write(anna.pictures(of: one), photo)
         let kept = try write(bea.pictures(of: one), photo), left = try write(bea.pictures(of: two), photo)
         XCTAssertNotEqual(kept, left)
-        bea.removeOtherAccounts()
+        FriendCoverFiles.removeOthers(in: caches, account: "_bea")
         XCTAssertFalse(FileManager.default.fileExists(atPath: annas.path))
         bea.keepOnly([one])
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))

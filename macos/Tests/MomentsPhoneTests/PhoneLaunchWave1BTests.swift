@@ -75,6 +75,32 @@ final class PhoneLaunchWave1BTests: XCTestCase {
         XCTAssertEqual(session.sharing?.phase, .checking, "Sharing must never connect for a foreign account")
     }
 
+    /// Cached pictures of friends go then, also when sharing never connects.
+    func testSigningOutOrAnotherAccountIsPassedOnWhateverHeardItFirst() async throws {
+        for answer in [PhoneAccount.Check.signedOut, .signedIn("account-b")] {
+            let defaults = try makeDefaults()
+            let library = try makeLibraryWithTrip(owner: "account-a", defaults: defaults)
+            defaults.set("account-a", forKey: PhoneAccount.lastSeenKey)
+            // Changed while the app was not running.
+            let session = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: {
+                try? await Task.sleep(for: .milliseconds(150))
+                return answer
+            })
+            var told: [String?] = []
+            session.sharing?.friendAccountSettled = { (id: String?) in told.append(id) }
+            let heard = await waitUntil { !told.isEmpty && !session.isAsking }
+            XCTAssertTrue(heard, "\(answer)")
+            XCTAssertEqual(Set(told), [nil], "\(answer)")
+            session.sharing?.friendAccountSettled = nil
+        }
+        // The lock itself, without knowing who it is.
+        let sharing = SharingController(phonePushOnly: true)
+        var told: [String?] = []
+        sharing.friendAccountSettled = { (id: String?) in told.append(id) }
+        await sharing.lockForForeignAccountSwitch()
+        XCTAssertEqual(told, [nil])
+    }
+
     // MARK: - #4 & #37 PhonePeople buildKey and avatar cache retention
 
     func testPhonePeopleBuildKeyIgnoresWrittenTextAndRetainsUnchangedAvatars() async throws {

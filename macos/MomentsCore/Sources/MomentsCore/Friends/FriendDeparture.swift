@@ -291,6 +291,7 @@ public final class FriendDeparture<Source: FriendChapterSource, Sink: FriendChap
                 if post.kind == .post && post.period == action.period || post.kind == .enter { try? journal.giveUp(post) }
             }
         }
+        if !isStarter, action.kind == .leave { journal.forgetNotAdded(inChapters: [zone.zoneName]) }
         try? journal.end(action)
         return isStarter && action.kind == .leave ? .tidied(unclear: unclear) : .done(unclear: unclear)
     }

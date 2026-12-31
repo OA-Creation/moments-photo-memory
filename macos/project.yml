@@ -128,6 +128,7 @@ targets:
       - path: Tests/MomentsTests
       - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: MomentsCore/Tests/MomentsCoreTests/WaitUntil.swift
+      - path: MomentsCore/Tests/MomentsCoreTests/Friends/FriendRequestCheck.swift
     dependencies:
       - target: Moments
     preBuildScripts:

@@ -22,17 +22,11 @@ struct FriendPictureFiles: Sendable {
         return FriendCoverFiles(folder: account.appending(path: name, directoryHint: .isDirectory))
     }
 
-    /// Nothing of another account stays.
-    func removeOtherAccounts() { Self.remove(besides: [account.lastPathComponent], in: account.deletingLastPathComponent()) }
-
     /// Nothing of a chapter stays that is surely not in the list any more.
     func keepOnly(_ zones: [FriendChapterZone]) {
-        Self.remove(besides: Set(zones.map { pictures(of: $0).folder.lastPathComponent }), in: account)
-    }
-
-    private static func remove(besides kept: Set<String>, in folder: URL) {
+        let kept: Set<String> = Set(zones.map { pictures(of: $0).folder.lastPathComponent })
         let files = FileManager.default
-        for item in (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for item in (try? files.contentsOfDirectory(at: account, includingPropertiesForKeys: nil)) ?? []
         where !kept.contains(item.lastPathComponent) { try? files.removeItem(at: item) }
     }
 }

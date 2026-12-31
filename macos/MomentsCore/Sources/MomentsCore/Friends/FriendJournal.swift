@@ -321,12 +321,22 @@ public final class FriendJournal {
         for (file, note) in (try? notAddedFiles(in: zone)) ?? [] where !names.isDisjoint(with: note.names) { try? disk.remove(file) }
     }
 
-    private func notAddedFiles(in zone: FriendChapterZone) throws -> [(file: URL, note: NotAdded)] {
+    /// The chapters with something the person wasn't told yet.
+    /// By the names of their zones.
+    public func chaptersWithNotAdded() -> Set<String> { Set(((try? notAddedFiles()) ?? []).map(\.note.zoneName)) }
+
+    /// This person is surely not in these chapters any more. The names say
+    /// when photos were taken, and nobody could be told any more.
+    public func forgetNotAdded(inChapters zoneNames: Set<String>) {
+        for (file, note) in (try? notAddedFiles()) ?? [] where zoneNames.contains(note.zoneName) { try? disk.remove(file) }
+    }
+
+    private func notAddedFiles(in zone: FriendChapterZone? = nil) throws -> [(file: URL, note: NotAdded)] {
         guard isOpen else { throw Trouble.closed }
         return try attempt {
             try disk.list(folder).filter { $0.pathExtension == Self.notAdded }.compactMap { file in
                 guard let note = try? JSONDecoder().decode(NotAdded.self, from: disk.read(file)),
-                      note.zoneName == zone.zoneName, note.zoneOwnerName == zone.zoneOwnerName else { return nil }
+                      zone.map({ $0.zoneName == note.zoneName && $0.zoneOwnerName == note.zoneOwnerName }) ?? true else { return nil }
                 return (file, note)
             }
         }
