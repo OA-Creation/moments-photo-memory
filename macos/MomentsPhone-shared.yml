@@ -146,6 +146,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendAddDemo.swift
       - path: Sources/Moments/Sharing/FriendAddViews.swift
       - path: Sources/Moments/Sharing/FriendBringDemo.swift
+      - path: Sources/Moments/Sharing/FriendBringList.swift
       - path: Sources/Moments/Sharing/FriendBringViews.swift
       - path: Sources/Moments/Sharing/FriendChapterCloud.swift
       - path: Sources/Moments/Sharing/FriendChapterCloudSink.swift

@@ -100,6 +100,7 @@ NUMBER_KEYS = {
         ('Moments/FriendChapters/FriendStartPages.swift', 'flow.left'): 1,
         ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
         ('Moments/Sharing/FriendAddViews.swift', 'flow.left'): 1,
+        ('Moments/Sharing/FriendBringList.swift', 'flow.left'): 1,
         ('Moments/Sharing/FriendPeopleViews.swift', 'count'): 1,
         ('Moments/Sharing/FriendStayViews.swift', 'count'): 1,
     }),
@@ -140,6 +141,7 @@ NUMBER_KEYS = {
     'Photo %@ of %@. Some have to be downloaded from iCloud first.': (['Friends'], {
         ('Moments/FriendChapters/FriendAddSheet.swift', 'current, total'): 1,
         ('Moments/FriendChapters/FriendStartSheet.swift', 'current, total'): 1,
+        ('Moments/Sharing/FriendBringList.swift', 'current, total'): 1,
     }),
     'Undo within %@ s to stop notifications': (['Recent'], {
         ('MomentsPhone/Design/UndoSendBanner.swift', 'seconds'): 1,

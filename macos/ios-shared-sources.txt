@@ -194,6 +194,7 @@ Sharing/FriendAddCopies.swift
 Sharing/FriendAddDemo.swift
 Sharing/FriendAddViews.swift
 Sharing/FriendBringDemo.swift
+Sharing/FriendBringList.swift
 Sharing/FriendBringViews.swift
 Sharing/FriendChapterCloud.swift
 Sharing/FriendChapterCloudSink.swift
