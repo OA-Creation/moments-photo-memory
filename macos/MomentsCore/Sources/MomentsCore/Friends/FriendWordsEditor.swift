@@ -184,10 +184,14 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         end()
     }
 
+    /// One at a time in a chapter.
+    public var mayDelete: Bool { record != nil && !isDone && stage == .writing && model.mayDelete }
+
     /// The person's words in the chapter go, after they confirmed it. What was
-    /// typed last stays on this device.
+    /// typed last stays on this device. If another page is deleting by now,
+    /// the field just stays.
     public func deleteFromChapter() {
-        guard let record, stage != .sending else { return }
+        guard mayDelete, let record else { return }
         let hasMore = !isUnchanged && !isBlank
         guard !hasMore || keep() else { return }
         if !hasMore { letGo() }

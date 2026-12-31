@@ -1117,9 +1117,13 @@ final class FriendWritingModelTests: XCTestCase {
     /// Nothing goes on by itself: the page only looks what became of it.
     func testADeletionThatDidNotArriveIsNotSentAgain() async throws {
         for restarts in [false, true] {
-            var (page, _) = try await deletionInTrouble([.never])
+            var (page, name) = try await deletionInTrouble([.never])
             let before = deletions()
-            if restarts {
+            if !restarts {
+                await page.refresh()
+                await rest(page)
+                page.writing?.callOff(name)
+            } else {
                 page.close()
                 restart()
                 page = await open()
@@ -1319,7 +1323,8 @@ final class FriendWritingModelTests: XCTestCase {
             await page.refresh()
             await rest(page)
             let second = await open()
-            XCTAssertEqual(second.writing?.mayEdit(try mine(second)), true)
+            XCTAssertEqual(second.writing?.mayEdit(try mine(second)), false)
+            XCTAssertNil(second.writing?.trouble)
             XCTAssertEqual(page.writing?.trouble?.name, name)
             XCTAssertEqual(deletions(), 0)
             if tries { page.writing?.takeOut(name) } else { page.writing?.callOff(name) }
@@ -1332,6 +1337,189 @@ final class FriendWritingModelTests: XCTestCase {
             page.close()
             second.close()
         }
+    }
+
+    private func two() async throws -> (page: FriendReadingModel, a: FriendChapterPage.Words, b: FriendChapterPage.Words) {
+        for text in ["A", "B"] { try await elsewhere(anna, text, .newUnder(photo)) }
+        let page = await open()
+        let all = page.page?.days.flatMap(\.photos).flatMap(\.words) ?? []
+        return (page, try XCTUnwrap(all.first { $0.text == "A" }), try XCTUnwrap(all.first { $0.text == "B" }))
+    }
+
+    /// The question for B is open, on this page or another, while A goes: its
+    /// yes is refused, and the field stays, until A is answered for.
+    func testOneDeletionAtATime() async throws {
+        for (inSecond, fails) in [(false, true), (true, true), (true, false)] {
+            let (page, a, b) = try await two(), second = await open()
+            let asked = inSecond ? second : page
+            var offered: [Bool] = []
+            func press(_ field: FriendWordsEditor?) {
+                offered.append(field?.mayDelete == true)
+                field?.deleteFromChapter()
+            }
+            page.writing?.edit(a)
+            let first = page.writing?.editor
+            if inSecond { asked.writing?.edit(b) }
+            if fails { cloud.deliveries = [.never] }
+            cloud.beforeSend = {
+                self.cloud.beforeSend = {}
+                asked.writing?.edit(b)
+                press(asked.writing?.editor)
+            }
+            first?.deleteFromChapter()
+            let field = inSecond ? asked.writing?.editor : nil
+            press(field)
+            await rest(page)
+            let sheet = try XCTUnwrap(asked.writing?.editor)
+            XCTAssertEqual(sheet.record, b.id)
+            XCTAssertEqual(page.writing?.trouble?.name, fails ? a.id : nil)
+            if fails { press(sheet) }
+            await rest(page)
+            XCTAssertFalse(offered.contains(true))
+            XCTAssertFalse(sheet.isDone)
+            page.writing?.takeOut(a.id)
+            await rest(page)
+            await second.refresh()
+            await rest(second)
+            var left = try await onServer()
+            XCTAssertEqual(left, ["B"])
+            XCTAssertTrue(sheet.mayDelete)
+            sheet.deleteFromChapter()
+            await rest(asked)
+            left = try await onServer()
+            XCTAssertEqual(left, [])
+            page.close()
+            second.close()
+        }
+    }
+
+    /// However the first one ends, others can be deleted again, on every page.
+    func testDeletingNeverStaysLocked() async throws {
+        for way in ["Cancel", "closed", "closed meanwhile", "account", "account meanwhile", "ended", "full disk"] {
+            for goesOut in [false, true] {
+                var (page, a, b) = try await two()
+                var second = await open()
+                let leave = { page.close(forgetting: way.hasPrefix("account")) }
+                page.writing?.edit(a)
+                server.isReachable = goesOut
+                if goesOut { cloud.deliveries = [.never] }
+                if way == "full disk" { isDiskFull = true }
+                cloud.beforeSend = {
+                    self.cloud.beforeSend = {}
+                    if way.hasSuffix("meanwhile") { leave() }
+                }
+                page.writing?.editor?.deleteFromChapter()
+                if way.hasSuffix("meanwhile"), !goesOut { leave() }
+                await rest(page)
+                isDiskFull = false
+                server.isReachable = true
+                switch way {
+                case "Cancel", "full disk":
+                    XCTAssertEqual(page.writing?.trouble?.name, a.id, way)
+                    page.writing?.callOff(a.id)
+                case "closed", "account": leave()
+                case "ended":
+                    restart()
+                    second = await open()
+                default: break
+                }
+                await rest(page)
+                await rest(second)
+                (cloud.beforeSend, cloud.deliveries) = ({}, [])
+                second.writing?.edit(b)
+                XCTAssertEqual(second.writing?.editor?.mayDelete, true, "\(way), \(goesOut)")
+                second.writing?.editor?.deleteFromChapter()
+                await rest(second)
+                var left = try await onServer()
+                XCTAssertEqual(left, ["A"], "\(way), \(goesOut)")
+                second.writing?.takeOut(a.id)
+                await rest(second)
+                left = try await onServer()
+                XCTAssertEqual(left, [], "\(way), \(goesOut)")
+                second.close()
+                page.close()
+            }
+        }
+    }
+
+    /// A request may have gone out, the app ended, and there is no network to
+    /// look: until then nothing is deleted, and adding still works as ever.
+    func testAfterARestartWithoutANetworkDeletingWaitsForTheLook() async throws {
+        let (old, a, b) = try await two(), seen = old.seen
+        old.writing?.edit(a)
+        cloud.deliveries = [.never]
+        old.writing?.editor?.deleteFromChapter()
+        await rest(old)
+        restart()
+        server.isReachable = false
+        let page = FriendReadingModel(
+            card: old.card, tools: FriendReadingTools(
+                read: { [sender = sender(anna)] in try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in },
+                close: {}, sender: sender(anna)
+            ), earlier: seen
+        )
+        await page.refresh()
+        await rest(page)
+        XCTAssertEqual(texts(page).sorted(), ["A", "B"])
+        XCTAssertEqual(page.writing?.mayEdit(a), false)
+        page.writing?.edit(b)
+        XCTAssertEqual(page.writing?.editor?.maySend, true)
+        XCTAssertEqual(page.writing?.editor?.mayDelete, false)
+        server.isReachable = true
+        await page.refresh()
+        await rest(page)
+        XCTAssertEqual(page.writing?.editor?.mayDelete, true)
+        XCTAssertEqual(page.writing?.mayEdit(a), true)
+        XCTAssertEqual(deletions(), 1)
+    }
+
+    /// "Try again" while a second window looks after the first try.
+    func testTryingAgainWhileAnotherPageLooks() async throws {
+        let second = await open()
+        let (page, name) = try await deletionInTrouble([.never])
+        var answered = false
+        cloud.onPage = {
+            // Both reads are under way before either goes on.
+            if !answered, second.writing?.isWorking == true {
+                answered = true
+                page.writing?.takeOut(name)
+            }
+            for _ in 0 ..< 50 { await Task.yield() }
+        }
+        await second.refresh()
+        await rest(second)
+        await rest(page)
+        XCTAssertTrue(answered)
+        let left = try await onServer()
+        XCTAssertEqual(left, [])
+        XCTAssertNil(page.writing?.trouble)
+    }
+
+    /// Two drafts of a change, from two windows. One goes with the words; the
+    /// other has a row, which offers nothing until they are gone.
+    func testARowDoesNotOfferToChangeWhatIsBeingDeleted() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        let one = await open(), two = await open(), words = try mine(one)
+        one.writing?.edit(words)
+        one.writing?.editor?.text = "Mine, one"
+        two.writing?.edit(words)
+        two.writing?.editor?.text = "Mine, two"
+        two.writing?.closeEditor()
+        var busy: [Bool?] = []
+        cloud.beforeSend = {
+            self.cloud.beforeSend = {}
+            guard let row = two.writing?.unsent.first else { return }
+            busy = [one, two].map { $0.writing?.isBusy(row) }
+            two.writing?.open(row)
+            XCTAssertNil(two.writing?.editor)
+        }
+        one.writing?.editor?.deleteFromChapter()
+        await rest(one)
+        await rest(two)
+        XCTAssertEqual(busy, [true, true])
+        let row = try XCTUnwrap(two.writing?.unsent.first)
+        XCTAssertEqual(row.text, "Mine, two")
+        XCTAssertEqual(two.writing?.isBusy(row), false)
     }
 
     /// What was typed when "Delete" was pressed waits where it was, unless the

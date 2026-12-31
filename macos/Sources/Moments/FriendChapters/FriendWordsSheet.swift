@@ -63,7 +63,7 @@ struct FriendWordsSheet: View {
                 .foregroundStyle(Paper.accent)
         }
         .buttonStyle(.plain)
-        .disabled(editor.stage != .writing)
+        .disabled(!editor.mayDelete)
         .accessibilityIdentifier("friends.write.delete")
     }
 

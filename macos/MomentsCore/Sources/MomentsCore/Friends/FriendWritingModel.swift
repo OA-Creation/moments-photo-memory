@@ -77,17 +77,18 @@ public final class FriendWritingModel: MyWritingPage {
     /// The words that are being written in a sheet.
     public private(set) var editor: FriendWordsEditor?
     public private(set) var isWorking = false
-    public var trouble: Trouble?
+    /// What this person tried to take out here, and it may still be there.
+    public var trouble: Trouble? { deletion.flatMap { $0.page === self ? $0.trouble : nil } }
     /// One photo is open over the page. The field and `trouble` show there,
     /// also when they came of something begun before.
     public private(set) var isPhotoOpen = false
     /// Fields that aren't over, also those whose words are on their way. One
     /// piece of writing is never in two of them, or it could be added twice.
     private var fields: [FriendWordsEditor] = []
-    /// Being deleted now, or perhaps gone by an earlier try; nil while the
-    /// notes can't be read.
-    private var takingOut: Set<String>?
-    /// The last deletion, for "Try again".
+    /// Perhaps gone by an earlier try, until a read tells; nil while the notes
+    /// can't be read.
+    private var noted: Set<String>?
+    /// For "Try again", also if the alert has let go of it before.
     @ObservationIgnored private var tried: (name: String, typed: MyWriting.Entry?)?
     /// Words of this person reached the chapter while their photo went.
     private var landedWithoutPhoto: Set<FriendPhotoID> = []
@@ -124,8 +125,17 @@ public final class FriendWritingModel: MyWritingPage {
         return landedWithoutPhoto.contains(photo) ? true : nil
     }
 
-    /// In a field, or on their way: nothing else may be done with them.
-    public func isBusy(_ words: Unsent) -> Bool { isInField(words.id) }
+    /// In a field, on their way, or a change of words that are being deleted:
+    /// nothing else may be done with them.
+    public func isBusy(_ words: Unsent) -> Bool { isInField(words.id) || words.record != nil && words.record == deletion?.name }
+
+    private var deletion: MyWritingDeletion? { writing.deletion(in: zoneName) }
+
+    /// Being deleted, or perhaps gone.
+    private var takingOut: Set<String>? { noted?.union([deletion?.name].compactMap { $0 }) }
+
+    /// One at a time in a chapter, on all its pages.
+    var mayDelete: Bool { takingOut?.isEmpty == true }
 
     private func isInField(_ id: String) -> Bool { fields.contains { $0.entryID == id } || writing.isInUse(id) }
 
@@ -146,7 +156,7 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     public func mayTakeOut(_ photo: FriendChapterPage.Photo) -> Bool {
-        photo.look == .picture && photo.addedBy == .me && takingOut?.contains(photo.id) == false
+        photo.look == .picture && photo.addedBy == .me && mayDelete
     }
 
     // MARK: Following the chapter
@@ -156,7 +166,7 @@ public final class FriendWritingModel: MyWritingPage {
         show(reading, isRead: true)
         // What may have gone out before the page was opened, and any deletion
         // that may have.
-        guard !isSettled || !isWorking && takingOut?.isEmpty == false else { return }
+        guard !isSettled || !isWorking && noted?.isEmpty == false else { return }
         isSettled = true
         run { await self.settle() }
     }
@@ -184,11 +194,12 @@ public final class FriendWritingModel: MyWritingPage {
 
     private func loadHere(isRead: Bool) {
         guard isOpen, let notes = try? sender.notes() else { return }
-        takingOut = Set(notes.flatMap(\.targets)).union(writing.memory.takingOut.keys)
+        noted = Set(notes.flatMap(\.targets))
         guard let entries = try? writing.contents().entries else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
         var found: [Unsent] = []
+        let deletion = deletion
         for entry in entries.reversed() {
             let field = fields.first { $0.entryID == entry.id }
             // Seen in the field on the page, or in another page's.
@@ -196,7 +207,7 @@ public final class FriendWritingModel: MyWritingPage {
             if field == nil, writing.isInUse(entry.id) { continue }
             // Typed over words that are being deleted: a moment, then it is
             // set aside with them or has a row.
-            if writing.memory.takingOut.values.contains(entry.id) { continue }
+            if let deletion, deletion.trouble == nil, deletion.typed?.id == entry.id { continue }
             guard let shown = unsent(entry, field: field, open: open, among: entries, in: reading) else { continue }
             if isRead, field == nil, settled(shown, entry, in: reading) { continue }
             found.append(shown)
@@ -333,7 +344,7 @@ public final class FriendWritingModel: MyWritingPage {
     func finishBefore(_ record: String?) async throws {
         await finish(try sender.notes().filter { note in note.kind == .post || record.map(note.targets.contains) ?? false })
         // Else the deletion could take the new words.
-        guard let record, try writing.memory.takingOut[record] != nil || sender.notes().contains(where: { $0.targets.contains(record) }) else { return }
+        guard let record, try deletion?.name == record || sender.notes().contains(where: { $0.targets.contains(record) }) else { return }
         throw FriendNotSent.entryGone
     }
 
@@ -398,7 +409,7 @@ public final class FriendWritingModel: MyWritingPage {
 
     /// Words that aren't in the chapter, to go on writing.
     public func open(_ words: Unsent) {
-        guard editor == nil, let words = newest(words), words.state != .unanswered, !isInField(words.id) else { return }
+        guard editor == nil, let words = newest(words), words.state != .unanswered, !isBusy(words) else { return }
         open(field(for: words))
     }
 
@@ -433,7 +444,7 @@ public final class FriendWritingModel: MyWritingPage {
     /// The same words once more, as the person asks. Where they have to see
     /// something first, the field opens.
     public func tryAgain(_ words: Unsent) async {
-        guard isOpen, editor == nil, let words = newest(words), mayTryAgain(words), !isInField(words.id) else { return }
+        guard isOpen, editor == nil, let words = newest(words), mayTryAgain(words), !isBusy(words) else { return }
         let field = field(for: words)
         guard field.stage == .writing, !isGone(words) else { return open(field) }
         fields.append(field)
@@ -495,19 +506,21 @@ public final class FriendWritingModel: MyWritingPage {
 
     /// - Parameter typed: what the field held in which it was confirmed.
     func takeOut(_ name: String, with typed: MyWriting.Entry?) {
-        guard isOpen, writing.memory.takingOut[name] == nil else { return }
-        trouble = nil
+        guard isOpen, deletion == nil || trouble?.name == name, noted?.subtracting([name]).isEmpty != false else { return }
         tried = (name, typed)
-        writing.memory.takingOut[name] = typed?.id ?? ""
+        writing.setDeletion(MyWritingDeletion(name: name, typed: typed), in: zoneName)
         load()
         // It goes on if the page closes.
         run(untilDone: true) { await self.takeOutNow(name, typed: typed) }
     }
 
-    /// "Cancel" where it says that this may not have been taken out: nothing
-    /// is sent any more, only looked at.
+    /// "Cancel" where it says that this may not have been taken out, or the
+    /// alert went away in another way: nothing is sent any more, only looked
+    /// at, and something else may be deleted.
     public func callOff(_ name: String) {
-        (trouble, tried) = (nil, nil)
+        guard trouble?.name == name else { return }
+        writing.setDeletion(nil, in: zoneName)
+        load()
         run(untilDone: true) { await self.settle() }
     }
 
@@ -522,8 +535,9 @@ public final class FriendWritingModel: MyWritingPage {
     private func deleteOnce(_ name: String) async throws -> FriendTakeOutOutcome {
         // An earlier try may have got there.
         for note in try sender.notes() where note.targets.contains(name) {
+            // Another page may have looked first: then this one's read decides.
             let outcome = await look(after: note)
-            guard outcome == .stays else { return outcome }
+            guard outcome == .stays || outcome == .outdated else { return outcome }
         }
         // A change of them may still be on its way.
         await finish(try sender.notes().filter { $0.kind == .post && $0.words.contains { $0.record == name } })
@@ -558,15 +572,16 @@ public final class FriendWritingModel: MyWritingPage {
                     try? writing.keepUnsent(id: typed.id, isSetAside: true)
                 }
             case .notKnown(_, let why), .mayStillAppear(let why): failed = Trouble(name: name, why: why)
-            case .stays, .outdated: break
+            case .stays, .outdated: failed = Trouble(name: name, why: nil)
             }
         } catch {
             failed = Trouble(name: name, why: FriendSendTrouble(error))
         }
-        writing.memory.takingOut[name] = nil
+        // Without its page nobody is asked, and the look after it comes now.
+        let asks = isOpen && failed != nil
+        writing.setDeletion(asks ? MyWritingDeletion(name: name, trouble: failed, page: self) : nil, in: zoneName)
         load()
-        if isOpen, let failed { trouble = failed }
-        await page?.refresh()
+        if isOpen { await page?.refresh() } else { await settle() }
     }
 
     // MARK: Work
@@ -596,6 +611,7 @@ public final class FriendWritingModel: MyWritingPage {
     /// typed is kept for the account that typed it.
     func close() {
         guard isOpen else { return }
+        if let trouble { callOff(trouble.name) }
         closeEditor()
         for field in fields { field.leave() }
         writing.save()

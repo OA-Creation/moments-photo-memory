@@ -41,7 +41,8 @@ private final class Walk {
     static let places = [
         "typed", "late", "late in a closed field", "autosaved", "sent", "added", "compare", "full", "unanswered", "deleted", "crash while sending",
         "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile", "called off",
-        "deleted at last", "left the alert", "read under the alert", "network under the alert", "second page under the alert", "stays"
+        "deleted at last", "left the alert", "read under the alert", "network under the alert", "second page under the alert", "stays",
+        "another deletion"
     ]
     private let me = "_anna", starter = "_starter"
 
@@ -88,6 +89,8 @@ private final class Walk {
     private var deletionsAllowed = 0
     /// The person said yes to one, and nothing after it.
     private var hasYes = false
+    /// Each of them, and the page that owes the person an answer.
+    private var yeses: [(name: String, page: FriendReadingModel)] = []
     /// What each entry said.
     private var said: [String: String] = [:]
     private var isChangedElsewhere = false
@@ -295,6 +298,12 @@ private final class Walk {
         }
     }
 
+    /// No page asks, and no request may have gone out: each offers to delete.
+    private func checkUnlocked() {
+        guard !pages.contains(where: { $0.writing?.trouble != nil }), (try? sender.notes().contains { $0.kind == .takeOut }) == false else { return }
+        if pages.contains(where: { $0.page != nil && $0.writing?.mayDelete == false }) { fail("Deleting stays locked") }
+    }
+
     /// Every open piece of writing is in a row, or in the field where one
     /// would look for it. Closes the sheet.
     private func checkSeen(_ page: FriendReadingModel) {
@@ -352,6 +361,7 @@ private final class Walk {
             }
             await rest()
             if deletions != deletionsAllowed { fail("\(log.last ?? ""): deleted without a yes") }
+            checkUnlocked()
             check(log.last ?? "")
             if failure == nil, chance(20), let page = pick(pages) { checkSeen(page) }
         }
@@ -366,6 +376,7 @@ private final class Walk {
         await rest()
         check("the end")
         if deletions != deletionsAllowed { fail("Deleted at the end") }
+        if pages[0].writing?.mayDelete != true { fail("Deleting is locked at the end") }
         checkSeen(pages[0])
         for words in pages[0].writing?.unsent ?? [] { await pages[0].writing?.tryAgain(words) }
         await rest()
@@ -408,7 +419,7 @@ private final class Walk {
             allIsWell()
         }
         switch Int.random(in: 0 ..< 100, using: &random) {
-        case 0 ..< 22:
+        case 0 ..< 18:
             if let field = pick(fields) { type(in: field) } else { await openField(page, writing) }
         case 22 ..< 34: await openField(page, writing)
         case 34 ..< 50: await send()
@@ -428,7 +439,7 @@ private final class Walk {
                     await writing.tryAgain(words)
                 }
             }
-        case 64 ..< 70: await delete(page, writing)
+        case 18 ..< 22, 64 ..< 70: await delete(page, writing)
         case 70 ..< 78: await elsewhere()
         case 78 ..< 82:
             isDiskFull.toggle()
@@ -464,6 +475,8 @@ private final class Walk {
         default: late()
         }
     }
+
+    private func owner(of field: FriendWordsEditor) -> FriendReadingModel? { pages.first { $0.writing?.editor === field } }
 
     private func autosave() {
         note("autosaved")
@@ -586,6 +599,7 @@ private final class Walk {
     private func meanwhile(_ when: String) async {
         guard killed == nil, chance(45) else { return }
         log.append("  \(when) the request:")
+        if hasYes, chance(40) { return deleteAnother() }
         look()
         switch Int.random(in: 0 ..< 14, using: &random) {
         case 0 ..< 5: late()
@@ -626,7 +640,24 @@ private final class Walk {
         (cloud.beforeSend, cloud.meanwhile, cloud.beforePage) = (old.beforeSend, old.meanwhile, old.beforePage)
     }
 
+    /// So that there is something to delete, and something else beside it.
+    private func addOnTheMac(_ page: FriendReadingModel) async {
+        guard server.isReachable, !server.isStorageFull else { return }
+        words += 1
+        log.append("on the Mac: new, mac\(words)")
+        do {
+            _ = try await other.post(
+                FriendPost(photos: [], words: [.init(writingID: UUID().uuidString, text: "mac\(words)", target: photos.first.map { .newUnder($0) } ?? .newInChapter)]),
+                seen: try await other.read()
+            )
+        } catch { log.append("  on the Mac: \(error)") }
+        await page.refresh()
+        await rest()
+    }
+
     private func delete(_ page: FriendReadingModel, _ writing: FriendWritingModel) async {
+        for _ in onServer.count ..< max(2, onServer.count) { await addOnTheMac(page) }
+        if let editor = writing.editor, editor.record == nil { leave(editor, writing: writing) }
         if writing.editor == nil, let words = pick(Self.words(on: page).filter(writing.mayEdit)) {
             writing.edit(words)
             gather()
@@ -637,7 +668,7 @@ private final class Walk {
             // Now and then the words can't be had, or there is no network.
             if self.chance(30) { self.cloud.unread = [name] }
             if self.chance(30) { self.server.isReachable = false }
-            await self.yes(name, typed: Self.split(field.text)) {
+            await self.yes(name, typed: Self.split(field.text), on: self.owner(of: field) ?? page) {
                 field.deleteFromChapter()
                 return field.isDone
             }
@@ -657,7 +688,7 @@ private final class Walk {
                 }
                 guard self.chance(60) else { return self.note("left the alert") }
                 self.log.append("  try again")
-                await self.yes(name, typed: Self.split(field.text)) {
+                await self.yes(name, typed: Self.split(field.text), on: page) {
                     writing.takeOut(name)
                     return true
                 }
@@ -666,24 +697,52 @@ private final class Walk {
         }
     }
 
-    /// The only time a deletion may go out, and that once.
-    private func yes(_ name: String, typed: Set<String>, _ say: () -> Bool) async {
+    /// The only time deletions may go out, one for each yes. Each of them
+    /// works, or its page says that it didn't.
+    private func yes(_ name: String, typed: Set<String>, on page: FriendReadingModel, _ say: () -> Bool) async {
         let before = deletions
-        hasYes = true
+        (hasYes, yeses) = (true, [])
         // Before anything of it runs.
-        if say() { confirmed[name] = typed }
+        if say() { agreed(name, typed, page) }
+        if chance(30) { deleteAnother() }
         await rest()
         hasYes = false
-        // It didn't work, so all of it must be seen again.
-        if onServer.contains(where: { $0.name == name }) { confirmed[name] = nil }
-        if deletions > before + 1 { fail("One yes, and deleted \(deletions - before) times") }
+        for (name, page) in yeses where onServer.contains(where: { $0.name == name }) {
+            // It didn't work, so all of it must be seen again.
+            confirmed[name] = nil
+            guard killed == nil, pages.contains(where: { $0 === page }), page.writing?.trouble?.name != name else { continue }
+            fail("Not deleted, and nothing says so: \(name)")
+        }
+        if deletions > before + yeses.count { fail("\(yeses.count) yes, and deleted \(deletions - before) times") }
         deletionsAllowed += deletions - before
+    }
+
+    private func agreed(_ name: String, _ typed: Set<String>, _ page: FriendReadingModel) {
+        confirmed[name] = typed
+        yeses.append((name, page))
+    }
+
+    /// Before the first deletion is over, on any page: the same words or others.
+    private func deleteAnother() {
+        guard let page = pick(pages), let writing = page.writing else { return }
+        if writing.editor == nil, let words = pick(Self.words(on: page).filter(writing.mayEdit)) {
+            writing.edit(words)
+            gather()
+        }
+        guard let field = writing.editor, field.stage == .writing, let name = field.record else { return }
+        note("another deletion")
+        field.deleteFromChapter()
+        log.append("  and delete \(name), mine \"\(field.text)\", \(field.isDone)")
+        if field.isDone { agreed(name, Self.split(field.text), page) }
+        if field.isDone, !hasYes { fail("Another deletion while the alert asks") }
+        gather()
     }
 
     /// The alert asks "Cancel" or "Try again", and life goes on.
     private func underTheAlert() async {
         for _ in 0 ..< Int.random(in: 0 ..< 4, using: &random) where killed == nil {
-            switch Int.random(in: 0 ..< 4, using: &random) {
+            switch Int.random(in: 0 ..< 5, using: &random) {
+            case 4: deleteAnother()
             case 0:
                 server.isReachable.toggle()
                 log.append("  under the alert: reachable \(server.isReachable)")

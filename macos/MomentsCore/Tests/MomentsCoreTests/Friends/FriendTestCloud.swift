@@ -23,6 +23,8 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     var unreadHaveNoCreator = false
     /// Runs when a page is asked for, after the account was checked.
     var beforePage: () -> Void = {}
+    /// A page takes time to arrive.
+    var onPage: () async -> Void = {}
     var sent: [[FriendSave]] = []
     var tickets: [Int] = []
     var reads = 0
@@ -36,6 +38,7 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
 
     func page(after token: Int?, withPictures: Bool, check: () throws -> Void) async throws -> FriendReadPage<Int> {
         beforePage()
+        await onPage()
         reads += 1
         let page: Server.Page
         do { page = try (isElsewhere ? Server(owner: me) : server).page(for: me, after: token ?? 0, limit: 2) } catch {

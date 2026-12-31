@@ -96,7 +96,7 @@ struct FriendWriteSheet: View {
         }
         .buttonStyle(.plain)
         .phoneGroup()
-        .disabled(editor.stage != .writing)
+        .disabled(!editor.mayDelete)
         .accessibilityIdentifier("friends.write.delete")
     }
 

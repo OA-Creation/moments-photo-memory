@@ -127,7 +127,7 @@ public final class MyWriting {
     public private(set) var isOpen = true
     private let folder: URL
     private let disk: MyWritingDisk
-    let memory: MyWritingMemory
+    private let memory: MyWritingMemory
     private var saving: Task<Void, Never>?
     /// The disk refused, so the next try isn't soon.
     private var isWaitingLong = false
@@ -195,6 +195,15 @@ public final class MyWriting {
     }
 
     func tellPages(gone names: Set<String>) { for each in memory.pages { each.page?.wentFromChapter(names) } }
+
+    /// Nil if the page that asked is gone.
+    func deletion(in chapterID: String) -> MyWritingDeletion? {
+        memory.deletions[folder.appendingPathComponent(chapterID)].flatMap { $0.trouble != nil && $0.page == nil ? nil : $0 }
+    }
+
+    func setDeletion(_ deletion: MyWritingDeletion?, in chapterID: String) {
+        memory.deletions[folder.appendingPathComponent(chapterID)] = deletion
+    }
 
     func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
 
@@ -478,15 +487,24 @@ public final class MyWritingMemory {
     @ObservationIgnored fileprivate var fields: [URL: Holder] = [:]
     fileprivate var refused: Set<URL> = []
     @ObservationIgnored fileprivate var pages: [Page] = []
-    /// Records that some page is deleting just now, each with the piece in
-    /// which the person had begun to change them.
-    @ObservationIgnored var takingOut: [String: String] = [:]
+    fileprivate var deletions: [URL: MyWritingDeletion] = [:]
 
     public init() {}
 
     fileprivate struct Page { weak var page: (any MyWritingPage)? }
 
     fileprivate struct Holder { weak var field: (any MyWritingField)? }
+}
+
+/// The one deletion of a chapter, for all its pages: from the person's yes
+/// until it is over, or until they answered that it didn't work.
+struct MyWritingDeletion {
+    let name: String
+    /// What the field held in which it was confirmed.
+    var typed: MyWriting.Entry?
+    /// It didn't work, and this page asks what to do.
+    var trouble: FriendWritingModel.Trouble?
+    weak var page: (any MyWritingPage)?
 }
 
 /// An open page with rows for these words.
