@@ -133,14 +133,21 @@ struct FriendUnsentRow: View {
     }
 }
 
-/// The system's own text field with its own undo. What is typed is kept on
-/// this device, at the latest when the app goes to the background.
+/// The system's own text field with its own undo. `MyWriting` saves what is
+/// typed while the person goes on; here only the moments after which there
+/// may be no other.
 struct FriendWordsField: View {
     @Bindable var editor: FriendWordsEditor
     var isFocused: FocusState<Bool>.Binding
     let minHeight: CGFloat
     let radius: CGFloat
     @Environment(\.scenePhase) private var scenePhase
+
+    #if os(iOS)
+    private static let ending = UIApplication.willTerminateNotification
+    #else
+    private static let ending = NSApplication.willTerminateNotification
+    #endif
 
     var body: some View {
         TextEditor(text: $editor.text)
@@ -155,6 +162,8 @@ struct FriendWordsField: View {
             .accessibilityLabel(FriendWords.write)
             .accessibilityIdentifier("friends.write.field")
             .onChange(of: scenePhase) { (_: ScenePhase, now: ScenePhase) in if now != .active { editor.keep() } }
+            .onChange(of: isFocused.wrappedValue) { (_: Bool, isIn: Bool) in if !isIn { editor.keep() } }
+            .onReceive(NotificationCenter.default.publisher(for: Self.ending)) { (_: Notification) in editor.keep() }
     }
 }
 

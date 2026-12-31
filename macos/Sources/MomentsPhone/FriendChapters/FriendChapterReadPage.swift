@@ -56,6 +56,8 @@ private struct FriendChapterReadContent: View {
                             ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
                             unsent(at: nil)
                             if model.writing?.mayWrite == true { writeAboutChapter }
+                        } else if let writing = model.writing, !model.wordsWithoutPage.isEmpty {
+                            rows(model.wordsWithoutPage, writing)
                         } else if model.isReading {
                             WaitingIndicator()
                                 .frame(maxWidth: .infinity, minHeight: 200)
@@ -280,9 +282,13 @@ private struct FriendChapterReadContent: View {
     @ViewBuilder
     private func unsent(at photo: FriendPhotoID?) -> some View {
         if let writing = model.writing {
-            ForEach(writing.unsent(at: photo)) { (words: FriendWritingModel.Unsent) in
-                FriendUnsentRow(words: words, writing: writing, faceSide: Self.faceSide, nameFont: .footnote)
-            }
+            rows(writing.unsent(at: photo), writing)
+        }
+    }
+
+    private func rows(_ unsent: [FriendWritingModel.Unsent], _ writing: FriendWritingModel) -> some View {
+        ForEach(unsent) { (words: FriendWritingModel.Unsent) in
+            FriendUnsentRow(words: words, writing: writing, faceSide: Self.faceSide, nameFont: .footnote)
         }
     }
 
