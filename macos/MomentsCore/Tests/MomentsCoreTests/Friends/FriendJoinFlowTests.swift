@@ -193,6 +193,57 @@ final class FriendJoinFlowTests: XCTestCase {
         XCTAssertEqual(flow.page, .beforeGoingIn)
     }
 
+    /// Both clicks wait in line before the first one's work begins.
+    func testADoubleClickIsOneClick() async {
+        var sent = 0, entered = 0
+        use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in entered += 1; return .own(zone) }, ask: { [asked] _ in
+            sent += 1
+            return asked
+        })
+        let asking = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let asks = [Task { await asking.ask() }, Task { await asking.ask() }]
+        for click in asks { await click.value }
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(asking.isDone)
+        let entering = FriendJoinFlow(model: model)
+        await entering.look(at: link)
+        let joins = [Task { await entering.goIn() }, Task { await entering.goIn() }]
+        for click in joins { await click.value }
+        XCTAssertEqual(entered, 1)
+        XCTAssertTrue(entering.isDone)
+    }
+
+    func testALinkRightAfterAClickIsStillLookedAt() async {
+        var sent = 0
+        use(open: { [zone] _ in .mayAccept(zone) }, ask: { [asked] _ in sent += 1; return asked })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        let handedOver = Task { await flow.look(at: other) }
+        await tap.value
+        await handedOver.value
+        XCTAssertEqual(flow.text, other.url.absoluteString)
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+        XCTAssertFalse(flow.isDone)
+        XCTAssertFalse(flow.isWaiting)
+        XCTAssertEqual(sent, 0, "The page was about the other link before anything went out")
+    }
+
+    func testClosingRightAfterAClickSendsNothingAndHoldsNobodyUp() async {
+        var sent = 0
+        use(ask: { [asked] _ in sent += 1; return asked })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        let closing = Task { flow.close() }
+        await closing.value
+        XCTAssertFalse(model.isJoining)
+        await tap.value
+        XCTAssertEqual(sent, 0)
+        let next = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        await next.ask()
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(next.isDone)
+    }
+
     func testNotNowBeforeGoingInKeepsThemOut() async throws {
         let gate = Gate()
         var entered = 0

@@ -23,11 +23,7 @@ public final class FriendJoinFlow: Identifiable {
     /// What `model.notice` is about: never shown for another text.
     private var tried: String?
     private var mayAccept: FriendChapterLink?
-    /// Goes up with a link the system hands over, so that an older answer
-    /// doesn't close the page.
-    @ObservationIgnored private var turn = 0
-    @ObservationIgnored private var isClosed = false
-    @ObservationIgnored private var running: [Int: Task<FriendChaptersModel.JoinStep, Never>] = [:]
+    private let work = FriendPageWork()
 
     public init(model: FriendChaptersModel, text: String = "") {
         self.model = model
@@ -37,19 +33,18 @@ public final class FriendJoinFlow: Identifiable {
     /// The page went away. What was not sent yet is not sent any more, and
     /// nobody goes in; what was sent stands, and the list shows it.
     public func close() {
-        guard !isClosed else { return }
-        isClosed = true
-        if !running.isEmpty { model.letGo() }
-        running.values.forEach { $0.cancel() }
+        guard !work.isClosed else { return }
+        if work.hasUnfinished { model.letGo() }
+        work.close()
     }
 
     /// Under the field, about what is in it.
     public var notice: FriendChaptersModel.JoinNotice? { tried == text ? model.notice : nil }
-    public var isWaiting: Bool { model.isJoining }
+    public var isWaiting: Bool { work.isWorking }
 
     /// Whether "Ask to join" can be tapped.
     public var mayAsk: Bool {
-        model.canAsk && !isDone && !model.isJoining && notice != .notALink && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.canAsk && !isDone && !isWaiting && notice != .notALink && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The page said before what the starter will see. One tap, one request.
@@ -62,38 +57,34 @@ public final class FriendJoinFlow: Identifiable {
     /// A link the system handed over goes into the field. Sends nothing, and
     /// doesn't wait for what is still running about another link.
     public func look(at link: FriendChapterLink) async {
-        guard !isClosed else { return }
-        if !running.isEmpty { model.letGo() }
+        guard !work.isClosed else { return }
+        if work.hasUnfinished { model.letGo() }
         text = link.url.absoluteString
         page = .paste
         // The page is about this link now, if it was still there to take it.
         isDone = false
         mayAccept = nil
-        await follow { await self.model.look(at: link) }
+        await follow(displacing: true) { await self.model.look(at: link) }
     }
 
     /// The person's yes to going in.
     public func goIn() async {
-        guard let mayAccept, !isDone, !model.isJoining else { return }
+        guard let mayAccept, !isDone, !isWaiting else { return }
         await follow { await self.model.accept(mayAccept) }
     }
 
-    /// The work is a task of its own, so that `close` can stop it.
-    private func follow(_ work: @escaping @MainActor () async -> FriendChaptersModel.JoinStep) async {
-        // A second tap sends nothing and changes nothing here.
-        guard !isClosed, !model.isJoining else { return }
-        turn += 1
-        let mine = turn
-        tried = text
-        let task = friendPageWork(work) {
-            self.running[mine] = nil
-            if mine == self.turn, !self.isClosed { self.show($0) }
-        }
-        running[mine] = task
-        let step = await task.value
+    private func follow(
+        displacing: Bool = false, _ ask: @escaping @MainActor () async -> FriendChaptersModel.JoinStep
+    ) async {
+        let text = text
+        let step = await work.run(displacing: displacing, {
+            self.tried = text
+            return await ask()
+        }, end: { self.show($0) })
+        guard let step else { return }
         // Closed on the way in: whether they are in, only the list can tell.
-        // Not part of the task, which `close` may have called off.
-        if step == .isIn || isClosed { await model.refresh() }
+        // Not part of the work, which `close` may have called off.
+        if step == .isIn || work.isClosed { await model.refresh() }
     }
 
     private func show(_ step: FriendChaptersModel.JoinStep) {
