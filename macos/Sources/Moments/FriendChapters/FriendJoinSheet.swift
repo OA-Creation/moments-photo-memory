@@ -21,6 +21,7 @@ private struct FriendChaptersJoining: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(FriendChaptersFollowing())
+            .friendChapterClosedAlert()
             .onGeometryChange(for: Bool.self) { (proxy: GeometryProxy) -> Bool in
                 proxy.size.width < 900
             } action: { (narrow: Bool) in
