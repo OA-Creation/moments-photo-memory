@@ -502,9 +502,10 @@ struct MyWritingDeletion {
     let name: String
     /// What the field held in which it was confirmed.
     var typed: MyWriting.Entry?
-    /// It didn't work, and this page asks what to do.
+    /// It didn't work, and this page asks what to do. The page itself, since
+    /// an open field keeps its writing model in memory.
     var trouble: FriendWritingModel.Trouble?
-    weak var page: (any MyWritingPage)?
+    weak var page: FriendReadingModel?
 }
 
 /// An open page with rows for these words.

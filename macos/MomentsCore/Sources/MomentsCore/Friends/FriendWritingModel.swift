@@ -65,6 +65,8 @@ public final class FriendWritingModel: MyWritingPage {
 
     /// Why something may not have been taken out.
     public struct Trouble: Equatable, Sendable {
+        /// Each failure has its own.
+        let id = UUID()
         /// The photo or the words.
         public let name: String
         public let why: FriendSendTrouble?
@@ -78,7 +80,7 @@ public final class FriendWritingModel: MyWritingPage {
     public private(set) var editor: FriendWordsEditor?
     public private(set) var isWorking = false
     /// What this person tried to take out here, and it may still be there.
-    public var trouble: Trouble? { deletion.flatMap { $0.page === self ? $0.trouble : nil } }
+    public var trouble: Trouble? { deletion.flatMap { $0.page === page ? $0.trouble : nil } }
     /// One photo is open over the page. The field and `trouble` show there,
     /// also when they came of something begun before.
     public private(set) var isPhotoOpen = false
@@ -97,6 +99,7 @@ public final class FriendWritingModel: MyWritingPage {
     @ObservationIgnored weak var page: FriendReadingModel?
     @ObservationIgnored private(set) var isOpen = true
     @ObservationIgnored private var isSettled = false
+    @ObservationIgnored private var isLooking = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Those that closing the page doesn't stop.
     @ObservationIgnored private var goingOn: Set<UUID> = []
@@ -165,8 +168,8 @@ public final class FriendWritingModel: MyWritingPage {
     func read(_ reading: FriendChapterReading) {
         show(reading, isRead: true)
         // What may have gone out before the page was opened, and any deletion
-        // that may have.
-        guard !isSettled || !isWorking && noted?.isEmpty == false else { return }
+        // that may have. While this page asks, the answer looks.
+        guard !isSettled || !isLooking && trouble == nil && noted?.isEmpty == false else { return }
         isSettled = true
         run { await self.settle() }
     }
@@ -309,9 +312,15 @@ public final class FriendWritingModel: MyWritingPage {
 
     private func settle() async {
         guard let notes = try? sender.notes(), !notes.isEmpty else { return }
+        isLooking = true
+        defer { isLooking = false }
         await finish(notes)
         load()
         await page?.refresh()
+        // The look may have failed for a moment. Once more, not for ever.
+        guard noted?.isEmpty == false, let left = try? sender.notes().filter({ $0.kind == .takeOut }) else { return }
+        await finish(left)
+        load()
     }
 
     /// Finds out about them. Sends no words.
@@ -517,8 +526,9 @@ public final class FriendWritingModel: MyWritingPage {
     /// "Cancel" where it says that this may not have been taken out, or the
     /// alert went away in another way: nothing is sent any more, only looked
     /// at, and something else may be deleted.
-    public func callOff(_ name: String) {
-        guard trouble?.name == name else { return }
+    /// - Parameter asked: what the alert was about; a newer one stays.
+    public func callOff(_ asked: Trouble) {
+        guard trouble == asked else { return }
         writing.setDeletion(nil, in: zoneName)
         load()
         run(untilDone: true) { await self.settle() }
@@ -578,10 +588,10 @@ public final class FriendWritingModel: MyWritingPage {
             failed = Trouble(name: name, why: FriendSendTrouble(error))
         }
         // Without its page nobody is asked, and the look after it comes now.
-        let asks = isOpen && failed != nil
-        writing.setDeletion(asks ? MyWritingDeletion(name: name, trouble: failed, page: self) : nil, in: zoneName)
+        let page = isOpen ? page : nil
+        writing.setDeletion(page != nil && failed != nil ? MyWritingDeletion(name: name, trouble: failed, page: page) : nil, in: zoneName)
         load()
-        if isOpen { await page?.refresh() } else { await settle() }
+        if let page { await page.refresh() } else { await settle() }
     }
 
     // MARK: Work
@@ -611,7 +621,7 @@ public final class FriendWritingModel: MyWritingPage {
     /// typed is kept for the account that typed it.
     func close() {
         guard isOpen else { return }
-        if let trouble { callOff(trouble.name) }
+        if let trouble { callOff(trouble) }
         closeEditor()
         for field in fields { field.leave() }
         writing.save()

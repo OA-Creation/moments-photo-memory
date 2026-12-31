@@ -15,6 +15,8 @@ final class FriendWritingModelTests: XCTestCase {
     private var cloud: FriendTestCloud!
     private var senders: [String: FriendSender<FriendTestCloud, FriendTestCloud>] = [:]
     private var isDiskFull = false
+    /// The journal can't end a note.
+    private var isJournalStuck = false
     /// What the app holds until it ends.
     private var memory = MyWritingMemory()
     private var isPageOffline = false
@@ -55,9 +57,15 @@ final class FriendWritingModelTests: XCTestCase {
     private func sender(_ person: String, device: String = "phone") -> FriendSender<FriendTestCloud, FriendTestCloud> {
         if let known = senders[person + device] { return known }
         let cloud = person == anna && device == "phone" ? cloud! : FriendTestCloud(server, me: person)
+        var disk = MyWritingDisk.live
+        let remove = disk.remove
+        disk.remove = { [weak self] file in
+            if MainActor.assumeIsolated({ self?.isJournalStuck == true }) { throw CocoaError(.fileWriteOutOfSpace) }
+            try remove(file)
+        }
         let made = FriendSender(
             zone: zone(person), account: person,
-            journal: FriendJournal(root: root.appendingPathComponent("journal-\(device)"), accountID: person),
+            journal: FriendJournal(root: root.appendingPathComponent("journal-\(device)"), accountID: person, disk: disk),
             writing: words(device, person), source: cloud, sink: cloud
         )
         senders[person + device] = made
@@ -1122,7 +1130,7 @@ final class FriendWritingModelTests: XCTestCase {
             if !restarts {
                 await page.refresh()
                 await rest(page)
-                page.writing?.callOff(name)
+                callOff(on: page)
             } else {
                 page.close()
                 restart()
@@ -1295,7 +1303,7 @@ final class FriendWritingModelTests: XCTestCase {
     /// "Cancel" before anything went out: nothing is ever sent.
     func testCancelEndsADeletionThatNeverWentOut() async throws {
         let (page, name) = try await deletionInTrouble([])
-        page.writing?.callOff(name)
+        callOff(on: page)
         await rest(page)
         XCTAssertNil(page.writing?.trouble)
         XCTAssertEqual(try sender(anna).notes(), [])
@@ -1327,7 +1335,7 @@ final class FriendWritingModelTests: XCTestCase {
             XCTAssertNil(second.writing?.trouble)
             XCTAssertEqual(page.writing?.trouble?.name, name)
             XCTAssertEqual(deletions(), 0)
-            if tries { page.writing?.takeOut(name) } else { page.writing?.callOff(name) }
+            if tries { page.writing?.takeOut(name) } else { callOff(on: page) }
             await rest(page)
             await second.refresh()
             await rest(second)
@@ -1338,6 +1346,8 @@ final class FriendWritingModelTests: XCTestCase {
             second.close()
         }
     }
+
+    private func callOff(on page: FriendReadingModel) { if let trouble = page.writing?.trouble { page.writing?.callOff(trouble) } }
 
     private func two() async throws -> (page: FriendReadingModel, a: FriendChapterPage.Words, b: FriendChapterPage.Words) {
         for text in ["A", "B"] { try await elsewhere(anna, text, .newUnder(photo)) }
@@ -1416,7 +1426,7 @@ final class FriendWritingModelTests: XCTestCase {
                 switch way {
                 case "Cancel", "full disk":
                     XCTAssertEqual(page.writing?.trouble?.name, a.id, way)
-                    page.writing?.callOff(a.id)
+                    callOff(on: page)
                 case "closed", "account": leave()
                 case "ended":
                     restart()
@@ -1440,6 +1450,98 @@ final class FriendWritingModelTests: XCTestCase {
                 page.close()
             }
         }
+    }
+
+    /// Let go of without `close`, with and without a field that is still open.
+    func testAPageThatIsGoneLocksNothing() async throws {
+        for (hasField, fails) in [(false, true), (true, true), (true, false)] {
+            var page: FriendReadingModel?
+            let a: FriendChapterPage.Words, b: FriendChapterPage.Words
+            (page, a, b) = try await two()
+            let second = await open()
+            page?.writing?.edit(a)
+            server.isReachable = false
+            page?.writing?.editor?.deleteFromChapter()
+            if hasField { page?.writing?.edit(b) }
+            weak var gone = page
+            if fails {
+                await rest(try XCTUnwrap(page))
+                XCTAssertEqual(page?.writing?.trouble?.name, a.id)
+            }
+            page = nil
+            for _ in 0 ..< 10000 where gone != nil { await Task.yield() }
+            XCTAssertNil(gone)
+            for _ in 0 ..< 1000 { await Task.yield() }
+            server.isReachable = true
+            await second.refresh()
+            await rest(second)
+            XCTAssertEqual(second.writing?.mayDelete, true, "\(hasField), \(fails)")
+            for (words, rest) in [(b, ["A"]), (a, [])] {
+                second.writing?.takeOut(words.id)
+                await self.rest(second)
+                let left = try await onServer()
+                XCTAssertEqual(left, rest, "\(hasField), \(fails)")
+            }
+            second.close()
+        }
+    }
+
+    /// The look fails for a moment, and the read right after it works: after
+    /// "Cancel", and while the page does something else.
+    func testAReadAfterAFailedLookLooksAgain() async throws {
+        for writes in [false, true] {
+            let (page, name) = try await deletionInTrouble([.never])
+            if writes { server.isReachable = false }
+            var calls = 0
+            if !writes {
+                cloud.beforePage = {
+                    calls += 1
+                    self.server.isReachable = calls > 1
+                }
+            }
+            callOff(on: page)
+            await rest(page)
+            cloud.beforePage = {}
+            if writes {
+                XCTAssertEqual(page.writing?.mayDelete, false)
+                server.isReachable = true
+                try await write("More", in: page, at: photo)
+                await rest(page)
+            }
+            XCTAssertEqual(page.writing?.mayDelete, true, "Writes: \(writes)")
+            XCTAssertEqual(try sender(anna).notes(), [])
+            page.close()
+        }
+    }
+
+    /// The refresh works each time, and the look never does.
+    func testAFailedLookIsNotRepeatedForEver() async throws {
+        let (page, _) = try await deletionInTrouble([.never])
+        let before = cloud.reads
+        isJournalStuck = true
+        callOff(on: page)
+        await rest(page)
+        XCTAssertEqual(page.writing?.isWorking, false)
+        XCTAssertLessThan(cloud.reads, before + 20)
+        XCTAssertEqual(page.writing?.mayDelete, false)
+        isJournalStuck = false
+        await page.refresh()
+        await rest(page)
+        XCTAssertEqual(page.writing?.mayDelete, true)
+    }
+
+    /// The alert goes away late, when "Try again" has already failed, too.
+    func testAnOldAlertDoesNotEndTheNextOne() async throws {
+        let (page, name) = try await deletionInTrouble([])
+        let old = try XCTUnwrap(page.writing?.trouble)
+        page.writing?.takeOut(name)
+        await rest(page)
+        let new = try XCTUnwrap(page.writing?.trouble)
+        XCTAssertNotEqual(old, new)
+        page.writing?.callOff(old)
+        XCTAssertEqual(page.writing?.trouble, new)
+        page.writing?.callOff(new)
+        XCTAssertNil(page.writing?.trouble)
     }
 
     /// A request may have gone out, the app ended, and there is no network to
@@ -1541,7 +1643,7 @@ final class FriendWritingModelTests: XCTestCase {
                 server.isReachable = true
                 page.writing?.takeOut(name)
             } else if answer != "left", answer != "ended" {
-                page.writing?.callOff(name)
+                callOff(on: page)
             }
             await rest(page)
             isDiskFull = false
@@ -1561,7 +1663,7 @@ final class FriendWritingModelTests: XCTestCase {
     func testCancelLooksWhatBecameOfADeletionAndTheWordsStay() async throws {
         let (page, name) = try await deletionInTrouble([.never])
         let before = deletions()
-        page.writing?.callOff(name)
+        callOff(on: page)
         await rest(page)
         await page.refresh()
         await rest(page)
@@ -1578,7 +1680,7 @@ final class FriendWritingModelTests: XCTestCase {
             var (page, name) = try await deletionInTrouble([.never])
             let before = deletions()
             server.isReachable = false
-            page.writing?.callOff(name)
+            callOff(on: page)
             await rest(page)
             XCTAssertEqual(page.writing?.mayEdit(try mine(page)), false)
             if ends {
@@ -1606,7 +1708,7 @@ final class FriendWritingModelTests: XCTestCase {
         page.writing?.editor?.deleteFromChapter()
         await rest(page)
         cloud.meanwhile = {}
-        page.writing?.callOff(try XCTUnwrap(page.writing?.trouble).name)
+        callOff(on: page)
         await rest(page)
         server.isReachable = true
         await page.refresh()
@@ -1620,7 +1722,7 @@ final class FriendWritingModelTests: XCTestCase {
     func testDeletingAgainAfterCancel() async throws {
         let (page, name) = try await deletionInTrouble([.never])
         server.isReachable = false
-        page.writing?.callOff(name)
+        callOff(on: page)
         await rest(page)
         server.isReachable = true
         page.writing?.takeOut(name)

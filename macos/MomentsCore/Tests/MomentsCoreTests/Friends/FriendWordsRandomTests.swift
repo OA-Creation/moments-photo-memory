@@ -682,7 +682,7 @@ private final class Walk {
                 if self.chance(45) {
                     self.note("called off")
                     self.log.append("  cancel")
-                    writing.callOff(name)
+                    writing.callOff(writing.trouble!)
                     await self.rest()
                     return
                 }
