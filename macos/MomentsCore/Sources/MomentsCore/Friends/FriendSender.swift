@@ -37,10 +37,16 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
 
     /// Sends what the person confirmed while they saw `seen`. When it throws,
     /// nothing was sent.
-    public func post(_ post: FriendPost, seen: FriendWholeChapter) async throws -> FriendPostOutcome {
+    /// - Parameter lastCheck: whatever must still be true. Nothing waits
+    ///   between its return and the request; when it throws, nothing is sent.
+    public func post(
+        _ post: FriendPost, seen: FriendWholeChapter, lastCheck: () async throws -> Void = {}
+    ) async throws -> FriendPostOutcome {
         let (action, saves, texts) = try plan(post, seen: seen)
         let request = try sink.request(saves)
         guard try await source.account() == account else { throw FriendNotSent.wrongAccount }
+        try Task.checkCancellation()
+        try await lastCheck()
         try Task.checkCancellation()
 
         try journal.begin(action)
@@ -211,7 +217,8 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
         guard chapter.me == account, let writing = chapter.writers[account], let old = seen.systemFields[writerName],
               let next = writing.after(.post, by: account, writer: account, starter: chapter.starter) else { throw FriendNotSent.notOpen }
         guard !post.photos.isEmpty || !post.words.isEmpty else { throw FriendNotSent.empty }
-        guard post.photos.count + post.words.count < Self.mostRecords else { throw FriendNotSent.tooMany }
+        guard post.photos.count + post.words.count < Self.mostRecords,
+              FriendPostLimit.measured.allows(post.photos.map(\.picture)) else { throw FriendNotSent.tooMany }
         guard post.photos.allSatisfy({ $0.id.period == writing.period }) else { throw FriendNotSent.oldPhotoNames }
 
         var saves = post.photos.map {

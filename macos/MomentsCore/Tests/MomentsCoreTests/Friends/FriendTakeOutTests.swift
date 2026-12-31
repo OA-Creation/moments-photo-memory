@@ -164,8 +164,9 @@ final class FriendTakeOutTests: XCTestCase {
     }
 
     func testManyGoInSeveralRequestsAndOnlyTheRestIsLeft() async throws {
-        var ids = try await post(anna, photos: 399).map(\.name)
-        ids += try await post(anna, photos: 2).map(\.name)
+        // 401, in posts of the size that may go out.
+        var ids: [String] = []
+        for count in Array(repeating: 60, count: 6) + [41] { ids += try await post(anna, photos: count).map(\.name) }
         clouds[anna]!.sent = []
         clouds[anna]!.deliveries = [.now, .never]
         let outcome = try await takeOut(ids, as: anna)
