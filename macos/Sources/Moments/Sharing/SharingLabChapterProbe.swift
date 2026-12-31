@@ -33,9 +33,13 @@ struct SharingLabChapterProbe {
         let named = ["ChapterFilms", "BoundPersonPrototypes", "Moments", bundle].map { caches.appending(path: $0) }
         let preferences = URL.libraryDirectory.appending(path: "Preferences/\(bundle).plist")
         let others = [library.filmsFolderURL, WidgetSnapshotWriter.shared.containerURL].compactMap { $0 }
+        let friends: [URL] = [
+            FriendCoverFiles.root(caches), FriendPictureFiles.root(caches), MyWriting.root(besideLibrary: library.folder),
+            FriendJournal.root(besideLibrary: library.folder), FriendRequestNotes.root(besideLibrary: library.folder)
+        ]
         return SharingLabChapterProbe(
             cloud: cloud, library: library.folder,
-            appFolders: [MomentsPersistence.appDataFolder, FileManager.default.temporaryDirectory, preferences] + named + others,
+            appFolders: [MomentsPersistence.appDataFolder, FileManager.default.temporaryDirectory, preferences] + named + others + friends,
             systemFolders: [caches.appending(path: "CloudKit")]
         )
     }
