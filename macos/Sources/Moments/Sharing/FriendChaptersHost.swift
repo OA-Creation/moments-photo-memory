@@ -31,6 +31,20 @@ final class FriendChaptersHost {
             FriendReadingImages.shared.clear()
         }
     }
+    /// "What I wrote" while it is open: over the page of a chapter, or over
+    /// the Chapters page.
+    var myWords: MyWordsModel? {
+        didSet { if oldValue !== myWords { oldValue?.close() } }
+    }
+    /// The chapter the person wants to see from there, and what they want to
+    /// go on with in it.
+    private struct Wish {
+        let card: FriendShelfCard
+        let row: MyWordsModel.Row?
+    }
+    @ObservationIgnored private var wish: Wish?
+    @ObservationIgnored private var wordsTools: MyWordsTools?
+
     /// A chapter that closed under its reader, until they were told.
     var closedTitle: String?
     /// The same page as `reading`, and after that until a closed one is gone.
@@ -90,12 +104,47 @@ final class FriendChaptersHost {
     func takeLink() {
         guard canTakeLink, let link = openedLink else { return }
         openedLink = nil
+        myWords = nil
         let flow: FriendJoinFlow = join ?? FriendJoinFlow(model: model)
         join = flow
         Task { await flow.look(at: link) }
     }
 
     func openJoin() { join = FriendJoinFlow(model: model) }
+
+    func openMyWords() {
+        guard isShown, let wordsTools else { return }
+        closedTitle = nil
+        wish = nil
+        myWords = MyWordsModel(tools: wordsTools, shelf: model) { [weak self] () -> FriendReadingModel? in self?.reading }
+    }
+
+    /// Whether this person wrote anything that is kept here. Looks again when
+    /// "What I wrote" closes.
+    var hasMyWords: Bool { myWords != nil || isShown && wordsTools?.writing.hasAnything == true }
+
+    /// From "What I wrote" to a chapter, once that page is gone.
+    func leaveMyWords(for card: FriendShelfCard, goingOnWith row: MyWordsModel.Row? = nil) {
+        guard myWords != nil else { return }
+        wish = Wish(card: card, row: row)
+        myWords = nil
+    }
+
+    /// "What I wrote" is gone.
+    /// - Returns: whether another chapter was opened, for the iPhone to show.
+    func grantWish() -> FriendShelfCard? {
+        guard let wish, myWords == nil else { return nil }
+        // It may have closed meanwhile.
+        guard isShown, model.cards.contains(where: { $0.zone == wish.card.zone }) else { self.wish = nil; return nil }
+        if let reading, reading.card.zone == wish.card.zone {
+            self.wish = nil
+            if let row = wish.row { reading.goOn(with: row) }
+            return nil
+        }
+        // Its page takes the rest of the wish once it has arrived.
+        openReading(wish.card)
+        return wish.card
+    }
 
     func openReading(_ card: FriendShelfCard) {
         guard isShown, let readingTools else { return }
@@ -115,12 +164,17 @@ final class FriendChaptersHost {
     func page(_ model: FriendReadingModel, isNow place: FriendClosedPage.Place) {
         guard openPage === model else { return }
         take(way.isNow(place))
+        guard place == .open, let wish else { return }
+        self.wish = nil
+        if wish.card.zone == model.card.zone, let row = wish.row { model.goOn(with: row) }
     }
 
     private func take(_ step: FriendClosedPage.Step) {
         switch step {
         case .nothing: break
         case .leave:
+            // The alert that says so couldn't come up over it.
+            myWords = nil
             reading = nil
             Task { await model.refresh() }
         case .tell:
@@ -131,7 +185,10 @@ final class FriendChaptersHost {
     }
 
     /// Also for the made-up chapters of UI tests.
-    func use(_ tools: FriendChaptersTools?, reading: ((FriendChapterZone) -> FriendReadingTools)?) {
+    func use(_ tools: FriendChaptersTools?, reading: ((FriendChapterZone) -> FriendReadingTools)?, words: MyWordsTools? = nil) {
+        myWords = nil
+        wish = nil
+        wordsTools = words
         // A closed one may still be on the screen.
         openPage?.close(forgetting: true)
         self.reading = nil
@@ -194,6 +251,9 @@ final class FriendChaptersHost {
                     people: self?.people(of: zone, for: account), stay: self?.stay(in: zone, for: account),
                     stop: self?.stop(of: zone, for: account)
                 )
+            },
+            words: MyWordsTools(writing: writing, journal: journal) { [weak self] (zone: FriendChapterZone) -> (any FriendContributing)? in
+                self?.sender(of: zone, for: account)
             }
         )
     }

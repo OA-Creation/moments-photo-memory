@@ -51,6 +51,11 @@ struct FriendChaptersShelfSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("friends.none")
             }
+            // Else the people of a chapter lead there.
+            if model.cards.isEmpty, host.hasMyWords {
+                FriendMyWordsRow(group: FriendMacGroup(), nameFont: .body, detailFont: .callout) { host.openMyWords() }
+                    .frame(maxWidth: 420)
+            }
         }
         .frame(maxWidth: 880, alignment: .leading)
         .padding(.top, 12)

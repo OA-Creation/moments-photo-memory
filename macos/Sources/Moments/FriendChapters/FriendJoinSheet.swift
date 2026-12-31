@@ -36,6 +36,9 @@ private struct FriendChaptersJoining: ViewModifier {
             .sheet(item: $host.join) { (flow: FriendJoinFlow) in
                 FriendJoinSheet(flow: flow)
             }
+            .sheet(item: $host.myWords, onDismiss: { _ = host.grantWish() }) { (model: MyWordsModel) in
+                FriendMyWordsSheet(model: model) { if host.myWords === model { host.myWords = nil } }
+            }
             .modifier(FriendStartPresenting())
     }
 

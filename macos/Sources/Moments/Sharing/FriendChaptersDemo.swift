@@ -16,7 +16,8 @@ import UniformTypeIdentifiers
 /// before the last start. `-MomentsFriendPeopleDemo <state>` says who is in
 /// the chapter that I started, with `asks` (`FriendPeopleDemo`).
 /// `-MomentsFriendEndDemo <state>` says how leaving or stopping it goes
-/// (`FriendEndDemo`).
+/// (`FriendEndDemo`). `-MomentsFriendWordsDemo <state>` says what I wrote
+/// before (`FriendMyWordsDemo`).
 ///
 /// What a pasted link does is told by its last part: `demo-yes` may go in,
 /// `demo-gone` leads nowhere, `demo-offline` isn't reached, `demo-newer` is
@@ -39,9 +40,10 @@ enum FriendChaptersDemo {
         made.end = end
         let reading = FriendReadingDemo(
             value(after: FriendReadingDemo.launchArgument, in: arguments), zone: made.zone,
-            people: value(after: FriendPeopleDemo.launchArgument, in: arguments), end: end
+            people: value(after: FriendPeopleDemo.launchArgument, in: arguments),
+            words: value(after: FriendMyWordsDemo.launchArgument, in: arguments), end: end
         )
-        host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools })
+        host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools }, words: reading.myWords)
         if let link = value(after: linkArgument, in: arguments).flatMap({ FriendChapterLink(pasted: $0) }) { host.open(link) }
     }
 

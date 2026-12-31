@@ -145,8 +145,7 @@ struct FriendTakeOutMenu: ViewModifier {
 }
 
 /// The people of a chapter, for whoever started it (p08, p27, p42, m08): who
-/// asks, who is in, and the link for others. "What I wrote" comes with its
-/// own page.
+/// asks, who is in, the link for others, and the way to "What I wrote".
 struct FriendPeopleList<Group: ViewModifier>: View {
     let people: FriendPeopleModel
     /// Where the system is too old to tell who asks: only who is in.
@@ -156,6 +155,7 @@ struct FriendPeopleList<Group: ViewModifier>: View {
     let nameFont: Font
     let detailFont: Font
     let spacing: CGFloat
+    let openMyWords: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
@@ -191,6 +191,7 @@ struct FriendPeopleList<Group: ViewModifier>: View {
                 .modifier(group)
                 .accessibilityIdentifier("friends.people.link")
             }
+            FriendMyWordsRow(group: group, nameFont: nameFont, detailFont: detailFont, open: openMyWords)
         }
         .fixedSize(horizontal: false, vertical: true)
         .task { await people.loadLink() }

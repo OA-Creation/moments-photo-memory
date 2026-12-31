@@ -8,6 +8,7 @@ import SwiftUI
 struct FriendPeopleSheet: View {
     let model: FriendReadingModel
     let onClose: () -> Void
+    let openMyWords: () -> Void
     @State private var detent: PresentationDetent = .large
 
     var body: some View {
@@ -17,7 +18,8 @@ struct FriendPeopleSheet: View {
                     if let people = model.people {
                         FriendPeopleCards(people: people)
                         FriendPeopleList(
-                            people: people, list: model.list, group: FriendPhoneGroup(), nameFont: .callout, detailFont: .footnote, spacing: 20
+                            people: people, list: model.list, group: FriendPhoneGroup(), nameFont: .callout, detailFont: .footnote, spacing: 20,
+                            openMyWords: openMyWords
                         )
                         FriendPeopleRow(
                             symbol: "info.circle", title: String(localized: "Stop sharing", table: "Friends"),
@@ -30,7 +32,8 @@ struct FriendPeopleSheet: View {
                         FriendStayCards(stay: stay)
                         if model.listFailed { FriendListNotice(model: model) }
                         FriendGuestList(
-                            model: model, stay: stay, group: FriendPhoneGroup(), nameFont: .callout, detailFont: .footnote, spacing: 20
+                            model: model, stay: stay, group: FriendPhoneGroup(), nameFont: .callout, detailFont: .footnote, spacing: 20,
+                            openMyWords: openMyWords
                         )
                     }
                 }
@@ -127,7 +130,7 @@ struct FriendStayCards: View {
     }
 }
 
-private struct FriendPhoneGroup: ViewModifier {
+struct FriendPhoneGroup: ViewModifier {
     func body(content: Content) -> some View { content.phoneGroup() }
 }
 

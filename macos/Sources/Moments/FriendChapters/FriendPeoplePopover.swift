@@ -23,7 +23,8 @@ struct FriendPeopleButton: View {
                         FriendPeopleCards(people: people)
                         if people.needsNewerSystem, model.listFailed { listNotice }
                         FriendPeopleList(
-                            people: people, list: model.list, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16
+                            people: people, list: model.list, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16,
+                            openMyWords: openMyWords
                         )
                     }
                     if let stop = model.stop { stopRow(stop) }
@@ -31,7 +32,8 @@ struct FriendPeopleButton: View {
                         FriendStayCards(stay: stay)
                         if model.listFailed { listNotice }
                         FriendGuestList(
-                            model: model, stay: stay, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16
+                            model: model, stay: stay, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16,
+                            openMyWords: openMyWords
                         )
                     }
                 }
@@ -50,6 +52,11 @@ struct FriendPeopleButton: View {
         }
         .onChange(of: asked) { (_: UUID?, asked: UUID?) in if asked != nil { isShown = false } }
         .onChange(of: model.isGone) { (_: Bool, isGone: Bool) in if isGone { isShown = false } }
+    }
+
+    private func openMyWords() {
+        isShown = false
+        FriendChaptersHost.shared.openMyWords()
     }
 
     private var asked: UUID? { model.people?.question?.id ?? model.stop?.question?.id ?? model.stay?.question?.id }
@@ -77,7 +84,7 @@ struct FriendPeopleButton: View {
     }
 }
 
-private struct FriendMacGroup: ViewModifier {
+struct FriendMacGroup: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)

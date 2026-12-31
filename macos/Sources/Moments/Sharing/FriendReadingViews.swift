@@ -53,6 +53,7 @@ private struct FriendChapterClosedAlert: ViewModifier {
         let title: String = host.closedTitle ?? ""
         let isShown = Binding<Bool>(get: { host.closedTitle != nil }, set: { (shown: Bool) in if !shown { host.closedTitle = nil } })
         content.alert(Text("“\(title)” can’t be opened anymore", tableName: "Friends"), isPresented: isShown) {
+            Button(String(localized: "Show what I wrote", table: "Friends")) { host.openMyWords() }
             Button("OK") { host.closedTitle = nil }
         } message: {
             Text("Sharing may have stopped, or you are no longer in this chapter. What you wrote on this device is still here.", tableName: "Friends")

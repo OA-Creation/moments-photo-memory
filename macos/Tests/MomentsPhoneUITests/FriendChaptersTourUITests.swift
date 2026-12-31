@@ -203,6 +203,19 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         shot("45", "不确定退出了没有", when: "friends.stay.goOn", else: "没有写不确定")
         readTheirs("cameBack")
         shot("46", "以前加的照片还留着吗", when: "friends.stay.keep", else: "没有问")
+        myWords()
+    }
+
+    private func myWords() {
+        for (number, state, name) in [("47", "some", "我写过的字"), ("48", "damaged", "我写过的字，有打不开的")] {
+            relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", "whole", "-MomentsFriendWordsDemo", state])
+            _ = openTab("tab.chapters")
+            find("friends.card")?.tap()
+            _ = find("friends.read.range")
+            find("friends.people")?.tap()
+            find("friends.mine.open")?.tap()
+            shot(number, name, when: "friends.mine.footnote", else: "没有打开")
+        }
     }
 
     private func readTheirs(_ end: String) {

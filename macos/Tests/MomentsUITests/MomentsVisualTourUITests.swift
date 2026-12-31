@@ -2243,6 +2243,15 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("34", "退出前", "点了「退出」没有问")
         }
+        openRead("whole", more: ["-MomentsFriendWordsDemo", "some"])
+        control("friends.people", timeout: 20)?.click()
+        control("friends.mine.open", timeout: 20)?.click()
+        if find("friends.mine.footnote", timeout: 20) != nil {
+            settle(0.6)
+            shot("35", "我写过的字")
+        } else {
+            missing("35", "我写过的字", "没有打开")
+        }
     }
 
     private func downInChapter(to identifier: String) {

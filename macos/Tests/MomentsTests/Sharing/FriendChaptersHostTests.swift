@@ -274,6 +274,86 @@ final class FriendChaptersHostTests: XCTestCase {
         XCTAssertNotNil(host.reading)
     }
 
+    // MARK: What I wrote
+
+    /// Two chapters, and words that are kept on this device.
+    private func hostWithWords(_ zones: [FriendChapterZone]) async throws -> (host: FriendChaptersHost, writing: MyWriting) {
+        let host = FriendChaptersHost()
+        let writing = MyWriting(root: caches.appending(path: "words", directoryHint: .isDirectory), accountID: "_anna", memory: MyWritingMemory())
+        let journal = FriendJournal(root: caches.appending(path: "journal", directoryHint: .isDirectory), accountID: "_anna")
+        let cards: [FriendShelfCard] = zones.map { (zone: FriendChapterZone) -> FriendShelfCard in card(zone) }
+        host.use(
+            FriendChaptersTools(
+                canAsk: true, read: { _ in FriendShelfRead(cards: cards, isWhole: true) }, requests: { [] }, forget: { _ in },
+                open: { _ in .canAsk }, accept: { _ in .outdated }, ask: { _ in throw FriendNotAsked.leadsNowhere }, picture: { _, _ in nil }
+            ),
+            reading: { (zone: FriendChapterZone) -> FriendReadingTools in
+                FriendReadingTools(
+                    read: { self.chapter(zone) }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}
+                )
+            },
+            words: MyWordsTools(writing: writing, journal: journal) { (_: FriendChapterZone) -> (any FriendContributing)? in nil }
+        )
+        await host.model.refresh()
+        return (host, writing)
+    }
+
+    func testFromWhatIWroteToItsChapterOnlyOnceThatPageIsGone() async throws {
+        let first = try zone("7"), second = try zone("8")
+        let (host, writing) = try await hostWithWords([first, second])
+        XCTAssertFalse(host.hasMyWords)
+        try writing.keepDraft("Later", id: "a", place: .init(chapterID: second.zoneName))
+        XCTAssertTrue(host.hasMyWords)
+        host.openReading(card(first))
+        host.openMyWords()
+        let mine = try XCTUnwrap(host.myWords), row = try XCTUnwrap(mine.open.first)
+        XCTAssertNil(host.grantWish())
+        host.leaveMyWords(for: try XCTUnwrap(mine.chapter(of: row)), goingOnWith: row)
+        XCTAssertNil(host.myWords)
+        XCTAssertEqual(host.reading?.card.zone, first)
+        XCTAssertEqual(host.grantWish()?.zone, second)
+        XCTAssertEqual(host.reading?.card.zone, second)
+        host.page(try XCTUnwrap(host.reading), isNow: .open)
+        XCTAssertNil(host.grantWish(), "Only once")
+        // Closed without a wish: the chapter stays.
+        host.openMyWords()
+        host.myWords = nil
+        XCTAssertNil(host.grantWish())
+        XCTAssertEqual(host.reading?.card.zone, second)
+    }
+
+    func testWhatIWroteMakesWayForAChapterThatClosed() async throws {
+        let zone = try zone("7")
+        let (host, writing) = try await hostWithWords([zone])
+        try writing.keepDraft("Later", id: "a", place: .init(chapterID: zone.zoneName))
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        host.page(page, isNow: .open)
+        host.openMyWords()
+        host.chapterClosed(page)
+        XCTAssertNil(host.myWords)
+        host.page(page, isNow: .gone)
+        XCTAssertEqual(host.closedTitle, "Kyoto")
+        host.openMyWords()
+        XCTAssertNil(host.closedTitle)
+        XCTAssertEqual(host.myWords?.open.map(\.text), ["Later"])
+    }
+
+    func testNothingOfWhatIWroteStaysForSomebodyElse() async throws {
+        let zone = try zone("7")
+        let (host, writing) = try await hostWithWords([zone])
+        try writing.keepDraft("Hers", id: "a", place: .init(chapterID: zone.zoneName))
+        host.openMyWords()
+        let mine = try XCTUnwrap(host.myWords)
+        host.leaveMyWords(for: card(zone), goingOnWith: mine.open.first)
+        host.use(nil, reading: nil)
+        XCTAssertNil(host.grantWish())
+        XCTAssertTrue(mine.isEmpty)
+        XCTAssertFalse(host.hasMyWords)
+        host.openMyWords()
+        XCTAssertNil(host.myWords)
+    }
+
     func testPicturesStayOnlyForThisAccountsListedChapters() throws {
         let photo = photos(1)[0], one = try zone("7"), two = try zone("8")
         let anna = FriendPictureFiles(caches: caches, account: "_anna"), bea = FriendPictureFiles(caches: caches, account: "_bea")

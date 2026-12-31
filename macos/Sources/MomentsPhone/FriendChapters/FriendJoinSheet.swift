@@ -17,6 +17,7 @@ private struct FriendChaptersJoining: ViewModifier {
             .sheet(item: $host.join) { (flow: FriendJoinFlow) in
                 FriendJoinSheet(flow: flow)
             }
+            .friendMyWords(over: nil)
     }
 }
 

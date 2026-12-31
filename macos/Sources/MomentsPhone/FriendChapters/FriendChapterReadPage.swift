@@ -87,6 +87,7 @@ private struct FriendChapterReadContent: View {
     @State private var opened: FriendOpenedPhoto?
     @State private var wantsPhotos = false
     @State private var showsPeople = false
+    @State private var wantsMyWords = false
 
     private static let space = "friends.read.scroll"
 
@@ -106,13 +107,26 @@ private struct FriendChapterReadContent: View {
         .friendAdding(model, isAsked: $wantsPhotos)
         .friendWriting(model, isOverPhoto: false)
         .friendStayQuestion(model, isHere: !showsPeople)
-        .sheet(isPresented: $showsPeople) { FriendPeopleSheet(model: model) { showsPeople = false } }
+        .sheet(isPresented: $showsPeople, onDismiss: openMyWords) {
+            FriendPeopleSheet(model: model) { showsPeople = false } openMyWords: {
+                wantsMyWords = true
+                showsPeople = false
+            }
+        }
+        .friendMyWords(over: model)
         .onChange(of: showsPeople) { (_: Bool, shown: Bool) in if !shown { model.stay?.hideLeaving() } }
         .onChange(of: model.isGone) { (_: Bool, isGone: Bool) in if isGone { showsPeople = false } }
         .onDisappear { if !showsPeople, opened == nil { model.stay?.hideLeaving() } }
         .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
+    }
+
+    /// Once the list of people is gone.
+    private func openMyWords() {
+        guard wantsMyWords else { return }
+        wantsMyWords = false
+        if !model.isGone { FriendChaptersHost.shared.openMyWords() }
     }
 
     private var chapter: some View {

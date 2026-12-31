@@ -594,6 +594,8 @@ private struct PhoneSessionView: View {
                 .phoneInteractivePopEnabled()
             case .friendChapter(let zone):
                 FriendChapterReadPage()
+                    // One may take the place of another.
+                    .id(zone)
                     .navigationTransition(.zoom(sourceID: FriendChapterCardRow.zoomID(zone), in: chapterZoomNamespace))
                     .phoneInteractivePopEnabled()
                     .phoneSidewaysSwipeGuard()

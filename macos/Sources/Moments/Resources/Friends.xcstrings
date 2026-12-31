@@ -489,6 +489,58 @@
         }
       }
     },
+    "%lld texts can’t be opened. The files are still here." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Text lässt sich nicht öffnen. Die Datei ist noch da."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Texte lassen sich nicht öffnen. Die Dateien sind noch da."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld text can’t be opened. The file is still here."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld texts can’t be opened. The files are still here."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "有 %lld 段字打不开，文件还留着。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld videos" : {
       "localizations" : {
         "de" : {
@@ -4095,6 +4147,28 @@
         }
       }
     },
+    "What you write in chapters with friends stays here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was du in Kapiteln mit Freunden schreibst, bleibt hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you write in chapters with friends stays here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在和朋友的篇章里写的字，会留在这里。"
+          }
+        }
+      }
+    },
     "Which photo is this about?" : {
       "localizations" : {
         "de" : {
@@ -4465,6 +4539,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%@」打不开了"
+          }
+        }
+      }
+    },
+    "“%@” will be gone from this device for good." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ wird für immer von diesem Gerät gelöscht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” will be gone from this device for good."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」会从这台设备上删掉，找不回来。"
           }
         }
       }

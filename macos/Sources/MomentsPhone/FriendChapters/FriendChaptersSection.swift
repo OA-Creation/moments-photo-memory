@@ -43,6 +43,10 @@ struct FriendChaptersSection: View {
                     .padding(.top, -8)
                     .accessibilityIdentifier("friends.startOnMac")
             }
+            // Else the people of a chapter lead there.
+            if model.cards.isEmpty, host.hasMyWords {
+                FriendMyWordsRow(group: FriendPhoneGroup(), nameFont: .body, detailFont: .footnote) { host.openMyWords() }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

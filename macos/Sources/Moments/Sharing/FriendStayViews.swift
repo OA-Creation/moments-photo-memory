@@ -150,8 +150,8 @@ struct FriendStayQuestion: View {
     }
 }
 
-/// Who is in a chapter that somebody else started, and the way out (p25).
-/// "What I wrote" comes with its own page.
+/// Who is in a chapter that somebody else started, the way to "What I wrote",
+/// and the way out (p25).
 struct FriendGuestList<Group: ViewModifier>: View {
     let model: FriendReadingModel
     let stay: FriendStayModel
@@ -160,6 +160,7 @@ struct FriendGuestList<Group: ViewModifier>: View {
     let nameFont: Font
     let detailFont: Font
     let spacing: CGFloat
+    let openMyWords: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
@@ -176,6 +177,7 @@ struct FriendGuestList<Group: ViewModifier>: View {
                     .foregroundStyle(Paper.muted)
                     .padding(.horizontal, 12)
             }
+            FriendMyWordsRow(group: group, nameFont: nameFont, detailFont: detailFont, open: openMyWords)
             Button { Task { await stay.askToLeave() } } label: {
                 HStack(spacing: 12) {
                     Text("Leave this chapter…", tableName: "Friends")

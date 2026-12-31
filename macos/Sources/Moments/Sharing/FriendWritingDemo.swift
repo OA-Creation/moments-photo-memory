@@ -20,6 +20,8 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
     private var back: Date?
 
     private let end: FriendEndDemo
+    /// So many requests from now on get no answer.
+    var unanswered = 0
 
     init(_ state: FriendReadingDemo.State, end: FriendEndDemo) {
         self.state = state
@@ -71,6 +73,10 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
         // Long enough to see that something is on its way.
         try? await Task.sleep(for: .milliseconds(300))
         let names: [String] = request.saves.map(\.name) + request.deletes
+        if unanswered > 0 {
+            unanswered -= 1
+            return FriendAnswer(records: [:], whole: .wait(seconds: 1))
+        }
         // The way out, in a request of its own.
         if names == [FriendRecordName.share] {
             return end.leave() ? FriendAnswer(records: [names[0]: .saved], whole: nil) : FriendAnswer(records: [:], whole: .wait(seconds: 1))

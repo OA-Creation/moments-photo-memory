@@ -56,8 +56,9 @@ final class FriendReadingDemo {
 
     /// - Parameters:
     ///   - people: what `FriendPeopleDemo` shows, in a chapter of mine.
+    ///   - words: what `FriendMyWordsDemo` puts under "What I wrote".
     ///   - end: how leaving or stopping it goes.
-    init(_ state: String?, zone: FriendChapterZone, people: String? = nil, end: FriendEndDemo) {
+    init(_ state: String?, zone: FriendChapterZone, people: String? = nil, words: String? = nil, end: FriendEndDemo) {
         let state: State = state.flatMap(State.init) ?? .whole
         self.state = state
         self.zone = zone
@@ -81,6 +82,18 @@ final class FriendReadingDemo {
             stay = end.stay(in: zone, journal: journal, cloud: cloud, words: sender)
         }
         cloud.fill(records)
+        guard words != nil else { return }
+        let me: String = FriendRecordName.writer(account: "_me", zoneName: zone.zoneName)
+        FriendMyWordsDemo.fill(
+            words, writing: sender.writing, journal: journal, folder: folder, zone: zone,
+            lamp: records.last { $0.type == "Memory" && $0.creator == "_me" }, me: records.first { $0.name == me }
+        )
+        // The look when the chapter opens hears nothing, "Check" does.
+        cloud.unanswered = 1
+    }
+
+    var myWords: MyWordsTools {
+        MyWordsTools(writing: sender.writing, journal: journal) { [sender] (_: FriendChapterZone) -> (any FriendContributing)? in sender }
     }
 
     private var isMine: Bool { zone.database == .privateDatabase }

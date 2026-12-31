@@ -201,6 +201,8 @@ Sharing/FriendChaptersViews.swift
 Sharing/FriendDoorCloudKit.swift
 Sharing/FriendEndDemo.swift
 Sharing/FriendLinkCloudKit.swift
+Sharing/FriendMyWordsDemo.swift
+Sharing/FriendMyWordsViews.swift
 Sharing/FriendPhotoLooks.swift
 Sharing/FriendPeopleDemo.swift
 Sharing/FriendPeopleViews.swift
