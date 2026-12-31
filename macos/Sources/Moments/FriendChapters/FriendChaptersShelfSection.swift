@@ -54,6 +54,8 @@ struct FriendChaptersShelfSection: View {
         }
         .frame(maxWidth: 880, alignment: .leading)
         .padding(.top, 12)
+        // A chapter's page may have found out meanwhile.
+        .onAppear { FriendStarting.shared.showInterrupted() }
     }
 
     /// Nothing goes on by itself: the person looks, or takes away what is

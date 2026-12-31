@@ -5,8 +5,8 @@ import SwiftUI
 /// One chapter with friends on the Mac (approved mock-up m09; what is
 /// missing, gone or offline as on the iPhone): its cover, the words about
 /// all of it, then a grid of photos for each day, each with who added it and
-/// what everybody wrote, where this person writes, too. Adding photos and
-/// people come with their own pages.
+/// what everybody wrote, where this person writes and adds photos, too.
+/// People come with their own page.
 struct FriendChapterReadView: View {
     let model: FriendReadingModel
     private let host = FriendChaptersHost.shared
@@ -15,19 +15,37 @@ struct FriendChapterReadView: View {
     @State private var isAtTop = true
     @State private var opened: FriendOpenedPhoto?
     @State private var pageSize: CGSize = .zero
+    @State private var wantsPhotos = false
 
     init(model: FriendReadingModel) { self.model = model }
 
     var body: some View {
+        ScrollViewReader { (scroll: ScrollViewProxy) in
+            content
+                .onChange(of: model.arrived) { (_: FriendPhotoID?, arrived: FriendPhotoID?) in
+                    guard let arrived else { return }
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { scroll.scrollTo(arrived.name, anchor: .center) }
+                }
+        }
+        .friendAdding(model, isAsked: $wantsPhotos)
+    }
+
+    private var content: some View {
         ScrollView {
             if host.isShown, !model.isForgotten {
                 VStack(alignment: .leading, spacing: 14) {
                     cover
                     if let note { noteCard(note) }
+                    if let notice = model.writing?.photoNotice { photoNotice(notice) }
                     if let page = model.page {
                         ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
                         unsent(at: nil)
-                        if model.writing?.mayWrite == true { writeAboutChapter }
+                        if model.writing?.mayWrite == true {
+                            HStack(spacing: 10) {
+                                writeAboutChapter
+                                addPhotos
+                            }
+                        }
                         days(page)
                     } else if let writing = model.writing, !model.wordsWithoutPage.isEmpty {
                         rows(model.wordsWithoutPage, writing)
@@ -120,6 +138,20 @@ struct FriendChapterReadView: View {
         }
         .transition(.opacity)
         .accessibilityIdentifier("friends.read.note")
+    }
+
+    /// Photos that somebody was sending when it was interrupted. Nothing goes
+    /// on by itself.
+    private func photoNotice(_ notice: FriendWritingModel.PhotoNotice) -> some View {
+        let words = FriendWords.notice(notice)
+        return FriendShelfNote(symbol: "clock", title: words.title, detail: words.detail) {
+            if notice.state == .unanswered {
+                FriendShelfAction(FriendWords.check, id: "friends.interrupted.check") { await model.writing?.check() }
+            } else {
+                FriendShelfAction(String(localized: "Hide this", table: "Friends"), id: "friends.interrupted.hide") { model.writing?.hidePhotoNotice() }
+            }
+        }
+        .accessibilityIdentifier("friends.interrupted")
     }
 
     // MARK: Days
@@ -226,5 +258,13 @@ struct FriendChapterReadView: View {
             Label(FriendWords.writeMore, systemImage: "pencil")
         }
         .accessibilityIdentifier("friends.write.chapter")
+    }
+
+    private var addPhotos: some View {
+        Button { wantsPhotos = true } label: {
+            Label(FriendWords.addPhotos, systemImage: "plus")
+        }
+        .disabled(model.writing?.mayAddPhotos != true)
+        .accessibilityIdentifier("friends.add")
     }
 }

@@ -2146,15 +2146,55 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("23", "自己加的照片", "自己的照片右边没有「移除…」")
         }
+        addToChapterWithFriends()
+    }
+
+    /// Photos of one's own, from the picked ones to what became of them.
+    private func addToChapterWithFriends() {
+        openRead("whole", more: ["-MomentsFriendAddDemo", "plain"])
+        control("friends.add", timeout: 20)?.click()
+        if find("friends.add.send", timeout: 20) != nil {
+            settle(0.6)
+            shot("25", "加照片前")
+        } else {
+            missing("25", "加照片前", "点了「加照片…」没有出现选中的照片")
+        }
+        openRead("whole", more: ["-MomentsFriendAddDemo", "slow"])
+        control("friends.add", timeout: 20)?.click()
+        if find("friends.add.preparing", timeout: 10) != nil {
+            settle(0.6)
+            shot("26", "加照片：正在准备")
+        } else {
+            missing("26", "加照片：正在准备", "没有写正在准备")
+        }
+        openRead("full", more: ["-MomentsFriendAddDemo", "plain"])
+        control("friends.add", timeout: 20)?.click()
+        control("friends.add.send", timeout: 20)?.click()
+        if find("friends.add.trouble", timeout: 20) != nil {
+            settle(0.6)
+            shot("27", "照片没有加进去，iCloud 满了")
+        } else {
+            missing("27", "照片没有加进去，iCloud 满了", "没有写空间满了")
+        }
+        openRead("lost", more: ["-MomentsFriendAddDemo", "plain"])
+        control("friends.add", timeout: 20)?.click()
+        control("friends.add.send", timeout: 20)?.click()
+        control("friends.add.notNow", timeout: 20)?.click()
+        if find("friends.interrupted", timeout: 20) != nil {
+            settle(0.6)
+            shot("28", "不知道照片有没有加进去")
+        } else {
+            missing("28", "不知道照片有没有加进去", "篇章里没有写不确定的照片")
+        }
     }
 
     private func downInChapter(to identifier: String) {
         for _ in 0 ..< 14 where find(identifier, timeout: 0.5) == nil { find("friends.read", timeout: 5)?.scroll(byDeltaX: 0, deltaY: -300) }
     }
 
-    private func openRead(_ state: String) {
+    private func openRead(_ state: String, more: [String] = []) {
         app.terminate()
-        launch(["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state])
+        launch(["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state] + more)
         find("sidebar.trips")?.click()
         if let shelf = find("trips.shelf", timeout: 20) {
             for _ in 0 ..< 12 where find("friends.card", timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }
