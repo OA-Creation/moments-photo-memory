@@ -116,7 +116,7 @@ struct FriendStartConfirmation: View {
         guard let round = flow.round else { return [] }
         var facts: [FriendStartFacts.Fact] = [
             .init(
-                id: "what", symbol: round.photos.isEmpty ? "text.alignleft" : "photo", title: FriendStartWords.sentence(photos: round.photos.count, texts: round.words.count),
+                id: "what", symbol: round.photos.isEmpty ? "text.alignleft" : "photo", title: FriendCounts.sentence(photos: round.photos.count, texts: round.words.count),
                 detail: round.photos.isEmpty ? nil : String(
                     localized: "A copy is added with the date and time it was taken, but not the place.", table: "Friends"
                 )
@@ -124,7 +124,7 @@ struct FriendStartConfirmation: View {
         ]
         if !flow.choice.failed.isEmpty {
             facts.append(.init(
-                id: "failed", symbol: "exclamationmark.triangle", title: FriendStartWords.photos(flow.choice.failed.count),
+                id: "failed", symbol: "exclamationmark.triangle", title: FriendCounts.photos(flow.choice.failed.count),
                 detail: String(localized: "This photo can’t be loaded now", table: "Friends")
             ))
         }
@@ -239,11 +239,11 @@ struct FriendStartOmissionsSheet: View {
         var facts: [FriendStartFacts.Fact] = []
         if photos > 0 || texts > 0 {
             let both: String = String(
-                localized: "\(FriendStartWords.photos(photos)) and \(FriendStartWords.texts(texts)) from your partner", table: "Friends"
+                localized: "\(FriendCounts.photos(photos)) and \(FriendCounts.texts(texts)) from your partner", table: "Friends"
             )
             facts.append(.init(
                 id: "partner", symbol: "person.2",
-                title: photos > 0 && texts > 0 ? both : FriendStartWords.sentence(photos: photos, texts: texts),
+                title: photos > 0 && texts > 0 ? both : FriendCounts.sentence(photos: photos, texts: texts),
                 detail: String(localized: "Your partner can bring them after joining.", table: "Friends")
             ))
         }
@@ -261,31 +261,11 @@ struct FriendStartOmissionsSheet: View {
         }
         // Named without a reason: there are no approved words for it yet.
         if omissions.otherPhotos > 0 {
-            facts.append(.init(id: "photos", symbol: "photo", title: FriendStartWords.photos(omissions.otherPhotos)))
+            facts.append(.init(id: "photos", symbol: "photo", title: FriendCounts.photos(omissions.otherPhotos)))
         }
         if omissions.otherTexts > 0 {
-            facts.append(.init(id: "texts", symbol: "text.alignleft", title: FriendStartWords.texts(omissions.otherTexts)))
+            facts.append(.init(id: "texts", symbol: "text.alignleft", title: FriendCounts.texts(omissions.otherTexts)))
         }
         return facts
     }
-}
-
-/// The words the pages put together from numbers.
-enum FriendStartWords {
-    /// "12 photos · 4 texts". What there is none of isn't named.
-    static func counts(photos: Int, texts: Int) -> String {
-        photos > 0 && texts > 0 ? self.photos(photos) + " · " + self.texts(texts) : sentence(photos: photos, texts: texts)
-    }
-
-    /// "12 photos, 4 texts"
-    static func sentence(photos: Int, texts: Int) -> String {
-        guard texts > 0 else { return self.photos(photos) }
-        let words: String = self.texts(texts)
-        guard photos > 0 else { return words }
-        let pictures: String = self.photos(photos)
-        return String(localized: "\(pictures), \(words)", table: "Friends")
-    }
-
-    static func photos(_ count: Int) -> String { String(localized: "\(count) photos") }
-    static func texts(_ count: Int) -> String { String(localized: "\(count) texts", table: "Friends") }
 }

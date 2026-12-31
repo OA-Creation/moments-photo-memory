@@ -90,7 +90,7 @@ extension FriendReadingModel.Note {
 }
 
 extension FriendWords {
-    private static func inGMT(_ style: Date.FormatStyle) -> Date.FormatStyle {
+    static func inGMT(_ style: Date.FormatStyle) -> Date.FormatStyle {
         var style = style
         style.timeZone = FriendChapterPage.calendar.timeZone
         return style
@@ -109,10 +109,11 @@ extension FriendWords {
         return parts.joined(separator: " · ")
     }
 
+    static var isChinese: Bool { Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true }
+
     /// "Sunday, Nov 29"
     static func day(_ day: FriendChapterPage.Day) -> String {
         guard let date = day.date else { return String(localized: "Without a date") }
-        let isChinese: Bool = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
         return date.formatted(inGMT(.dateTime.month(.abbreviated).day().weekday(isChinese ? .abbreviated : .wide)))
     }
 

@@ -98,7 +98,7 @@ struct FriendAddSheet: View {
             }
         } footer: {
             if let round = flow.round {
-                Text(verbatim: FriendWords.size(round, starter: flow.starter))
+                Text(verbatim: FriendWords.size(round.bytes, starter: flow.starter))
                     .foregroundStyle(Paper.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("friends.add.fact.size")

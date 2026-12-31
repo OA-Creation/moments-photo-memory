@@ -48,17 +48,7 @@ struct FriendStartPresenting: ViewModifier {
             )) { (flow: FriendStartFlow) in
                 FriendStartSheet(flow: flow, items: starting.items)
             }
-            .alert(
-                String(localized: "Did you write all the words here?", table: "Friends"),
-                isPresented: Binding<Bool>(get: { isAsking }, set: { (_: Bool) in })
-            ) {
-                // The careful answer is the one that Return and Escape give.
-                Button(String(localized: "All mine", table: "Friends")) { answer(true) }
-                Button(String(localized: "Not all", table: "Friends"), role: .cancel) { answer(false) }
-                    .keyboardShortcut(.defaultAction)
-            } message: {
-                Text("Someone else may have used Moments on this device with their own iCloud account. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words.", tableName: "Friends")
-            }
+            .friendWhoseWords(isAsked: isAsking, answer: answer)
             // The Chapters page itself went away, by a link or a notification.
             .onDisappear { starting.start = nil }
     }
@@ -190,7 +180,7 @@ struct FriendStartSheet: View {
             .accessibilityIdentifier("friends.start.choose")
         } footer: {
             HStack(spacing: 14) {
-                Text(verbatim: FriendStartWords.counts(
+                Text(verbatim: FriendCounts.counts(
                     photos: flow.choice.chosenPhotos.count, texts: flow.choice.chosenWords.count
                 ))
                 .foregroundStyle(Paper.muted)
@@ -330,7 +320,7 @@ private struct FriendStartPhoto: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                     .overlay(alignment: .bottomTrailing) {
-                        FriendStartTick(isOn: isTicked, isOnPicture: true)
+                        FriendTick(isOn: isTicked, isOnPicture: true)
                             .padding(8)
                     }
                     .contentShape(Rectangle())
@@ -359,7 +349,7 @@ private struct FriendStartWord: View {
         let isTicked: Bool = flow.choice.isTicked(word: word.id)
         Button { flow.toggle(word: word.id) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                FriendStartTick(isOn: isTicked, isOnPicture: false)
+                FriendTick(isOn: isTicked, isOnPicture: false)
                 Text(verbatim: word.text)
                     .foregroundStyle(Paper.ink)
                     .multilineTextAlignment(.leading)
@@ -373,21 +363,5 @@ private struct FriendStartWord: View {
         .accessibilityAddTraits(isTicked ? .isSelected : [])
         .accessibilityValue(isTicked ? String(localized: "Selected") : String(localized: "Not selected"))
         .accessibilityIdentifier("friends.start.word")
-    }
-}
-
-private struct FriendStartTick: View {
-    let isOn: Bool
-    let isOnPicture: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-            .font(isOnPicture ? .title3 : .body)
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(isOn || isOnPicture ? Paper.raised : Paper.muted, isOn ? Paper.accent : Paper.shadow.opacity(0.45))
-            .shadow(color: Paper.shadow.opacity(isOnPicture ? 0.35 : 0), radius: 2)
-            .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isOn)
-            .accessibilityHidden(true)
     }
 }

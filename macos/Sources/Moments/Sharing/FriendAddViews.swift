@@ -36,8 +36,8 @@ extension FriendWords {
     }
 
     /// Whose iCloud it takes, as far as that is known.
-    static func size(_ round: FriendAddFlow.Round, starter: FriendChapterPage.Writer) -> String {
-        let size: String = megabytes(round.bytes)
+    static func size(_ bytes: Int, starter: FriendChapterPage.Writer) -> String {
+        let size: String = megabytes(bytes)
         return switch starter {
         case .me: String(localized: "About \(size) of your iCloud storage", table: "Friends")
         case .named(let name): String(localized: "About \(size), stored in \(name)’s iCloud", table: "Friends")
@@ -72,14 +72,34 @@ extension FriendWords {
         }
     }
 
-    /// Photos whose sending was interrupted.
+    /// Photos and brought words whose sending was interrupted.
     static func notice(_ notice: FriendWritingModel.PhotoNotice) -> (title: String, detail: String) {
         (
             notice.state == .notAdded
                 ? String(localized: "Not added", table: "Friends") : String(localized: "Not known if it was added", table: "Friends"),
-            photos(notice.count)
+            notice.texts == 0 ? photos(notice.count) : FriendCounts.counts(photos: notice.count, texts: notice.texts)
         )
     }
+}
+
+/// The words the pages put together from numbers.
+enum FriendCounts {
+    /// "12 photos · 4 texts". What there is none of isn't named.
+    static func counts(photos: Int, texts: Int) -> String {
+        photos > 0 && texts > 0 ? self.photos(photos) + " · " + self.texts(texts) : sentence(photos: photos, texts: texts)
+    }
+
+    /// "12 photos, 4 texts"
+    static func sentence(photos: Int, texts: Int) -> String {
+        guard texts > 0 else { return self.photos(photos) }
+        let words: String = self.texts(texts)
+        guard photos > 0 else { return words }
+        let pictures: String = self.photos(photos)
+        return String(localized: "\(pictures), \(words)", table: "Friends")
+    }
+
+    static func photos(_ count: Int) -> String { String(localized: "\(count) photos") }
+    static func texts(_ count: Int) -> String { String(localized: "\(count) texts", table: "Friends") }
 }
 
 /// "Add photos…" on the page of a chapter: the system's own picker, and then
@@ -194,6 +214,12 @@ struct FriendAddFact: Identifiable {
 
     @MainActor
     static func all(_ round: FriendAddFlow.Round, of flow: FriendAddFlow) -> [FriendAddFact] {
+        photos(when: FriendWords.taken(round), failed: flow.failed.count, bytes: round.bytes, starter: flow.starter)
+    }
+
+    static func photos(
+        when: (taken: String?, undated: String?), failed: Int, bytes: Int, starter: FriendChapterPage.Writer
+    ) -> [FriendAddFact] {
         var facts: [FriendAddFact] = [
             FriendAddFact(
                 id: "who", symbol: "person.2", title: String(localized: "Everyone in the chapter can see and save them", table: "Friends"),
@@ -204,26 +230,29 @@ struct FriendAddFact: Identifiable {
                 title: String(localized: "A copy is added with the date and time it was taken, but not the place.", table: "Friends")
             ),
         ]
-        let when = FriendWords.taken(round)
         if let title = when.taken ?? when.undated {
             facts.append(FriendAddFact(id: "dates", symbol: "clock", title: title, detail: when.taken == nil ? nil : when.undated))
         }
-        if !flow.failed.isEmpty {
-            facts.append(FriendAddFact(
-                id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.photos(flow.failed.count), detail: FriendWords.notLoaded
-            ))
-        }
-        facts.append(FriendAddFact(id: "size", symbol: "icloud.and.arrow.up", title: FriendWords.size(round, starter: flow.starter)))
+        if failed > 0 { facts.append(notLoaded(failed)) }
+        facts.append(FriendAddFact(id: "size", symbol: "icloud.and.arrow.up", title: FriendWords.size(bytes, starter: starter)))
         return facts
+    }
+
+    static func notLoaded(_ count: Int) -> FriendAddFact {
+        FriendAddFact(id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.photos(count), detail: FriendWords.notLoaded)
     }
 
     /// Nil where there are no words for it.
     @MainActor
     static func trouble(of flow: FriendAddFlow, myName: String) -> FriendAddFact? {
         if flow.page == .notAdded, flow.round == nil {
-            return FriendAddFact(id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.photos(flow.failed.count), detail: FriendWords.notLoaded)
+            return notLoaded(flow.failed.count)
         }
-        return FriendWords.reason(flow.trouble, starter: flow.starter, myName: myName).map {
+        return reason(flow.trouble, starter: flow.starter, myName: myName)
+    }
+
+    static func reason(_ trouble: FriendSendTrouble?, starter: FriendChapterPage.Writer, myName: String) -> FriendAddFact? {
+        FriendWords.reason(trouble, starter: starter, myName: myName).map {
             FriendAddFact(id: "reason", symbol: "exclamationmark.triangle", title: $0.title, detail: $0.detail)
         }
     }
