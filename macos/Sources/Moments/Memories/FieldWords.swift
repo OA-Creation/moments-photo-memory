@@ -54,11 +54,11 @@ final class FieldWords: NSObject {
         look() ?? shown.words(typed)
     }
 
-    /// Empties a field whose letters were still being composed, once its words
-    /// are safely sent: SwiftUI doesn't take away letters it was never told of.
+    /// Empties the field once its words are safely sent. SwiftUI doesn't take
+    /// away letters it was never told of, nor what Escape left of them.
     func clear() {
         defer { shown = ShownWords() }
-        guard shown.isComposing, let field = field() else { return }
+        guard let field = field(), !field.string.isEmpty else { return }
         field.inputContext?.discardMarkedText()
         field.unmarkText()
         field.string = ""

@@ -228,6 +228,37 @@ final class FieldWordsTests: XCTestCase {
         XCTAssertEqual(shown.now(""), "")
     }
 
+    /// Escape takes back some letters and finishes the rest. SwiftUI doesn't
+    /// empty the field then (measured), though nothing is composed any more.
+    func testASentLineIsEmptiedAfterEscape() async {
+        let shown = words(.line, source: pinyin)
+        shown.listen(true)
+        compose("KEEP0ni hao")
+        await nextTurn()
+        editor.insertText("KEEP0n", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await nextTurn()
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertEqual(shown.now("KEEP0n"), "KEEP0n")
+        shown.clear()
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(shown.now(""), "")
+    }
+
+    /// Sending one line leaves alone what is being written in the next.
+    func testOnlyTheSentLineIsEmptied() {
+        final class Line: NSObject, NSTextViewDelegate {}
+        let line = Line(), next = Line()
+        let shown = words(.line, source: pinyin)
+        editor.delegate = line
+        shown.listen(true)
+        XCTAssertEqual(shown.now("sent"), "sent")
+        editor.delegate = next
+        shown.listen(false)
+        compose("abc")
+        shown.clear()
+        XCTAssertEqual(editor.string, "abc")
+    }
+
     private func nextTurn() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { done.resume() }
