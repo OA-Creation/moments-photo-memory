@@ -7,8 +7,8 @@ import XCTest
 /// typed once in the whole walk, so it can be followed. After every step all
 /// of them are in a draft, in something sent or set aside, unless the person
 /// emptied them away; nothing stands in the chapter twice or went by itself;
-/// and all are seen that the person didn't set aside or delete, by a list the
-/// test keeps itself.
+/// all are seen that the person didn't set aside or delete, by a list the test
+/// keeps itself; and nothing is deleted without a yes just before.
 /// `FRIEND_WALKS` and `FRIEND_SEED` run more, or one again.
 @MainActor
 final class FriendWordsRandomTests: XCTestCase {
@@ -40,7 +40,8 @@ private final class Walk {
     static let zoneName = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
     static let places = [
         "typed", "late", "late in a closed field", "autosaved", "sent", "added", "compare", "full", "unanswered", "deleted", "crash while sending",
-        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile", "called off"
+        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile", "called off",
+        "deleted at last", "left the alert", "read under the alert", "network under the alert", "second page under the alert", "stays"
     ]
     private let me = "_anna", starter = "_starter"
 
@@ -79,10 +80,15 @@ private final class Walk {
     /// deleted, and what stood in the chapter once. All else must be seen.
     private var putAway: Set<String> = []
     private var wasThere: Set<String> = []
-    /// Words whose deletion the person confirmed, and what each entry said.
-    private var confirmed: Set<String> = []
-    /// Those that the person took back, and how often they had gone out.
-    private var calledOff: [String: Int] = [:]
+    /// Words whose deletion the person confirmed, with what the field held.
+    private var confirmed: [String: Set<String>] = [:]
+    /// How often a deletion went out, in the whole walk.
+    private var deletions: Int { deletedBefore + Self.deletions(cloud) }
+    private var deletedBefore = 0
+    private var deletionsAllowed = 0
+    /// The person said yes to one, and nothing after it.
+    private var hasYes = false
+    /// What each entry said.
     private var said: [String: String] = [:]
     private var isChangedElsewhere = false
 
@@ -137,6 +143,8 @@ private final class Walk {
 
     private static func requests(_ cloud: FriendTestCloud) -> Int { cloud.sent.count { $0.contains { $0.type == "Memory" } } }
 
+    private static func deletions(_ cloud: FriendTestCloud) -> Int { cloud.sent.count { $0.contains { $0.type == FriendTestCloud.deletion } } }
+
     private func startApp() {
         var disk = Self.quickDisk
         let write = disk.write
@@ -145,7 +153,7 @@ private final class Walk {
             try write(data, file)
         }
         sentBefore += Self.requests(cloud)
-        calledOff = calledOff.mapValues { _ in 0 }
+        deletedBefore += Self.deletions(cloud)
         cloud = FriendTestCloud(server, me: me)
         sender = Sender(
             zone: Self.zone(false), account: me, journal: FriendJournal(root: root.appendingPathComponent("journal"), accountID: me, disk: Self.quickDisk),
@@ -244,13 +252,14 @@ private final class Walk {
     /// What went by the person's own wish has a copy here.
     private func checkCopies() {
         let now = Dictionary(uniqueKeysWithValues: onServer.map { ($0.name, $0.text) })
-        for name in confirmed where now[name] == nil {
-            confirmed.remove(name)
+        for (name, typed) in confirmed where now[name] == nil {
+            confirmed[name] = nil
+            // Only now: until then it must be seen.
+            putAway.formUnion(typed)
             guard !isChangedElsewhere, let text = said[name] else { continue }
             note("deleted")
             mustStay.formUnion(Self.split(text).filter { $0.hasPrefix("mac") })
         }
-        for (name, count) in calledOff where deletions(of: name) != count { fail("Deleted after Cancel: \(name)") }
         said = now
         isChangedElsewhere = false
     }
@@ -278,10 +287,10 @@ private final class Walk {
         if Set(all).count != all.count { fail("\(when): the same words twice") }
     }
 
-    /// What is still to be deleted can't be changed.
+    /// What is being deleted just now can't be changed.
     private func checkPencils(_ page: FriendReadingModel) {
-        let there = confirmed.intersection(onServer.map(\.name))
-        for words in Self.words(on: page) where there.contains(words.id) && page.writing?.mayEdit(words) == true {
+        guard hasYes else { return }
+        for words in Self.words(on: page) where confirmed[words.id] != nil && page.writing?.mayEdit(words) == true {
             fail("Being deleted, and can be changed: \(words.text)")
         }
     }
@@ -332,6 +341,7 @@ private final class Walk {
         await openPage()
         for _ in 0 ..< steps where failure == nil {
             let before = (requests, asked)
+            deletionsAllowed = deletions
             await step()
             if requests != before.0, asked == before.1 { fail("\(log.last ?? ""): words went out by themselves") }
             if let files = killed {
@@ -341,6 +351,7 @@ private final class Walk {
                 note("crash while sending")
             }
             await rest()
+            if deletions != deletionsAllowed { fail("\(log.last ?? ""): deleted without a yes") }
             check(log.last ?? "")
             if failure == nil, chance(20), let page = pick(pages) { checkSeen(page) }
         }
@@ -354,7 +365,7 @@ private final class Walk {
         for words in pages[0].writing?.unsent ?? [] where words.state == .unanswered { await pages[0].writing?.check(words) }
         await rest()
         check("the end")
-        if !confirmed.isEmpty { fail("Confirmed, and still there: \(confirmed.map { said[$0] ?? $0 })") }
+        if deletions != deletionsAllowed { fail("Deleted at the end") }
         checkSeen(pages[0])
         for words in pages[0].writing?.unsent ?? [] { await pages[0].writing?.tryAgain(words) }
         await rest()
@@ -623,30 +634,73 @@ private final class Walk {
         guard let field = pick(fields.filter { $0.record != nil && $0.stage == .writing }), let name = field.record else { return }
         let text = onServer.first { $0.name == name }?.text ?? ""
         await onTheWay("delete \(name): \"\(text)\", mine \"\(field.text)\"") {
-            // Now and then the words can't be had.
-            if self.chance(50) { self.cloud.unread = [name] }
-            field.deleteFromChapter()
-            if field.isDone {
-                self.confirmed.insert(name)
-                self.calledOff[name] = nil
-                self.putAway.formUnion(Self.split(field.text))
+            // Now and then the words can't be had, or there is no network.
+            if self.chance(30) { self.cloud.unread = [name] }
+            if self.chance(30) { self.server.isReachable = false }
+            await self.yes(name, typed: Self.split(field.text)) {
+                field.deleteFromChapter()
+                return field.isDone
             }
-            await self.rest()
             self.cloud.unread = []
-            // "Cancel" where it says that they may still be there.
-            guard self.killed == nil, self.chance(60), let page = self.pages.first(where: { $0.writing?.trouble?.name == name }) else { return }
-            self.note("called off")
-            self.log.append("  cancel")
-            page.writing?.callOff(name)
-            self.confirmed.remove(name)
-            self.calledOff[name] = self.deletions(of: name)
-            if field.isDone { self.putAway.subtract(Self.split(field.text)) }
-            await self.rest()
+            for _ in 0 ..< 3 {
+                guard self.killed == nil, let page = self.pages.first(where: { $0.writing?.trouble?.name == name }) else { return }
+                await self.underTheAlert()
+                // Something else may have taken them out, or the page.
+                guard self.killed == nil, let writing = page.writing, writing.trouble?.name == name else { return }
+                if self.onServer.contains(where: { $0.name == name }) { self.note("stays") }
+                if self.chance(45) {
+                    self.note("called off")
+                    self.log.append("  cancel")
+                    writing.callOff(name)
+                    await self.rest()
+                    return
+                }
+                guard self.chance(60) else { return self.note("left the alert") }
+                self.log.append("  try again")
+                await self.yes(name, typed: Self.split(field.text)) {
+                    writing.takeOut(name)
+                    return true
+                }
+                if !self.onServer.contains(where: { $0.name == name }) { self.note("deleted at last") }
+            }
         }
     }
 
-    private func deletions(of name: String) -> Int {
-        cloud.sent.count { $0.contains { $0.type == FriendTestCloud.deletion && $0.name == name } }
+    /// The only time a deletion may go out, and that once.
+    private func yes(_ name: String, typed: Set<String>, _ say: () -> Bool) async {
+        let before = deletions
+        hasYes = true
+        // Before anything of it runs.
+        if say() { confirmed[name] = typed }
+        await rest()
+        hasYes = false
+        // It didn't work, so all of it must be seen again.
+        if onServer.contains(where: { $0.name == name }) { confirmed[name] = nil }
+        if deletions > before + 1 { fail("One yes, and deleted \(deletions - before) times") }
+        deletionsAllowed += deletions - before
+    }
+
+    /// The alert asks "Cancel" or "Try again", and life goes on.
+    private func underTheAlert() async {
+        for _ in 0 ..< Int.random(in: 0 ..< 4, using: &random) where killed == nil {
+            switch Int.random(in: 0 ..< 4, using: &random) {
+            case 0:
+                server.isReachable.toggle()
+                log.append("  under the alert: reachable \(server.isReachable)")
+                note("network under the alert")
+            case 1:
+                log.append("  under the alert: read")
+                note("read under the alert")
+                await pick(pages)?.refresh()
+            case 2:
+                guard pages.count < 2 else { continue }
+                note("second page under the alert")
+                await openPage()
+            default: await elsewhere()
+            }
+            await rest()
+            if deletions != deletionsAllowed { fail("Deleted while the alert asks") }
+        }
     }
 
     /// The person's Mac changes words, or the starter takes something out.

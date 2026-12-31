@@ -14,10 +14,9 @@ public protocol FriendContributing: AnyObject {
     /// When it throws, nothing was sent.
     func post(_ post: FriendPost, seen: FriendWholeChapter) async throws -> FriendPostOutcome
     func finish(_ action: FriendAction) async -> FriendPostOutcome
-    /// To be deleted, as the person confirmed. Sends nothing yet.
-    func noteTakeOut(_ name: String) throws
-    func callOffTakeOut(_ name: String) throws
-    func finishTakingOut(_ action: FriendAction) async -> FriendTakeOutOutcome
+    /// Once, as the person confirmed. When it throws, nothing was sent.
+    func takeOut(_ names: Set<String>, seen: FriendWholeChapter) async throws -> FriendTakeOutOutcome
+    func look(after action: FriendAction) async -> FriendTakeOutOutcome
 }
 
 extension FriendSender: FriendContributing {
@@ -85,10 +84,11 @@ public final class FriendWritingModel: MyWritingPage {
     /// Fields that aren't over, also those whose words are on their way. One
     /// piece of writing is never in two of them, or it could be added twice.
     private var fields: [FriendWordsEditor] = []
-    /// To be deleted, by the notes on the disk; nil while these can't be read.
+    /// Being deleted now, or perhaps gone by an earlier try; nil while the
+    /// notes can't be read.
     private var takingOut: Set<String>?
-    /// The piece that a deletion set aside, by the record to be deleted.
-    @ObservationIgnored var setAside: [String: String] = [:]
+    /// The last deletion, for "Try again".
+    @ObservationIgnored private var tried: (name: String, typed: MyWriting.Entry?)?
     /// Words of this person reached the chapter while their photo went.
     private var landedWithoutPhoto: Set<FriendPhotoID> = []
 
@@ -154,8 +154,8 @@ public final class FriendWritingModel: MyWritingPage {
     /// After each whole read.
     func read(_ reading: FriendChapterReading) {
         show(reading, isRead: true)
-        // What may have gone out before the page was opened. A deletion goes on
-        // whenever the person looks again, or their words could stay for good.
+        // What may have gone out before the page was opened, and any deletion
+        // that may have.
         guard !isSettled || !isWorking && takingOut?.isEmpty == false else { return }
         isSettled = true
         run { await self.settle() }
@@ -180,11 +180,11 @@ public final class FriendWritingModel: MyWritingPage {
 
     func wordsChanged() { loadHere(isRead: false) }
 
-    func wentFromChapter(_ names: Set<String>) { page?.showAgain { $0.without(names) } }
+    func wentFromChapter(_ names: Set<String>) { page?.hide(names) }
 
     private func loadHere(isRead: Bool) {
         guard isOpen, let notes = try? sender.notes() else { return }
-        takingOut = Set(notes.flatMap(\.targets))
+        takingOut = Set(notes.flatMap(\.targets)).union(writing.memory.takingOut.keys)
         guard let entries = try? writing.contents().entries else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
@@ -194,6 +194,9 @@ public final class FriendWritingModel: MyWritingPage {
             // Seen in the field on the page, or in another page's.
             if let field, field.isInline, !field.isLeft { continue }
             if field == nil, writing.isInUse(entry.id) { continue }
+            // Typed over words that are being deleted: a moment, then it is
+            // set aside with them or has a row.
+            if writing.memory.takingOut.values.contains(entry.id) { continue }
             guard let shown = unsent(entry, field: field, open: open, among: entries, in: reading) else { continue }
             if isRead, field == nil, settled(shown, entry, in: reading) { continue }
             found.append(shown)
@@ -304,7 +307,7 @@ public final class FriendWritingModel: MyWritingPage {
     private func finish(_ notes: [FriendAction]) async {
         for note in notes where !Task.isCancelled {
             guard note.kind == .post else {
-                _ = try? await takeOut(note)
+                _ = await look(after: note)
                 continue
             }
             if case .added(let notThereNow) = await sender.finish(note) { found(note.words.filter { !notThereNow.contains($0.record) }) }
@@ -329,8 +332,8 @@ public final class FriendWritingModel: MyWritingPage {
     /// wish to delete what these are to replace.
     func finishBefore(_ record: String?) async throws {
         await finish(try sender.notes().filter { note in note.kind == .post || record.map(note.targets.contains) ?? false })
-        // Else the wish would take the new words, later.
-        guard let record, try sender.notes().contains(where: { $0.targets.contains(record) }) else { return }
+        // Else the deletion could take the new words.
+        guard let record, try writing.memory.takingOut[record] != nil || sender.notes().contains(where: { $0.targets.contains(record) }) else { return }
         throw FriendNotSent.entryGone
     }
 
@@ -486,61 +489,48 @@ public final class FriendWritingModel: MyWritingPage {
     // MARK: Taking out
 
     /// One's own photo, or one's own words, after the person confirmed it.
-    /// Others' words under the photo stay. The wish is noted first, for all
-    /// pages and also for later: once noted, it is only over when they are
-    /// gone. Going on with it is up to `settle`, or to the person.
-    public func takeOut(_ name: String) {
-        guard isOpen else { return }
+    /// Others' words under the photo stay. This tries once: if it doesn't get
+    /// there, trying again is the person's new decision.
+    public func takeOut(_ name: String) { takeOut(name, with: tried?.name == name ? tried?.typed : nil) }
+
+    /// - Parameter typed: what the field held in which it was confirmed.
+    func takeOut(_ name: String, with typed: MyWriting.Entry?) {
+        guard isOpen, writing.memory.takingOut[name] == nil else { return }
         trouble = nil
-        do { try noteTakeOut(name) } catch {
-            return say(Trouble(name: name, why: FriendSendTrouble(error)))
-        }
-        // Confirmed, so it goes on if the page closes.
-        run(untilDone: true) { await self.takeOutNow(name) }
-    }
-
-    /// From here on no page offers to change them. Nothing to note if they
-    /// aren't there any more.
-    func noteTakeOut(_ name: String) throws {
-        guard let reading = page?.reading, reading.names.contains(name) else { return }
-        let isMine = reading.entries.contains { $0.name == name && $0.writer == sender.account }
-            || reading.photos.contains { $0.id.name == name && $0.writer == sender.account }
-            || reading.unavailable.contains { $0.name == name && $0.creator == sender.account }
-        guard isMine else { throw FriendNotTakenOut.notYours }
-        try sender.noteTakeOut(name)
+        tried = (name, typed)
+        writing.memory.takingOut[name] = typed?.id ?? ""
         load()
+        // It goes on if the page closes.
+        run(untilDone: true) { await self.takeOutNow(name, typed: typed) }
     }
 
-    /// "Cancel" where it says that this may not have been taken out. If a
-    /// request may have gone out, that is only looked after.
+    /// "Cancel" where it says that this may not have been taken out: nothing
+    /// is sent any more, only looked at.
     public func callOff(_ name: String) {
-        guard isOpen else { return }
-        trouble = nil
-        do {
-            if let id = setAside[name] { try writing.bringBack(id) }
-            setAside[name] = nil
-            try sender.callOffTakeOut(name)
-        } catch {
-            return say(Trouble(name: name, why: FriendSendTrouble(error)))
-        }
-        load()
-        guard takingOut?.contains(name) == true else { return }
+        (trouble, tried) = (nil, nil)
         run(untilDone: true) { await self.settle() }
     }
 
-    /// Once the alert before it is gone: that one clears `trouble` as it goes.
-    private func say(_ trouble: Trouble) { run { self.trouble = trouble } }
+    func entry(_ id: String) -> MyWriting.Entry? { try? writing.contents().entries.first { $0.id == id } }
 
-    /// The words may say something else by now than when it was confirmed.
-    private func takeOut(_ note: FriendAction) async throws -> FriendTakeOutOutcome {
-        // A change of them may still be on its way.
-        await finish(try sender.notes().filter { $0.kind == .post && $0.words.contains { note.targets.contains($0.record) } })
-        if note.isCalledOff != true { try keepCopies(of: note.targets, in: try await sender.read().reading) }
-        let outcome = await sender.finishTakingOut(note)
-        guard outcome == .takenOut else { return outcome }
-        load()
-        writing.tellPages(gone: Set(note.targets))
+    private func look(after note: FriendAction) async -> FriendTakeOutOutcome {
+        let outcome = await sender.look(after: note)
+        if outcome == .takenOut { writing.tellPages(gone: Set(note.records)) }
         return outcome
+    }
+
+    private func deleteOnce(_ name: String) async throws -> FriendTakeOutOutcome {
+        // An earlier try may have got there.
+        for note in try sender.notes() where note.targets.contains(name) {
+            let outcome = await look(after: note)
+            guard outcome == .stays else { return outcome }
+        }
+        // A change of them may still be on its way.
+        await finish(try sender.notes().filter { $0.kind == .post && $0.words.contains { $0.record == name } })
+        let seen = try await sender.read()
+        guard seen.reading.names.contains(name) else { return .takenOut }
+        try keepCopies(of: [name], in: seen.reading)
+        return try await sender.takeOut([name], seen: seen)
     }
 
     /// This person's words, before they are deleted in the chapter. Throws if
@@ -556,25 +546,26 @@ public final class FriendWritingModel: MyWritingPage {
         }
     }
 
-    private func takeOutNow(_ name: String) async {
-        var why: FriendSendTrouble?
-        var isKnown = false
+    private func takeOutNow(_ name: String, typed: MyWriting.Entry?) async {
+        var failed: Trouble?
         do {
-            if let note = try sender.notes().first(where: { $0.targets.contains(name) }) {
-                switch try await takeOut(note) {
-                case .takenOut, .stays, .outdated: isKnown = true
-                case .notKnown(_, let trouble), .mayStillAppear(let trouble): why = trouble
+            switch try await deleteOnce(name) {
+            case .takenOut:
+                writing.tellPages(gone: [name])
+                // With the words, the change of them that was in the field. Not
+                // what was typed since.
+                if let typed, typed.draft != nil || typed.isOpenEnd, !writing.isInUse(typed.id), entry(typed.id) == typed {
+                    try? writing.keepUnsent(id: typed.id, isSetAside: true)
                 }
-            } else {
-                isKnown = true
+            case .notKnown(_, let why), .mayStillAppear(let why): failed = Trouble(name: name, why: why)
+            case .stays, .outdated: break
             }
-        } catch is CancellationError {
-            isKnown = true
         } catch {
-            why = FriendSendTrouble(error)
+            failed = Trouble(name: name, why: FriendSendTrouble(error))
         }
+        writing.memory.takingOut[name] = nil
         load()
-        if !isKnown, isOpen, !Task.isCancelled { trouble = Trouble(name: name, why: why) }
+        if isOpen, let failed { trouble = failed }
         await page?.refresh()
     }
 

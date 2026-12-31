@@ -71,6 +71,7 @@ public final class FriendReadingModel {
     public private(set) var attempt = 0
     private var failed: Set<FriendPhotoID> = []
     private var trouble: Note?
+    @ObservationIgnored private var gone: Set<String> = []
 
     public var page: FriendChapterPage? { seen?.page }
     /// The heading, or the card's title while that isn't known.
@@ -185,8 +186,15 @@ public final class FriendReadingModel {
     /// A name that was told once stays.
     private func show(_ reading: FriendChapterReading, names: [String: String], at date: Date) {
         let known = (seen?.names ?? [:]).merging(names) { (_: String, new: String) in new }
+        let reading = reading.without(gone)
         let page = FriendChapterPage(reading, names: known, keeping: writing?.photosWithUnsent ?? [])
         seen = FriendSeenChapter(page: page, reading: reading, seenAt: date, names: known)
+    }
+
+    /// Deleted by this person, also if an older read still comes.
+    func hide(_ names: Set<String>) {
+        gone.formUnion(names)
+        showAgain()
     }
 
     /// The person's unsent words changed, or iCloud confirmed something of

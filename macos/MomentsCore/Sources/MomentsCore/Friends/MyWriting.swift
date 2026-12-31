@@ -127,7 +127,7 @@ public final class MyWriting {
     public private(set) var isOpen = true
     private let folder: URL
     private let disk: MyWritingDisk
-    private let memory: MyWritingMemory
+    let memory: MyWritingMemory
     private var saving: Task<Void, Never>?
     /// The disk refused, so the next try isn't soon.
     private var isWaitingLong = false
@@ -298,15 +298,6 @@ public final class MyWriting {
             }
             guard isSetAside, let last = entry.submissions.indices.last, entry.submissions[last].outcome != .added else { return }
             entry.submissions[last].isSetAside = true
-        }
-    }
-
-    /// Words that were set aside last are open again: the person took back
-    /// what they were set aside for.
-    func bringBack(_ id: String) throws {
-        try change(id, orStart: false) { entry in
-            guard let last = entry.submissions.indices.last else { return }
-            entry.submissions[last].isSetAside = nil
         }
     }
 
@@ -487,6 +478,9 @@ public final class MyWritingMemory {
     @ObservationIgnored fileprivate var fields: [URL: Holder] = [:]
     fileprivate var refused: Set<URL> = []
     @ObservationIgnored fileprivate var pages: [Page] = []
+    /// Records that some page is deleting just now, each with the piece in
+    /// which the person had begun to change them.
+    @ObservationIgnored var takingOut: [String: String] = [:]
 
     public init() {}
 

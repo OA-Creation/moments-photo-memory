@@ -184,24 +184,15 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         end()
     }
 
-    /// The person's words in the chapter go, after they confirmed it.
+    /// The person's words in the chapter go, after they confirmed it. What was
+    /// typed last stays on this device.
     public func deleteFromChapter() {
         guard let record, stage != .sending else { return }
         let hasMore = !isUnchanged && !isBlank
         guard !hasMore || keep() else { return }
-        do { try model.noteTakeOut(record) } catch {
-            wasRefused = true
-            return
-        }
-        // What was typed last stays on this device, too.
-        if hasMore {
-            // Else they are a draft, and get a row.
-            if (try? setAside()) != nil { model.setAside[record] = entryID }
-        } else {
-            letGo()
-        }
+        if !hasMore { letGo() }
+        model.takeOut(record, with: model.entry(entryID))
         end()
-        model.takeOut(record)
     }
 
     /// The words stay only on this device, and nothing is open about them.

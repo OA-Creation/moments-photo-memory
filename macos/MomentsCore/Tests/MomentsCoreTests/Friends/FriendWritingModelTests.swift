@@ -817,10 +817,12 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertTrue(model.page!.pictures.contains { $0.photo == mine })
         cloud.meanwhile = {}
         server.isReachable = true
-        // The next opening goes on with what the person confirmed.
+        // The next opening only looks what became of it.
         restart()
         model = await open()
-        XCTAssertFalse(model.page!.pictures.contains { $0.photo == mine })
+        XCTAssertTrue(model.page!.pictures.contains { $0.photo == mine })
+        XCTAssertTrue(model.writing!.mayTakeOut(try XCTUnwrap(model.page?.pictures.first { $0.photo == mine })))
+        XCTAssertEqual(try sender(anna).notes(), [])
     }
 
     func testTheChapterClosedWhileWriting() async throws {
@@ -1112,23 +1114,25 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(Set(seen), ["First, late", "Second"])
     }
 
-    /// A take-out that never arrived is finished later: by then the words say something else.
-    func testAResumedTakeOutHasACopyOfWhatItDeletes() async throws {
-        try await elsewhere(anna, "First version", .newUnder(photo))
-        var model = await open()
-        let words = try mine(model)
-        model.writing?.edit(words)
-        cloud.deliveries = [.never]
-        model.writing?.editor?.deleteFromChapter()
-        await rest(model)
-        XCTAssertNotNil(model.writing?.trouble)
-        XCTAssertEqual(texts(model), ["First version"])
-        try await elsewhere(anna, "Better words from the Mac", .edit(words.id))
-        restart()
-        model = await open()
-        let left = try await onServer()
-        let copies = try kept().flatMap(\.submissions).map(\.text)
-        XCTAssertTrue(left.contains("Better words from the Mac") || copies.contains("Better words from the Mac"), "Deleted without a copy")
+    /// Nothing goes on by itself: the page only looks what became of it.
+    func testADeletionThatDidNotArriveIsNotSentAgain() async throws {
+        for restarts in [false, true] {
+            var (page, _) = try await deletionInTrouble([.never])
+            let before = deletions()
+            if restarts {
+                page.close()
+                restart()
+                page = await open()
+            }
+            await page.refresh()
+            await rest(page)
+            let left = try await onServer()
+            XCTAssertEqual(left, ["Mine"])
+            XCTAssertEqual(deletions(), before)
+            XCTAssertEqual(try sender(anna).notes(), [])
+            XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+            page.close()
+        }
     }
 
     func testTryingATakeOutAgainHasACopyOfWhatItDeletes() async throws {
@@ -1149,66 +1153,83 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertTrue(left.contains("Better words from the Mac") || copies.contains("Better words from the Mac"), "Deleted without a copy")
     }
 
-    /// In one window the words are open to be changed, in the other their
-    /// deletion is confirmed and doesn't arrive.
-    private func changedWhileBeingDeleted() async throws -> (page: FriendReadingModel, field: FriendWordsEditor, name: String) {
+    /// In one window the words are open to be changed, in the other they are
+    /// deleted. Whatever becomes of the field, and whenever, its words get a row.
+    func testDeletingLeavesWhatAnotherPageWrites() async throws {
+        for step in ["Done meanwhile", "closed meanwhile", "Done after", "closed after"] {
+            try await elsewhere(anna, "Mine", .newUnder(photo))
+            let one = await open(), two = await open(), words = try mine(one)
+            two.writing?.edit(words)
+            let field = try XCTUnwrap(two.writing?.editor)
+            field.text = "Mine, changed"
+            let act = { if step.hasPrefix("Done") { _ = field.send() } else { two.writing?.closeEditor() } }
+            cloud.beforeSend = {
+                self.cloud.beforeSend = {}
+                if step.hasSuffix("meanwhile") { act() }
+                await self.rest(two)
+            }
+            one.writing?.takeOut(words.id)
+            await rest(one)
+            if step.hasSuffix("after") { act() }
+            await rest(two)
+            let left = try await onServer()
+            XCTAssertEqual(left, [], step)
+            XCTAssertEqual(two.writing?.unsent.map(\.text), ["Mine, changed"], step)
+            two.writing?.open(try XCTUnwrap(two.writing?.unsent.first))
+            two.writing?.editor?.text = ""
+            two.close()
+            one.close()
+        }
+    }
+
+    /// Already while it reads, before anything is noted or sent.
+    func testNothingChangesWordsOnceTheirDeletionIsConfirmed() async throws {
         try await elsewhere(anna, "Mine", .newUnder(photo))
         let one = await open(), two = await open(), words = try mine(one)
         two.writing?.edit(words)
         let field = try XCTUnwrap(two.writing?.editor)
         field.text = "Mine, changed"
-        cloud.deliveries = [.never]
+        let before = cloud.sent.count
+        var offered: [Bool?] = [], sending: Task<Void, Never>?
+        cloud.beforePage = {
+            self.cloud.beforePage = {}
+            offered = [one, two].map { $0.writing?.mayEdit(words) }
+            sending = field.send()
+        }
         one.writing?.takeOut(words.id)
         await rest(one)
-        XCTAssertNotNil(one.writing?.trouble)
-        one.close()
-        return (two, field, words.id)
-    }
-
-    /// The deletion can't be finished now: what is written over the words
-    /// would go with them later.
-    func testNothingIsAddedOverWordsThatAreStillToBeDeleted() async throws {
-        let (page, field, _) = try await changedWhileBeingDeleted()
-        cloud.deliveries = [.never]
-        await field.send()?.value
-        await rest(page)
+        await sending?.value
+        await rest(two)
+        XCTAssertEqual(offered, [false, false])
+        XCTAssertNotNil(sending)
+        XCTAssertEqual(cloud.sent.count, before + 1)
         let left = try await onServer()
-        XCTAssertEqual(left, ["Mine"])
-        XCTAssertEqual(page.writing?.unsent.map(\.text), ["Mine, changed"])
+        XCTAssertEqual(left, [])
+        two.writing?.closeEditor()
+        XCTAssertEqual(two.writing?.unsent.map(\.text), ["Mine, changed"])
     }
 
-    /// Then the Mac changes the words, and the deletion is taken up again: it
-    /// keeps a copy, and the row stays.
-    func testAResumedTakeOutLeavesUnsentWordsInTheirRow() async throws {
-        let (page, field, name) = try await changedWhileBeingDeleted()
-        cloud.deliveries = [.never]
-        await field.send()?.value
-        await rest(page)
-        try await elsewhere(anna, "From the Mac", .edit(name))
-        page.close()
-        restart()
-        let next = await open()
+    /// The copy of what is deleted never goes into the piece that holds an
+    /// unsent change of the same words.
+    func testTheCopyLeavesUnsentWordsInTheirRow() async throws {
+        try await elsewhere(anna, "Mine", .newUnder(photo))
+        let one = await open(), two = await open(), words = try mine(one)
+        two.writing?.edit(words)
+        two.writing?.editor?.text = "Mine, changed"
+        server.isReachable = false
+        await two.writing?.editor?.send()?.value
+        await rest(two)
+        XCTAssertEqual(two.writing?.unsent.map(\.text), ["Mine, changed"])
+        server.isReachable = true
+        try await elsewhere(anna, "From the Mac", .edit(words.id))
+        one.writing?.takeOut(words.id)
+        await rest(one)
         let left = try await onServer()
         XCTAssertEqual(left, [])
         XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "From the Mac" })
-        XCTAssertEqual(next.writing?.unsent.map(\.text), ["Mine, changed"])
-        XCTAssertEqual(next.writing?.unsent.map(\.state), [.notAdded])
-    }
-
-    /// The field that is open when the words go keeps what is in it.
-    func testDeletingLeavesWhatAnotherPageWrites() async throws {
-        for closes in [false, true] {
-            let (page, field, _) = try await changedWhileBeingDeleted()
-            await page.refresh()
-            await rest(page)
-            let left = try await onServer()
-            XCTAssertEqual(left, [])
-            if closes { page.writing?.closeEditor() } else { await field.send()?.value }
-            await rest(page)
-            XCTAssertEqual(page.writing?.unsent.map(\.text), ["Mine, changed"], "Closes: \(closes)")
-            page.writing?.open(try XCTUnwrap(page.writing?.unsent.first))
-            page.writing?.editor?.text = ""
-            page.close()
+        for page in [one, two] {
+            XCTAssertEqual(page.writing?.unsent.map(\.text), ["Mine, changed"])
+            XCTAssertEqual(page.writing?.unsent.map(\.state), [.notAdded])
         }
     }
 
@@ -1289,31 +1310,63 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(deletions(), 0)
     }
 
-    /// What was typed when "Delete" was pressed is open again after "Cancel".
-    func testCancelBringsBackWhatWasTyped() async throws {
+    /// The alert says "No connection". The network comes back, the app or a
+    /// second window reads, and only then the person answers.
+    func testNothingIsDeletedWhileTheAlertStillAsks() async throws {
+        for tries in [false, true] {
+            let (page, name) = try await deletionInTrouble([])
+            server.isReachable = true
+            await page.refresh()
+            await rest(page)
+            let second = await open()
+            XCTAssertEqual(second.writing?.mayEdit(try mine(second)), true)
+            XCTAssertEqual(page.writing?.trouble?.name, name)
+            XCTAssertEqual(deletions(), 0)
+            if tries { page.writing?.takeOut(name) } else { page.writing?.callOff(name) }
+            await rest(page)
+            await second.refresh()
+            await rest(second)
+            let left = try await onServer()
+            XCTAssertEqual(left, tries ? [] : ["Mine"])
+            XCTAssertNil(page.writing?.trouble)
+            page.close()
+            second.close()
+        }
+    }
+
+    /// What was typed when "Delete" was pressed waits where it was, unless the
+    /// words were deleted: then it is set aside with them.
+    func testWhatWasTypedStaysIfTheWordsStay() async throws {
         try await write("Mine", in: await open(), at: photo)
-        for deliveries in [[], [FriendTestServer.Delivery.never]] {
-            let page = await open()
+        for answer in ["Cancel", "left", "ended", "full disk", "Try again"] {
+            var page = await open()
             page.writing?.edit(try mine(page))
             let editor = try XCTUnwrap(page.writing?.editor)
-            editor.text = "Mine, changed"
-            cloud.deliveries = deliveries
-            server.isReachable = !deliveries.isEmpty
+            if editor.text == "Mine" { editor.text = "Mine, changed" }
+            XCTAssertEqual(editor.text, "Mine, changed", answer)
+            server.isReachable = false
             editor.deleteFromChapter()
             await rest(page)
-            XCTAssertEqual(page.writing?.unsent, [])
-            page.writing?.callOff(try XCTUnwrap(page.writing?.trouble).name)
+            let name = try XCTUnwrap(page.writing?.trouble).name
+            isDiskFull = answer == "full disk"
+            if answer == "Try again" {
+                server.isReachable = true
+                page.writing?.takeOut(name)
+            } else if answer != "left", answer != "ended" {
+                page.writing?.callOff(name)
+            }
             await rest(page)
+            isDiskFull = false
             server.isReachable = true
             page.close()
-            restart()
-            let next = await open()
-            XCTAssertEqual(texts(next), ["Mine"])
-            XCTAssertEqual(next.writing?.unsent.map(\.text), ["Mine, changed"])
-            next.writing?.open(try XCTUnwrap(next.writing?.unsent.first))
-            next.writing?.editor?.text = ""
-            next.close()
+            if answer != "left" { restart() }
+            page = await open()
+            XCTAssertEqual(texts(page), answer == "Try again" ? [] : ["Mine"], answer)
+            XCTAssertEqual(page.writing?.unsent, [], answer)
+            page.close()
         }
+        XCTAssertEqual(deletions(), 1)
+        XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "Mine, changed" && $0.isSetAside == true })
     }
 
     /// It may have gone out: "Cancel" only looks. It didn't land.
@@ -1375,30 +1428,27 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "Mine" })
     }
 
-    /// Deleted once more after "Cancel", from a field that was open: the newer
-    /// wish holds.
+    /// "Cancel" without a network, then "Delete" once more: that is a new yes.
     func testDeletingAgainAfterCancel() async throws {
         let (page, name) = try await deletionInTrouble([.never])
         server.isReachable = false
         page.writing?.callOff(name)
         await rest(page)
-        page.writing?.takeOut(name)
-        await rest(page)
         server.isReachable = true
-        await page.refresh()
+        page.writing?.takeOut(name)
         await rest(page)
         let left = try await onServer()
         XCTAssertEqual(left, [])
+        XCTAssertNil(page.writing?.trouble)
     }
 
-    /// A read while the field is open couldn't get the text: the deletion is
-    /// noted, and the person hears that it isn't done.
+    /// A read while the field is open couldn't get the text: there would be no
+    /// copy, so nothing is deleted, and the person hears it.
     func testDeletingWordsThatCouldNotBeRead() async throws {
         try await write("Mine", in: await open(), at: photo)
         let page = await open(), words = try mine(page)
         page.writing?.edit(words)
         let editor = try XCTUnwrap(page.writing?.editor)
-        editor.text = "Mine, changed"
         cloud.unread = [words.id]
         await page.refresh()
         editor.deleteFromChapter()
@@ -1406,6 +1456,9 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(page.writing?.trouble?.name, words.id)
         cloud.unread = []
         await page.refresh()
+        await rest(page)
+        XCTAssertEqual(deletions(), 0)
+        page.writing?.takeOut(words.id)
         await rest(page)
         let left = try await onServer()
         XCTAssertEqual(left, [])
@@ -1430,51 +1483,71 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(texts(page), [])
     }
 
-    /// Confirmed without a network, and the app ends: the wish is noted, no
-    /// page offers to change the words, and it is carried out later.
-    func testADeletionConfirmedOfflineIsCarriedOutAfterARestart() async throws {
+    /// And if its first read began before the deletion landed.
+    func testAnOlderReadDoesNotBringDeletedWordsBack() async throws {
         try await write("Mine", in: await open(), at: photo)
-        let old = await open(), seen = old.seen
+        let old = await open(), sender = sender(anna)
+        old.writing?.edit(try mine(old))
+        var isHeld = false, go: CheckedContinuation<Void, Never>?
+        let next = FriendReadingModel(
+            card: old.card, tools: FriendReadingTools(
+                read: {
+                    let reading = try await sender.read().reading
+                    if !isHeld {
+                        isHeld = true
+                        await withCheckedContinuation { go = $0 }
+                    }
+                    return reading
+                }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
+            )
+        )
+        var reading: Task<Void, Never>?
+        cloud.beforeSend = {
+            self.cloud.beforeSend = {}
+            old.close()
+            reading = Task { await next.refresh() }
+            for _ in 0 ..< 10000 where go == nil { await Task.yield() }
+        }
+        old.writing?.editor?.deleteFromChapter()
+        await rest(old)
+        go?.resume()
+        await reading?.value
+        await rest(next)
+        XCTAssertNotNil(go)
+        XCTAssertEqual(texts(next), [])
+    }
+
+    /// The page closes before it could say that there is no connection: the
+    /// words are there on the next opening, and can be changed or deleted.
+    func testADeletionConfirmedOfflineIsNotCarriedOutLater() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        let old = await open()
         old.writing?.edit(try mine(old))
         server.isReachable = false
         old.writing?.editor?.deleteFromChapter()
         old.close()
         await rest(old)
         restart()
-        let page = FriendReadingModel(
-            card: old.card, tools: FriendReadingTools(
-                read: { [sender = sender(anna)] in try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in },
-                close: {}, sender: sender(anna)
-            ), earlier: seen
-        )
-        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), false)
-        await page.refresh()
-        XCTAssertEqual(texts(page), ["Mine"])
-        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), false)
         server.isReachable = true
-        await page.refresh()
-        await rest(page)
-        let left = try await onServer()
-        XCTAssertEqual(left, [])
-        XCTAssertEqual(texts(page), [])
+        let page = await open()
+        XCTAssertEqual(texts(page), ["Mine"])
+        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+        XCTAssertEqual(deletions(), 0)
         XCTAssertEqual(try sender(anna).notes(), [])
     }
 
-    /// What can't be noted isn't begun: the field stays and says so.
-    func testADeletionThatCantBeNotedLeavesTheFieldOpen() async throws {
+    /// What can't be noted first isn't sent.
+    func testADeletionThatCantBeNoted() async throws {
         try await write("Mine", in: await open(), at: photo)
         let page = await open()
         page.writing?.edit(try mine(page))
-        let editor = try XCTUnwrap(page.writing?.editor)
-        editor.text = "Mine, changed"
+        page.writing?.editor?.text = "Mine, changed"
         sender(anna).journal.close()
-        editor.deleteFromChapter()
+        page.writing?.editor?.deleteFromChapter()
         await rest(page)
-        XCTAssertFalse(editor.isDone)
-        XCTAssertTrue(editor.isNotKept)
-        XCTAssertFalse(try kept().flatMap(\.submissions).contains { $0.isSetAside == true })
-        let left = try await onServer()
-        XCTAssertEqual(left, ["Mine"])
+        XCTAssertNotNil(page.writing?.trouble)
+        XCTAssertEqual(try kept().compactMap(\.draft).map(\.text), ["Mine, changed"])
+        XCTAssertEqual(deletions(), 0)
     }
 
     /// Autosaved, then the disk is full and there is no network: "Add".
