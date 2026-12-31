@@ -297,40 +297,56 @@ final class FriendWordsFieldTests: XCTestCase {
         var body: some View { FriendWordsInlineField(writing: writing, photo: photo, starter: nil, isFocused: $isFocused).id(photo) }
     }
 
-    func testLettersStayWhenTheNextPhotoComes() async throws {
-        let (writing, _, _) = try await open()
+    /// Goes red with the editor from before the repair, but earlier than at the
+    /// lost letters: the system's field throws at the next composed letter. The
+    /// loss itself is proven by `testLettersStayWhenTheFieldIsDrawnAgain` and
+    /// by hand with real Pinyin. Not async, as that exception ends the whole
+    /// run in an async test.
+    func testLettersStayWhenTheNextPhotoComes() throws {
+        var opened: Result<FriendWritingModel, any Error>?
+        Task { @MainActor in
+            do { opened = .success(try await open().writing) } catch { opened = .failure(error) }
+        }
+        for _ in 0..<600 where opened == nil { turn(25) }
+        let writing: FriendWritingModel = try XCTUnwrap(opened, "The chapter didn't open").get()
         writing.closeEditor()
         let photos: [FriendPhotoID] = writing.page?.page?.pictures.compactMap(\.photo) ?? []
-        XCTAssertGreaterThan(photos.count, 1)
+        guard photos.count > 1 else { return XCTFail("The made-up chapter needs two photos") }
         draw(Beside(writing: writing, photo: photos[0]))
-        try await wait(until: "the field is there") { find(in: root()) != nil }
+        for _ in 0..<80 where find(in: root()) == nil { turn(25) }
         let field: FriendWordsSystemField = try XCTUnwrap(find(in: root()))
         window.makeFirstResponder(field)
-        try await Task.sleep(for: .milliseconds(100))
+        turn(100)
         field.insertText("ni")
-        try await composeSlowly("hao", in: field)
+        for letters in ["h", "ha", "hao"] {
+            compose(letters, in: field)
+            turn(120)
+        }
         XCTAssertEqual(text(field), "nihao")
         leaveTheField(field)
-        try await Task.sleep(for: .milliseconds(100))
+        turn(100)
         draw(Beside(writing: writing, photo: photos[1]))
-        let next: [String] = try await texts(as: [""], without: field)
-        XCTAssertEqual(next, [""], "The next photo")
+        XCTAssertEqual(texts(as: [""], without: field), [""], "The next photo")
         draw(Beside(writing: writing, photo: photos[0]))
-        let back: [String] = try await texts(as: ["nihao"], without: field)
-        XCTAssertEqual(back, ["nihao"], "Back at the first photo")
+        XCTAssertEqual(texts(as: ["nihao"], without: field), ["nihao"], "Back at the first photo")
     }
+
+    /// The app goes on for a moment.
+    private func turn(_ milliseconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: milliseconds / 1000)) }
 
     /// What the fields show as soon as it is `wanted`, or after 2 seconds, once
     /// the field that was there before is gone.
-    private func texts(as wanted: [String], without old: FriendWordsSystemField) async throws -> [String] {
+    private func texts(as wanted: [String], without old: FriendWordsSystemField) -> [String] {
         var shown: [String] = []
+        var isOldThere = true
         for _ in 0..<80 {
             let fields: [FriendWordsSystemField] = all(in: root())
             shown = fields.map { text($0) }
-            if shown == wanted, !fields.contains(where: { $0 === old }) { return shown }
-            try await Task.sleep(for: .milliseconds(25))
+            isOldThere = fields.contains { $0 === old }
+            if shown == wanted, !isOldThere { return shown }
+            turn(25)
         }
-        return all(in: root()).contains { $0 === old } ? shown + ["the old field is still there"] : shown
+        return isOldThere ? shown + ["the old field is still there"] : shown
     }
     #endif
 
