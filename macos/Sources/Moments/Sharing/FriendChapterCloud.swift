@@ -17,7 +17,7 @@ struct FriendChapterCloud: FriendChapterSource {
     init(container: CKContainer, zone: FriendChapterZone, keepPicture: @escaping KeepPicture) {
         self.container = container
         database = zone.database == .privateDatabase ? container.privateCloudDatabase : container.sharedCloudDatabase
-        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: zone.zoneOwnerName)
+        zoneID = zone.cloudID
         self.keepPicture = keepPicture
     }
 

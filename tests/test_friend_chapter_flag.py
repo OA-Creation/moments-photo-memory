@@ -43,6 +43,13 @@ class FriendChapterFlagTests(unittest.TestCase):
             for line in checks:
                 self.assertIn('FriendChapterFlag.isEnabled', line, name)
 
+    def test_a_zone_is_named_in_one_place(self):
+        """iCloud splits a request that spells the owner of one zone in two ways."""
+        folder = ROOT / 'macos/Sources/Moments/Sharing'
+        found = [path.name for path in sorted(folder.glob('Friend*.swift'))
+                 for _ in re.findall(r'CKRecordZone\.ID\(', path.read_text())]
+        self.assertEqual(found, ['FriendChapterCloudSink.swift'], 'Use FriendChapterZone.cloudID')
+
     def test_the_iphone_cannot_make_or_delete_a_chapter(self):
         self.assertNotIn('FriendChapterCloudHost', (ROOT / 'macos/ios-shared-sources.txt').read_text())
 

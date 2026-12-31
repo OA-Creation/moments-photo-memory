@@ -458,6 +458,14 @@ extension FriendDoor {
         do {
             // The record says whether it landed, and the share went with it.
             let answer = try await journal.waiting(for: action) { await cloud.send(request) }
+            // iCloud should never take the record alone. If it did, they are
+            // still in: their photos stay until a new try puts them out.
+            // Unheard, `finish` couldn't tell; it rests on all or nothing,
+            // measured (12-30) for requests of one spelling.
+            if case .refused? = answer.records[FriendRecordName.share], answer.records[name] == .saved {
+                try? journal.giveUp(action)
+                return .changed
+            }
             isRefused = [.conflict, .together, .gone, .noAccess, .storageFull, .tooLarge].contains {
                 (why: FriendSendTrouble) in answer.records[name] == .refused(why)
             }

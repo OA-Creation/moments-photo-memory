@@ -13,8 +13,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
 
     init(container: CKContainer, zone: FriendChapterZone, account: String) {
         self.container = container
-        // As `FriendChapterCloud` spells it, whose records go with the share.
-        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: zone.zoneOwnerName)
+        zoneID = zone.cloudID
         self.account = account
         sink = FriendChapterCloudSink(container: container, zone: zone, account: account, pictureFile: { _ in nil })
     }
@@ -71,9 +70,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
             [writer].compactMap { $0 }, in: share.recordID.zoneID, account: account, pictureFile: { _ in nil }
         )
         let person = try await participant(for: Self.requester(asker, in: share, me: account).participantLookupInfo)
-        // Of two spellings of one zone CloudKit might make two requests, and
-        // then the person could get in without the record.
-        guard records.allSatisfy({ $0.recordID.zoneID == share.recordID.zoneID }) else { throw FriendSendTrouble.other("zone spelling") }
+        try FriendChapterCloudSink.checkOneZone([share.recordID] + records.map(\.recordID))
         // Whoever was found by an address must be who asked, and the starter
         // must have been able to see whether they are known here.
         if let found = Self.accountName(person.userIdentity, me: account), found != asker.account {
@@ -94,7 +91,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
         let records = try FriendChapterCloudSink.records(
             [writer].compactMap { $0 }, in: share.recordID.zoneID, account: account, pictureFile: { _ in nil }
         )
-        guard records.allSatisfy({ $0.recordID.zoneID == share.recordID.zoneID }) else { throw FriendSendTrouble.other("zone spelling") }
+        try FriendChapterCloudSink.checkOneZone([share.recordID] + records.map(\.recordID))
         share.removeParticipant(try Self.guest(member, in: share, me: account))
         return [share] + records
     }
