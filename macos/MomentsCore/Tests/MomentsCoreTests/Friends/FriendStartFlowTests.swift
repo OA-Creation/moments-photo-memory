@@ -356,6 +356,30 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(chapter.photos.count, 3)
     }
 
+    /// Nobody knows whether something of the person's is in it by now.
+    func testTheChapterIsNotTakenAwayWhileThePostIsNotKnown() async {
+        cloud.deliveries = [.now, .now, .now, .never]
+        cloud.meanwhile = { if self.cloud.sent.count == 2 { self.server.isReachable = false } }
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.mayRemove)
+        let steps = cloud.steps
+        await flow.remove()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.isRemoving)
+        XCTAssertFalse(flow.isDone)
+        XCTAssertEqual(cloud.steps, steps, "Nothing was asked of iCloud")
+        server.isReachable = true
+        XCTAssertFalse(server.isStopped)
+        await flow.check()
+        XCTAssertEqual(flow.page, .notAdded)
+        XCTAssertTrue(flow.mayRemove, "The look has shown that nothing is in it")
+        await flow.remove()
+        XCTAssertTrue(flow.isDone)
+        XCTAssertTrue(server.isStopped)
+    }
+
     func testARefusedPostLeavesTheWayOpen() async {
         let flow = await confirmed()
         cloud.answering = { _ in FriendAnswer(records: [:], whole: .storageFull) }

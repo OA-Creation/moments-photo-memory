@@ -124,8 +124,16 @@ public final class FriendStartFlow: Identifiable {
     public var mayCreate: Bool {
         !isWorking && page == .confirm && round != nil && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    /// The empty chapter that was made can be taken away again.
-    public var mayRemove: Bool { stands && !hasLanded || page == .unfinished }
+    /// The empty chapter that was made can be taken away again. Never while a
+    /// post may be in it.
+    public var mayRemove: Bool {
+        switch page {
+        // Its setup has no answer, or its removal. No post was sent yet, or it is known not to be there.
+        case .unfinished: true
+        case .notAdded: stands && !hasLanded
+        case .reading, .asking, .unread, .choose, .preparing, .confirm, .sending, .ready, .notKnown: false
+        }
+    }
 
     // MARK: Choosing
 
