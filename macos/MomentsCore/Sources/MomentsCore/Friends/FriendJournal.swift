@@ -285,32 +285,40 @@ public final class FriendJournal {
         return try result.get()
     }
 
-    // MARK: Photos that weren't added
+    // MARK: What wasn't added
 
-    /// Photos of a post that ended without them in the chapter. Kept from the
-    /// moment that is certain until somebody was told.
+    /// Photos of a post, and words brought from the library, that aren't in the
+    /// chapter. Kept from the moment that is certain until somebody was told.
     public struct NotAdded: Equatable, Sendable, Codable {
         public let zoneName: String
         public let zoneOwnerName: String
         public let photos: [String]
+        /// The records the words would have had; nil where there were none.
+        public var texts: [String]?
         /// They surely never were there.
         public let wasNever: Bool
+
+        var names: [String] { photos + (texts ?? []) }
     }
 
     /// Before `end`: if this throws, `action` must stay.
-    func noteNotAdded(_ action: FriendAction, wasNever: Bool) throws {
+    /// - Parameter texts: the records of brought words. What was typed in the
+    ///   chapter has a row of its own there.
+    func noteNotAdded(_ action: FriendAction, texts: [String], wasNever: Bool) throws {
         let photos = action.photoNames
-        guard action.kind == .post, !photos.isEmpty else { return }
+        guard action.kind == .post, !photos.isEmpty || !texts.isEmpty else { return }
         try check(action)
-        let note = NotAdded(zoneName: action.zoneName, zoneOwnerName: action.zoneOwnerName, photos: photos, wasNever: wasNever)
+        let note = NotAdded(
+            zoneName: action.zoneName, zoneOwnerName: action.zoneOwnerName, photos: photos, texts: texts.isEmpty ? nil : texts, wasNever: wasNever
+        )
         try attempt { try disk.write(JSONEncoder().encode(note), notAddedFile(action.id)) }
     }
 
     func notAdded(in zone: FriendChapterZone) throws -> [NotAdded] { try notAddedFiles(in: zone).map(\.note) }
 
-    /// The person was told about these photos.
-    func forgetNotAdded(_ photos: Set<String>, in zone: FriendChapterZone) {
-        for (file, note) in (try? notAddedFiles(in: zone)) ?? [] where !photos.isDisjoint(with: note.photos) { try? disk.remove(file) }
+    /// The person was told about these photos and words.
+    func forgetNotAdded(_ names: Set<String>, in zone: FriendChapterZone) {
+        for (file, note) in (try? notAddedFiles(in: zone)) ?? [] where !names.isDisjoint(with: note.names) { try? disk.remove(file) }
     }
 
     private func notAddedFiles(in zone: FriendChapterZone) throws -> [(file: URL, note: NotAdded)] {

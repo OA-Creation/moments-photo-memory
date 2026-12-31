@@ -160,11 +160,13 @@ extension FriendSender {
     /// - Parameter isStill: reads the library and iCloud again and says whether
     ///   exactly this offer would still be made (`FriendWordsOffer.isStill`);
     ///   no if it can't tell. Asked last, and only if words go along.
+    /// - Parameter naming: what goes, with its new names, before it goes.
     public func send(
-        _ step: FriendStep, seen: FriendWholeChapter, isStill: (FriendChapterWords) async -> Bool
+        _ step: FriendStep, seen: FriendWholeChapter, naming: (FriendPost) -> Void = { _ in }, isStill: (FriendChapterWords) async -> Bool
     ) async throws -> FriendPostOutcome {
         guard let period = seen.reading.writers[account]?.period else { throw FriendNotSent.notOpen }
         let post = try step.post(to: seen.reading, zoneName: zone.zoneName, period: period)
+        naming(post)
         return try await self.post(post, seen: seen) {
             guard let offer = step.offer, !step.ticked.isEmpty else { return }
             let isSame = await isStill(offer)

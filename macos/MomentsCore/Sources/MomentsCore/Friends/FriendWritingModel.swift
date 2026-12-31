@@ -13,13 +13,18 @@ public protocol FriendContributing: AnyObject {
     func read() async throws -> FriendWholeChapter
     /// When it throws, nothing was sent.
     func post(_ post: FriendPost, seen: FriendWholeChapter) async throws -> FriendPostOutcome
+    /// Photos and words from the library. When it throws, nothing was sent.
+    func send(
+        _ step: FriendStep, seen: FriendWholeChapter, naming: (FriendPost) -> Void, isStill: (FriendChapterWords) async -> Bool
+    ) async throws -> FriendPostOutcome
     func finish(_ action: FriendAction) async -> FriendPostOutcome
     /// Once, as the person confirmed. When it throws, nothing was sent.
     func takeOut(_ names: Set<String>, seen: FriendWholeChapter) async throws -> FriendTakeOutOutcome
     func look(after action: FriendAction) async -> FriendTakeOutOutcome
-    /// Photos of earlier posts that aren't there, until the person was told.
+    /// Photos and brought words of earlier posts that aren't there, until the
+    /// person was told.
     func notAdded() throws -> [FriendJournal.NotAdded]
-    func forgetNotAdded(_ photos: Set<String>)
+    func forgetNotAdded(_ names: Set<String>)
 }
 
 extension FriendSender: FriendContributing {
@@ -37,9 +42,9 @@ extension FriendSender: FriendContributing {
 
     public func notAdded() throws -> [FriendJournal.NotAdded] { try journal.notAdded(in: zone) }
 
-    public func forgetNotAdded(_ photos: Set<String>) { journal.forgetNotAdded(photos, in: zone) }
+    public func forgetNotAdded(_ names: Set<String>) { journal.forgetNotAdded(names, in: zone) }
 
-    func forgetAllNotAdded() { forgetNotAdded(Set(((try? notAdded()) ?? []).flatMap(\.photos))) }
+    func forgetAllNotAdded() { forgetNotAdded(Set(((try? notAdded()) ?? []).flatMap(\.names))) }
 }
 
 /// What this person writes and takes out on one open page. Everything they
@@ -116,7 +121,9 @@ public final class FriendWritingModel: MyWritingPage {
     /// How many photos may be in the chapter, or not; nil while the notes
     /// can't be read.
     private(set) var openPhotos: Int?
-    /// Photos that nobody told the person about yet.
+    /// The same of words that were brought from the library.
+    private(set) var openTexts = 0
+    /// Photos and brought words that nobody told the person about yet.
     private(set) var notAdded: [FriendJournal.NotAdded] = []
     /// What may have gone out before the page was opened was looked after.
     private(set) var hasLooked = false
@@ -238,6 +245,7 @@ public final class FriendWritingModel: MyWritingPage {
         notAdded = (try? sender.notAdded()) ?? notAdded
         guard let entries = try? writing.contents().entries else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
+        openTexts = entries.flatMap(\.submissions).count { $0.isBrought == true && open.contains($0.id) }
         let reading = page?.reading
         var found: [Unsent] = []
         let deletion = deletion
@@ -363,10 +371,10 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     /// Finds out about them. Sends no words.
-    /// - Returns: what became of the last one with photos.
+    /// - Returns: what became of the last one with photos or brought words.
     @discardableResult
     func finish(_ notes: [FriendAction]) async -> FriendPostOutcome? {
-        var photos: FriendPostOutcome?
+        var last: FriendPostOutcome?
         for note in notes where !Task.isCancelled {
             guard note.kind == .post else {
                 _ = await look(after: note)
@@ -374,10 +382,17 @@ public final class FriendWritingModel: MyWritingPage {
             }
             let outcome = await sender.finish(note)
             if case .added(let notThereNow) = outcome { found(note.words.filter { !notThereNow.contains($0.record) }) }
-            guard !note.photoNames.isEmpty else { continue }
-            photos = outcome
+            guard isFromLibrary(note) else { continue }
+            last = outcome
         }
-        return photos
+        return last
+    }
+
+    /// Photos or brought words, not what was typed here.
+    func isFromLibrary(_ note: FriendAction) -> Bool {
+        guard note.kind == .post, note.photoNames.isEmpty else { return note.kind == .post }
+        let sent = Set(note.words.map(\.submissionID))
+        return (try? writing.contents().entries.flatMap(\.submissions).contains { $0.isBrought == true && sent.contains($0.id) }) ?? false
     }
 
     /// The page may not be read again right now, and must not call them

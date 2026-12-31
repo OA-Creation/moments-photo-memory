@@ -162,7 +162,7 @@ public final class FriendAddFlow: Identifiable {
             do {
                 let outcome = try await self.writing.add(sending: { try await self.tools.lend(round.photos, $0) }, naming: { self.sent = $0 })
                 // Called off: whether it got there is only looked at.
-                if case .notKnown = outcome, Task.isCancelled, let found = await self.writing.lookAfterPhotos() {
+                if case .notKnown = outcome, Task.isCancelled, let found = await self.writing.lookAfterLibrary() {
                     self.took(found)
                 } else {
                     self.took(outcome)
@@ -224,7 +224,7 @@ public final class FriendAddFlow: Identifiable {
     public func check() async {
         guard page == .notKnown, !isWorking else { return }
         await work.run {
-            if let outcome = await self.writing.lookAfterPhotos() { return self.took(outcome) }
+            if let outcome = await self.writing.lookAfterLibrary() { return self.took(outcome) }
             // Settled somewhere else meanwhile: then the chapter tells.
             guard let names = try? await self.writing.sender.read().reading.names else { return }
             let isThere = self.sent.contains { names.contains($0.name) }
@@ -272,32 +272,39 @@ extension FriendAction {
 }
 
 extension FriendWritingModel {
-    /// What the chapter says about photos whose sending was interrupted.
+    /// What the chapter says about photos and brought words whose sending was
+    /// interrupted.
     public struct PhotoNotice: Equatable, Sendable {
+        /// Photos.
         public let count: Int
+        public var texts = 0
         public let state: Unsent.State
     }
 
     /// Nil while a page is open that tells it, or while it is being looked at
     /// for the first time.
     public var photoNotice: PhotoNotice? {
-        guard let page, page.adding == nil, !page.isGone, !page.isForgotten else { return nil }
-        if let openPhotos, openPhotos > 0 {
-            return hasLooked || page.note != nil && !page.isReading ? PhotoNotice(count: openPhotos, state: .unanswered) : nil
+        guard let page, !page.isAdding, !page.isGone, !page.isForgotten else { return nil }
+        if let openPhotos, openPhotos + openTexts > 0 {
+            guard hasLooked || page.note != nil && !page.isReading else { return nil }
+            return PhotoNotice(count: openPhotos, texts: openTexts, state: .unanswered)
         }
         guard !notAdded.isEmpty else { return nil }
-        return PhotoNotice(count: notAdded.reduce(0) { $0 + $1.photos.count }, state: notAdded.allSatisfy(\.wasNever) ? .notAdded : .notThere)
+        return PhotoNotice(
+            count: notAdded.reduce(0) { $0 + $1.photos.count }, texts: notAdded.reduce(0) { $0 + ($1.texts?.count ?? 0) },
+            state: notAdded.allSatisfy(\.wasNever) ? .notAdded : .notThere
+        )
     }
 
     /// "Hide this" on what wasn't added.
     public func hidePhotoNotice() {
-        sender.forgetNotAdded(Set(notAdded.flatMap(\.photos)))
+        sender.forgetNotAdded(Set(notAdded.flatMap(\.names)))
         load()
     }
 
-    /// While it isn't known whether earlier photos are there, more of them
+    /// While it isn't known whether earlier ones are there, more of them
     /// could be the same ones.
-    public var mayAddPhotos: Bool { mayWrite && openPhotos == 0 && page?.adding == nil }
+    public var mayAddPhotos: Bool { mayWrite && openPhotos == 0 && openTexts == 0 && page?.isAdding == false }
 
     /// Sends photos once, after whatever this page is sending. When it throws,
     /// nothing was sent.
@@ -308,22 +315,30 @@ extension FriendWritingModel {
         sending lend: @escaping (([FriendStep.Photo]) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome,
         naming: @escaping ([FriendPhotoID]) -> Void
     ) async throws -> FriendPostOutcome {
+        try await sendOnce { seen in
+            let sender = self.sender
+            guard let period = seen.reading.writers[sender.account]?.period else { throw FriendNotSent.notOpen }
+            return try await lend { photos in
+                let post = try FriendStep(photos: photos).post(to: seen.reading, zoneName: sender.zone.zoneName, period: period)
+                naming(post.photos.map(\.id))
+                return try await sender.post(post, seen: seen)
+            }
+        }
+    }
+
+    /// What comes from the library goes after whatever this page is sending,
+    /// and on a chapter that was read just now. When it throws, nothing was sent.
+    func sendOnce(_ work: @escaping @MainActor (FriendWholeChapter) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome {
         var result: Result<FriendPostOutcome, any Error> = .failure(CancellationError())
         let task = run {
             do {
                 try Task.checkCancellation()
                 let sender = self.sender
-                guard try !sender.notes().contains(where: { $0.kind == .post && !$0.photoNames.isEmpty }) else { throw FriendNotSent.sameTwice }
+                guard try !sender.notes().contains(where: self.isFromLibrary) else { throw FriendNotSent.sameTwice }
                 try await self.finishBefore(nil)
-                let seen = try await sender.read()
-                guard let period = seen.reading.writers[sender.account]?.period else { throw FriendNotSent.notOpen }
-                result = .success(try await lend { photos in
-                    let post = try FriendStep(photos: photos).post(to: seen.reading, zoneName: sender.zone.zoneName, period: period)
-                    naming(post.photos.map(\.id))
-                    return try await sender.post(post, seen: seen)
-                })
+                result = .success(try await work(try await sender.read()))
                 // Its page is gone: the chapter tells it.
-                guard self.page?.adding == nil else { return }
+                guard self.page?.isAdding != true else { return }
                 self.load()
                 await self.page?.refresh()
             } catch { result = .failure(error) }
@@ -332,13 +347,13 @@ extension FriendWritingModel {
         return try result.get()
     }
 
-    /// What became of photos that are still open; nil if none are. It goes on
+    /// What became of photos and brought words that are still open; nil if none are. It goes on
     /// if the page closes.
-    func lookAfterPhotos() async -> FriendPostOutcome? {
+    func lookAfterLibrary() async -> FriendPostOutcome? {
         var last: FriendPostOutcome?
         await run(untilDone: true) {
-            last = await self.finish((try? self.sender.notes().filter { !$0.photoNames.isEmpty }) ?? [])
-            guard self.page?.adding == nil else { return }
+            last = await self.finish((try? self.sender.notes().filter(self.isFromLibrary)) ?? [])
+            guard self.page?.isAdding != true else { return }
             self.load()
             await self.page?.refresh()
         }.value

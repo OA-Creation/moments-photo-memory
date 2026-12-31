@@ -187,10 +187,17 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
     private func end(_ action: FriendAction, _ outcome: FriendPostOutcome, wasAdded: Bool?) -> FriendPostOutcome {
         if let wasAdded, !noteWords(of: action, wasAdded: wasAdded) { return outcome }
         if case .notThere(let wasNever, _) = outcome {
-            do { try journal.noteNotAdded(action, wasNever: wasNever) } catch { return outcome }
+            do { try journal.noteNotAdded(action, texts: try broughtWords(of: action), wasNever: wasNever) } catch { return outcome }
         }
         try? journal.end(action)
         return outcome
+    }
+
+    /// The records of those that came from the library.
+    private func broughtWords(of action: FriendAction) throws -> [String] {
+        guard !action.words.isEmpty, !action.isEdit else { return [] }
+        let brought = Set(try writing.contents().entries.flatMap(\.submissions).filter { $0.isBrought == true }.map(\.id))
+        return action.words.filter { brought.contains($0.submissionID) }.map(\.record)
     }
 
     /// False if it should be tried again. Words whose file is gone or damaged

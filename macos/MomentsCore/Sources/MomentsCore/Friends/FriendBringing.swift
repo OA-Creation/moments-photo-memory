@@ -41,11 +41,18 @@ public struct FriendBringing: Equatable, Sendable {
     ///   - own: every photo of the person's chapter that can be told by its
     ///     look. One that is missing is asked about.
     ///   - looks: of the pictures in the chapter that could be opened.
+    ///   - sent: by library ID, photos that this device added itself. Which one
+    ///     each of them is is known, so none of them is any other photo of the
+    ///     library, however alike they are. One that isn't seen there any
+    ///     more is asked about, never new.
     public init?(
         offer: FriendChapterWords, own: [FriendPhotoMatcher.Own], chapter: FriendChapterReading,
-        looks: [FriendPhotoID: FriendPhotoMatcher.Look]
+        looks: [FriendPhotoID: FriendPhotoMatcher.Look], sent: [String: FriendPhotoID] = [:]
     ) {
-        let compared = FriendPhotoMatcher.compare(own, in: chapter, looks: looks)
+        let known = Set(sent.values)
+        var compared = FriendPhotoMatcher.compare(own, in: chapter, looks: looks, except: known)
+        for id in compared.keys { compared[id]?.others.formUnion(known.filter { $0 != sent[id] }) }
+        for (id, photo) in sent { compared[id]?.match = chapter.photos.contains { $0.id == photo } ? .sure(photo) : .ask([]) }
         for selection in offer.photos {
             let id = selection.photo.id
             guard selection.photo.recentlyDeleted == false, let isOwn = selection.photo.isOwn else { continue }

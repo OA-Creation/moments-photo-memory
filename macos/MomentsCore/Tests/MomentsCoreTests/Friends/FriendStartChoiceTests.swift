@@ -5,9 +5,10 @@ extension FriendChapterWords {
     /// An offer from a made-up library.
     /// - Parameter texts: by the photo they stand under; "c" and "c-…" stand
     ///   at the beginning of the chapter. Each has the ID "w-…".
+    /// - Parameter others: for bringing: the photos that are somebody else's.
     static func made(
         photos: [String], texts: [String: String], partners: Set<String> = [], sealed: Set<String> = [], deleted: Set<String> = [],
-        history: AccountHistory = .yes
+        history: AccountHistory = .yes, others: Set<String>? = nil
     ) -> FriendChapterWords? {
         let rows = texts.keys.sorted().map { (id: String) -> Candidate in
             let isAboutAll = id == "c" || id.hasPrefix("c-")
@@ -22,8 +23,8 @@ extension FriendChapterWords {
         return FriendChapterWords(
             chapterID: "c", starterID: "me", onlyCurrentAccount: history,
             photos: photos.map {
-                .init(id: $0, dayKey: nil, isOwn: !partners.contains($0), recentlyDeleted: deleted.contains($0))
-            }, notePhotos: [:], candidates: rows
+                .init(id: $0, dayKey: nil, isOwn: !(others ?? partners).contains($0), recentlyDeleted: deleted.contains($0))
+            }, notePhotos: [:], candidates: rows, isBringing: others != nil
         )
     }
 }

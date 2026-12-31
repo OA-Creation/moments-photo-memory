@@ -65,8 +65,9 @@ public enum FriendPhotoMatcher {
         var others: Set<FriendPhotoID>
     }
 
+    /// - Parameter known: photos of the chapter that are none of these.
     static func compare(
-        _ own: [Own], in chapter: FriendChapterReading, looks: [FriendPhotoID: Look]
+        _ own: [Own], in chapter: FriendChapterReading, looks: [FriendPhotoID: Look], except known: Set<FriendPhotoID> = []
     ) -> [String: Comparison] {
         let live = Set(chapter.photos.map(\.id))
         // It is there, and nobody can look at it. Perhaps not even its name
@@ -75,7 +76,8 @@ public enum FriendPhotoMatcher {
             guard case .photo(let id) = record.kind else { return nil }
             return Picture(time: id?.time ?? .taken(""), look: nil, id: id)
         }
-        let there = chapter.photos.map { Picture(time: $0.id.time, look: looks[$0.id], id: $0.id) } + hidden
+        let there = (chapter.photos.map { Picture(time: $0.id.time, look: looks[$0.id], id: $0.id) } + hidden)
+            .filter { $0.id.map(known.contains) != true }
         let mine = own.map { Picture(time: $0.time, look: $0.look, id: nil) }
         let fits = mine.map { photo in there.map { Fit(photo, $0) } }
 
