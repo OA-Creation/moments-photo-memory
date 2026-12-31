@@ -19,8 +19,8 @@ RECENT = RESOURCES + 'Recent.xcstrings'
 MAC_WIDGETS = 'Config/en.lproj/MomentsMacWidgets-InfoPlist.strings'
 PHONE_WIDGETS = 'Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings'
 SHARE_EXTENSION = 'Config/en.lproj/MomentsShareExtension-InfoPlist.strings'
-# What the exports of 9d5cd0b9 and 9f3ab992 with Xcode 27.3 (27C47) hold
-# without German or Chinese.
+# What the exports of 9d5cd0b9, 9f3ab992 and (Friends) fc2456eb with Xcode 27.3
+# (27C47) hold without German or Chinese.
 RECORDED = [
     # Expected, not yet seen in an export: the name was added after them.
     (MAC_WIDGETS, 'CFBundleDisplayName', 'Moments'),
@@ -33,6 +33,8 @@ RECORDED = [
         ('Localizable.xcstrings', '%@ photos'),
         ('Localizable.xcstrings', 'All photos (%@)'),
         ('Localizable.xcstrings', 'Only photos with memories (%@)'),
+        ('Friends.xcstrings', '%@ left.'),
+        ('Friends.xcstrings', 'Photo %@ of %@. Some have to be downloaded from iCloud first.'),
         ('MainWindow.xcstrings', '%@ photos landed here — add it to your footprints?'),
         ('Recent.xcstrings', '%@ circles'),
         ('Recent.xcstrings', '%@ members'),
@@ -117,6 +119,16 @@ class ExportFaults(unittest.TestCase):
                      'Text("No use left")'):
             with self.subTest(code=code):
                 self.assertEqual(self.run_check([self.circles], self.small_app(code))[0], 1)
+
+    def test_a_key_with_two_values_is_found_with_both(self):
+        root = self.small_app('\n'.join((
+            'Text("Photo \\(current) of \\(max(total, 1)). Wait."); Text("Photo \\(current) of \\(name). Wait.")',
+            # Other keys, or a key of their own.
+            'Text("Photo \\(current) of \\(total)."); Text("Photo \\(current). Wait."); Text("Photo \\(current) of 3. Wait.")',
+            'Text("Photo \\(current) of \\(total). Wait. More"); String(defaultValue: "Photo \\(current) of \\(total). Wait.")')))
+        file = 'MomentsPhone/Design/RecipientSendControl.swift'
+        self.assertEqual(check.places_using('Photo %@ of %@. Wait.', root / 'macos/Sources'), {
+            (file, 'current, max(total, 1)'): 1, (file, 'current, name'): 1})
 
     def test_a_key_that_is_not_listed_fails_even_with_a_number_form(self):
         catalog = RESOURCES + 'Localizable.xcstrings'
