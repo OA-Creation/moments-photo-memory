@@ -52,41 +52,15 @@ extension FriendSender {
               case .clearing(let targets) = action.phase else { return .outdated }
         guard busy.insert(action.id).inserted else { return .notKnown(left: Set(targets), why: nil) }
         defer { busy.remove(action.id) }
-        var action = action, left = targets, why: FriendSendTrouble?
+        var action = action
         do {
-            // One that was gone already can hold up the others, so the rest is
-            // sent a second time.
-            for _ in 0..<2 where !left.isEmpty {
-                why = nil
-                let round = left
-                for start in stride(from: 0, to: round.count, by: Self.mostRecords) {
-                    let part = Array(round[start..<min(start + Self.mostRecords, round.count)])
-                    try Task.checkCancellation()
-                    let request = try sink.request([], deleting: part)
-                    guard try await journal.waiting(for: action, { try await source.account() }) == account else {
-                        throw FriendSendTrouble.wrongAccount
-                    }
-                    let answer = try await journal.waiting(for: action) { await sink.send(request) }
-                    let gone = Set(part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) })
-                    left.removeAll(where: gone.contains)
-                    action = try journal.advance(action, to: .clearing(left))
-                    if gone.count < part.count { why = .telling([why, answer.trouble].compactMap { $0 }) }
-                }
-                guard !left.isEmpty else { break }
-                let reader = FriendChapterReader(zone: zone, account: account, source: source)
-                let chapter = try await journal.waiting(for: action) { try await reader.read() }.reading
-                // By every name in it, also of what couldn't be read.
-                let there = Self.names(in: chapter)
-                left.removeAll { !there.contains($0) }
-                action = try journal.advance(action, to: .clearing(left))
-                guard why == .gone else { break }
-            }
-            guard left.isEmpty else { return .notKnown(left: Set(left), why: why) }
+            let why = try await FriendClearing(zone: zone, account: account, journal: journal, source: source, sink: sink).run(&action)
+            guard action.targets.isEmpty else { return .notKnown(left: Set(action.targets), why: why) }
             try? journal.end(action)
             return .takenOut
         } catch {
             guard let trouble = FriendSendTrouble(error) else { return .outdated }
-            return .notKnown(left: Set(left), why: .telling([why, trouble].compactMap { $0 }))
+            return .notKnown(left: Set(action.targets), why: trouble)
         }
     }
 
@@ -128,5 +102,57 @@ extension FriendSender {
             }
         }
         return makers
+    }
+}
+
+extension FriendAction {
+    /// What is still to be deleted.
+    var targets: [String] {
+        if case .clearing(let names) = phase { return names }
+        return []
+    }
+}
+
+/// Deletes the exact records that an action names, and nothing else, in
+/// groups. How far it got is in the journal after each one.
+@MainActor
+struct FriendClearing<Source: FriendChapterSource, Sink: FriendChapterSink> {
+    static var most: Int { FriendSender<Source, Sink>.mostRecords }
+    let zone: FriendChapterZone
+    let account: String
+    let journal: FriendJournal
+    let source: Source
+    let sink: Sink
+
+    /// Done when `action.targets` is empty. If not, the answer says why.
+    func run(_ action: inout FriendAction) async throws -> FriendSendTrouble? {
+        var why: FriendSendTrouble?
+        // One that was gone already can hold up the others, so the rest is
+        // sent a second time.
+        for _ in 0..<2 where !action.targets.isEmpty {
+            why = nil
+            let round = action.targets
+            for start in stride(from: 0, to: round.count, by: Self.most) {
+                let part = Array(round[start..<min(start + Self.most, round.count)])
+                try Task.checkCancellation()
+                let request = try sink.request([], deleting: part)
+                let now = action
+                guard try await journal.waiting(for: now, { try await source.account() }) == account else {
+                    throw FriendSendTrouble.wrongAccount
+                }
+                let answer = try await journal.waiting(for: now) { await sink.send(request) }
+                let gone = Set(part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) })
+                action = try journal.advance(action, to: .clearing(action.targets.filter { !gone.contains($0) }))
+                if gone.count < part.count { why = .telling([why, answer.trouble].compactMap { $0 }) }
+            }
+            guard !action.targets.isEmpty else { return nil }
+            let reader = FriendChapterReader(zone: zone, account: account, source: source), now = action
+            let chapter = try await journal.waiting(for: now) { try await reader.read() }.reading
+            // By every name in it, also of what couldn't be read.
+            let there = FriendSender<Source, Sink>.names(in: chapter)
+            action = try journal.advance(action, to: .clearing(action.targets.filter(there.contains)))
+            guard why == .gone else { break }
+        }
+        return why
     }
 }

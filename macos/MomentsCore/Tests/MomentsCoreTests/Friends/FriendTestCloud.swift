@@ -17,6 +17,8 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     /// Runs while a request is under way.
     var meanwhile: () async -> Void = {}
     var unread: Set<String> = []
+    /// Nor does iCloud say who made them.
+    var unreadHaveNoCreator = false
     /// Runs when a page is asked for, after the account was checked.
     var beforePage: () -> Void = {}
     var sent: [[FriendSave]] = []
@@ -41,6 +43,7 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
         let items = page.records.map { version in
             var record = version.record
             record.isRead = !unread.contains(record.name)
+            if !record.isRead, unreadHaveNoCreator { record.creator = nil }
             return FriendReadPage<Int>.Item(record: record, systemFields: Data("\(version.tag)".utf8))
         }
         return FriendReadPage(items: items, deleted: page.deleted, members: nil, token: page.token, moreComing: page.moreComing)
