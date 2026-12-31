@@ -58,6 +58,9 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
             records[index].fields["text"] = .string(FriendChaptersDemo.say("豆腐和热茶都比雨好喝。", "Both the tofu and the tea were better than the rain."))
             tags[records[index].name, default: 0] += 1
         }
+        if state == .goneBefore, reads == 2 {
+            records.removeAll { $0.type == "PreviewAsset" && $0.name.hasSuffix("_20261129T101200") }
+        }
         try check()
         let items = records.map { (record: FriendStoredRecord) -> FriendReadPage<Int>.Item in
             FriendReadPage<Int>.Item(record: record, systemFields: Data("\(tags[record.name] ?? 0)".utf8))

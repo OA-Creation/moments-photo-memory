@@ -39,7 +39,7 @@ struct FriendWordsSheet: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 140, radius: PaperRadius.control)
-                    FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption)
+                    FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption, radius: PaperRadius.control)
                     if editor.record != nil { delete }
                 }
             }
@@ -59,8 +59,16 @@ struct FriendWordsSheet: View {
 
     private var delete: some View {
         Button { asksToDelete = true } label: {
-            Text("Delete these words…", tableName: "Friends")
-                .foregroundStyle(Paper.accent)
+            Label {
+                Text("Delete these words…", tableName: "Friends")
+            } icon: {
+                Image(systemName: "trash")
+            }
+            .foregroundStyle(Paper.accent)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!editor.mayDelete)
@@ -135,7 +143,7 @@ struct FriendWordsInlineField: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption)
+                FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption, radius: PaperRadius.control)
                 FriendSendButton(editor: editor)
             }
         }

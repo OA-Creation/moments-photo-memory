@@ -37,6 +37,8 @@ final class FriendReadingDemo {
         case changed
         /// A photo is taken out while words under it are on their way.
         case gone
+        /// The same photo went just before they are sent, so they aren't.
+        case goneBefore
     }
 
     static let launchArgument = "-MomentsFriendReadDemo"
@@ -191,7 +193,7 @@ final class FriendReadingDemo {
             add("Memory", "entry2_" + String(repeating: "c", count: 32), by: "_jonas")
         case .many:
             for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
-        case .whole, .offline, .never, .closed, .closedLater, .account, .nameless, .full, .lost, .changed, .gone: break
+        case .whole, .offline, .offlineSince, .never, .closed, .closedLater, .account, .nameless, .full, .lost, .changed, .gone, .goneBefore: break
         }
     }
 

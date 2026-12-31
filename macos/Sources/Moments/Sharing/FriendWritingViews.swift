@@ -7,6 +7,7 @@ extension FriendWords {
     static var add: String { String(localized: "Add to chapter", table: "Friends") }
     static var tryAgain: String { String(localized: "Try again", table: "Friends") }
     static var check: String { String(localized: "Check", table: "Friends") }
+    static var toStart: String { String(localized: "Put it at the start of the chapter instead", table: "Friends") }
     static var writeMore: String { String(localized: "Write something…", table: "Friends") }
     static var write: String { String(localized: "Write something", table: "Friends") }
 
@@ -30,6 +31,25 @@ extension FriendWords {
         state == .notAdded
             ? String(localized: "Not added. Your words are still here.", table: "Friends")
             : String(localized: "Not known if it was added", table: "Friends")
+    }
+
+    static var maybeRemoved: String { String(localized: "Not known if it was removed", table: "Friends") }
+
+    /// 33-3: something may not have been taken out.
+    static func notice(_ trouble: FriendWritingModel.Trouble) -> (title: String, detail: String?) {
+        // Changed after it was shown, so nobody asked iCloud to take it out.
+        guard trouble.mayTryAgain else { return notice(FriendChaptersModel.JoinNotice.failed) }
+        let title: String = maybeRemoved
+        var isOffline = false
+        if case .wait = trouble.why { isOffline = true }
+        if FriendPhotoID(name: trouble.name) != nil {
+            return (title, isOffline
+                ? String(localized: "The photo may still be in the chapter. Try again once you’re online.", table: "Friends")
+                : String(localized: "The photo may still be in the chapter.", table: "Friends"))
+        }
+        return (title, isOffline
+            ? String(localized: "The words may still be in the chapter. Try again once you’re online.", table: "Friends")
+            : String(localized: "The words may still be in the chapter.", table: "Friends"))
     }
 }
 
@@ -79,7 +99,8 @@ struct FriendUnsentRow: View {
         VStack(alignment: .leading, spacing: 0) {
             FriendWordsRow(
                 words: FriendChapterPage.Words(id: words.id, writer: .me, text: words.text), faceSide: faceSide, nameFont: nameFont,
-                onEdit: words.state == .unanswered || writing.isBusy(words) ? nil : { writing.open(words) }
+                // Without their photo a field for them could only be closed.
+                onEdit: words.state == .unanswered || writing.isBusy(words) || writing.mayMoveToStart(words) ? nil : { writing.open(words) }
             )
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { status.fixedSize(); action }
@@ -105,6 +126,8 @@ struct FriendUnsentRow: View {
             button(FriendWords.check, id: "friends.unsent.check") { await writing.check(words) }
         } else if writing.mayTryAgain(words) {
             button(FriendWords.tryAgain, id: "friends.unsent.again") { await writing.tryAgain(words) }
+        } else if writing.mayMoveToStart(words) {
+            button(FriendWords.toStart, id: "friends.unsent.toStart") { await writing.moveToStart(words) }
         }
     }
 
@@ -118,6 +141,7 @@ struct FriendUnsentRow: View {
         } label: {
             Text(verbatim: title)
                 .font(nameFont.weight(.semibold))
+                .multilineTextAlignment(.leading)
                 .foregroundStyle(Paper.accent)
                 #if os(iOS)
                 .frame(minHeight: 44)
@@ -173,30 +197,50 @@ struct FriendWordsFootnote: View {
     /// Whoever started the chapter; nil if it can't be said who that is.
     let starter: String?
     let font: Font
+    let radius: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if case .full(let state) = editor.stage {
-                if let starter {
-                    Text("\(starter)’s iCloud is full", tableName: "Friends")
-                        .foregroundStyle(Paper.ink)
-                    Text("You can add more once \(starter) has made space.", tableName: "Friends")
-                }
-                Text(verbatim: FriendWords.notAdded(state))
-            } else {
-                if editor.isNotKept {
-                    Text(verbatim: String(localized: "Moments couldn’t save this, so it wasn’t sent.", table: "Recent"))
-                        .foregroundStyle(Paper.accent)
-                        .accessibilityIdentifier("friends.write.notKept")
-                }
-                Text("Everyone in this chapter can see it. If the photo is removed later, your words stay in the chapter.", tableName: "Friends")
-            }
+        Group {
+            if case .full(let state) = editor.stage { full(state) } else { said }
         }
         .font(font)
         .foregroundStyle(Paper.muted)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("friends.write.footnote")
+    }
+
+    /// 33-2: seen at a glance, as on the page of a photo.
+    private func full(_ state: FriendWritingModel.Unsent.State) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.body)
+                .foregroundStyle(Paper.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                if let starter {
+                    Text("\(starter)’s iCloud is full", tableName: "Friends")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Paper.ink)
+                    Text("You can add more once \(starter) has made space.", tableName: "Friends")
+                }
+                Text(verbatim: FriendWords.notAdded(state))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+
+    private var said: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if editor.isNotKept {
+                Text(verbatim: String(localized: "Moments couldn’t save this, so it wasn’t sent.", table: "Recent"))
+                    .foregroundStyle(Paper.accent)
+                    .accessibilityIdentifier("friends.write.notKept")
+            }
+            Text("Everyone in this chapter can see it. If the photo is removed later, your words stay in the chapter.", tableName: "Friends")
+        }
     }
 }
 
@@ -283,24 +327,18 @@ private struct FriendTakeOutTrouble: ViewModifier {
     func body(content: Content) -> some View {
         // Not under an open field, where it couldn't come up.
         let trouble: FriendWritingModel.Trouble? = writing?.isPhotoOpen == isOverPhoto && writing?.editor == nil ? writing?.trouble : nil
-        let words = FriendWords.notice(Self.isOffline(trouble?.why) ? FriendChaptersModel.JoinNotice.offline : .failed)
         let isShown = Binding<Bool>(get: { trouble != nil }, set: { (shown: Bool) in
             if !shown, let trouble, writing?.isPhotoOpen == isOverPhoto { writing?.callOff(trouble) }
         })
-        content.alert(Text(verbatim: words.title), isPresented: isShown, presenting: trouble) { (trouble: FriendWritingModel.Trouble) in
+        content.alert(Text(verbatim: trouble.map(FriendWords.notice)?.title ?? FriendWords.maybeRemoved), isPresented: isShown, presenting: trouble) { (trouble: FriendWritingModel.Trouble) in
             if trouble.mayTryAgain {
                 Button("Cancel", role: .cancel) { writing?.callOff(trouble) }
                 Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name) }
             } else {
                 Button("OK", role: .cancel) { writing?.callOff(trouble) }
             }
-        } message: { (_: FriendWritingModel.Trouble) in
-            if let detail = words.detail { Text(verbatim: detail) }
+        } message: { (trouble: FriendWritingModel.Trouble) in
+            if let detail = FriendWords.notice(trouble).detail { Text(verbatim: detail) }
         }
-    }
-
-    private static func isOffline(_ why: FriendSendTrouble?) -> Bool {
-        if case .wait = why { return true }
-        return false
     }
 }

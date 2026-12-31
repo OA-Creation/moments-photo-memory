@@ -148,6 +148,25 @@ final class MomentsFriendWritingUITests: XCTestCase {
         XCTAssertTrue(saying("friends.read.words", "Anyone?").exists)
     }
 
+    /// 33-1 and 33-2: a way on without the photo, and whose iCloud is full.
+    func testWordsThatNeedAnotherPlaceOrMoreRoom() {
+        read("full")
+        expect("friends.write.chapter").click()
+        type("One more")
+        expect("friends.write.send").click()
+        XCTAssertTrue(saying("friends.write.footnote", "小满的 iCloud 空间满了").waitForExistence(timeout: timeout))
+        read("goneBefore")
+        reach(saying("friends.read.photo", "10:12"), "The photo is missing").click()
+        expect("friends.write.field").click()
+        type("Still here")
+        expect("friends.write.send").click()
+        XCTAssertTrue(saying("friends.unsent.status", "没有加进去").waitForExistence(timeout: timeout))
+        if element("friends.photo.close").exists { element("friends.photo.close").click() }
+        reach(element("friends.unsent.toStart"), "No way to keep them in the chapter").click()
+        expectGone("friends.unsent.toStart")
+        XCTAssertFalse(element("friends.unsent").exists, "They are still called not added")
+    }
+
     func testWordsChangedElsewhere() {
         read("changed")
         reach(element("friends.words.edit"), "No pencil").click()

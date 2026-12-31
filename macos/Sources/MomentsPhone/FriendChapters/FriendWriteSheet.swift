@@ -70,11 +70,17 @@ struct FriendWriteSheet: View {
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 150, radius: PhoneRadius.field)
-                FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .footnote)
-                    .padding(.horizontal, 12)
+                FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .footnote, radius: PhoneRadius.field)
+                    .padding(.horizontal, isFull ? 0 : 12)
                 if editor.record != nil { deleteRow }
             }
         }
+    }
+
+    /// Then the note has a ground of its own.
+    private var isFull: Bool {
+        if case .full = editor.stage { return true }
+        return false
     }
 
     private var deleteRow: some View {

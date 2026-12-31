@@ -805,6 +805,94 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(model.page?.photoCount, 0)
     }
 
+    /// Not added, and then their photo was taken out.
+    private func withoutPhoto(_ text: String) async throws -> FriendReadingModel {
+        let model = await open()
+        _ = try await notAdded(text, in: model)
+        try await takeOutElsewhere(starter, photo.name)
+        await model.refresh()
+        await rest(model)
+        return model
+    }
+
+    /// 33-1: the same piece, once, at the start of the chapter.
+    func testWordsWithoutTheirPhotoGoToTheStartWhenAsked() async throws {
+        let model = try await withoutPhoto("Under it"), writing = try XCTUnwrap(model.writing)
+        let words = try XCTUnwrap(writing.unsent(at: photo).first)
+        XCTAssertFalse(writing.mayTryAgain(words))
+        XCTAssertTrue(writing.mayMoveToStart(words))
+        XCTAssertEqual(cloud.sent.count, 0, "Only when they press")
+        async let first: Void = writing.moveToStart(words)
+        async let second: Void = writing.moveToStart(words)
+        _ = await (first, second)
+        await rest(model)
+        XCTAssertEqual(model.page?.opening.map(\.text), ["Under it"])
+        XCTAssertEqual(writing.unsent, [])
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Under it"])
+        let entry = try XCTUnwrap(try kept().first)
+        XCTAssertEqual(try kept().count, 1)
+        XCTAssertNil(entry.draft)
+        XCTAssertEqual(entry.submissions.last?.outcome, .added)
+        restart()
+        let again = await open()
+        XCTAssertEqual(again.writing?.unsent, [])
+        XCTAssertEqual(texts(again), ["Under it"])
+    }
+
+    func testWordsOnTheirWayToTheStartAreNeverLostOrDoubled() async throws {
+        var model = try await withoutPhoto("Under it")
+        server.isReachable = false
+        await model.writing?.moveToStart(try XCTUnwrap(model.writing?.unsent.first))
+        await rest(model)
+        XCTAssertEqual(model.writing?.unsent(at: nil).map(\.text), ["Under it"], "It stays where they put it")
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.notAdded])
+        XCTAssertEqual(try kept().compactMap(\.submissions.last?.text), ["Under it"])
+        server.isReachable = true
+        restart()
+        model = await open()
+        let words = try XCTUnwrap(model.writing?.unsent.first)
+        XCTAssertNil(words.photo)
+        XCTAssertFalse(model.writing!.mayMoveToStart(words))
+        // Its answer is lost: from then on it is only looked after.
+        cloud.deliveries = [.answerLost, .never]
+        await model.writing?.tryAgain(words)
+        await rest(model)
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.unanswered])
+        await model.writing?.check()
+        XCTAssertEqual(model.writing?.unsent, [])
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Under it"])
+    }
+
+    func testOnAFullDiskNothingGoesToTheStartAndTheWordsShow() async throws {
+        let model = try await withoutPhoto("Under it")
+        isDiskFull = true
+        await model.writing?.moveToStart(try XCTUnwrap(model.writing?.unsent.first))
+        XCTAssertEqual(cloud.sent.count, 0)
+        XCTAssertEqual(model.writing?.editor?.text, "Under it")
+        XCTAssertEqual(model.writing?.editor?.isNotKept, true)
+        isDiskFull = false
+        model.writing?.closeEditor()
+        XCTAssertEqual(try kept().map { $0.draft?.text ?? $0.submissions.last?.text }, ["Under it"])
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Under it"])
+    }
+
+    /// The words' own photo is still there, or somebody else has them open.
+    func testOnlyWordsWithoutTheirPhotoGoToTheStart() async throws {
+        let model = await open()
+        let words = try await notAdded("Under it", in: model)
+        XCTAssertFalse(model.writing!.mayMoveToStart(words))
+        await model.writing?.moveToStart(words)
+        XCTAssertEqual(cloud.sent.count, 0)
+        model.writing?.open(words)
+        try await takeOutElsewhere(starter, photo.name)
+        await model.refresh()
+        await rest(model)
+        await model.writing?.moveToStart(words)
+        XCTAssertEqual(cloud.sent.count, 0, "It is open in a field")
+    }
+
     // MARK: Taking out
 
     func testDeletingOnesWordsKeepsACopyAlsoOfThoseFromAnotherDevice() async throws {

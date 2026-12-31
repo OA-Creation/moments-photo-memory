@@ -3109,6 +3109,28 @@
         }
       }
     },
+    "Not known if it was removed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unklar, ob es entfernt wurde"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not known if it was removed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不知道有没有移除"
+          }
+        }
+      }
+    },
     "Not known if your photos were added" : {
       "localizations" : {
         "de" : {
@@ -4461,6 +4483,50 @@
         }
       }
     },
+    "The photo may still be in the chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Foto ist vielleicht noch im Kapitel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The photo may still be in the chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片可能还在篇章里。"
+          }
+        }
+      }
+    },
+    "The photo may still be in the chapter. Try again once you’re online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Foto ist vielleicht noch im Kapitel. Versuch es online noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The photo may still be in the chapter. Try again once you’re online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片可能还在篇章里。联网后再试一次。"
+          }
+        }
+      }
+    },
     "The photo was removed while you were writing" : {
       "localizations" : {
         "de" : {
@@ -4523,6 +4589,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这些照片不会自己跑进你的「时刻」。"
+          }
+        }
+      }
+    },
+    "The words may still be in the chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Text ist vielleicht noch im Kapitel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The words may still be in the chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段字可能还在篇章里。"
+          }
+        }
+      }
+    },
+    "The words may still be in the chapter. Try again once you’re online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Text ist vielleicht noch im Kapitel. Versuch es online noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The words may still be in the chapter. Try again once you’re online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段字可能还在篇章里。联网后再试一次。"
           }
         }
       }

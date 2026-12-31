@@ -156,6 +156,33 @@ final class FriendWritingUITests: PhoneUITestCase {
         reach(saying("friends.read.words", "Still here"), "The words are gone")
     }
 
+    /// 33-1: not added, and no photo to try again under.
+    func testWordsWithoutTheirPhotoGoToTheStart() {
+        read("goneBefore")
+        reach(any("friends.write.photo"), "No way to write under a photo").tap()
+        type("Still here")
+        send()
+        reach(any("friends.unsent.toStart"), "No way to keep them in the chapter").tap()
+        XCTAssertTrue(any("friends.unsent").waitForNonExistence(timeout: timeout), "They are still called not added")
+        for _ in 0 ..< 10 where !saying("friends.read.words", "Still here").exists { app.swipeDown() }
+        XCTAssertTrue(saying("friends.read.words", "Still here").exists, "They aren't at the start")
+        XCTAssertFalse(any("friends.unsent.again").exists)
+    }
+
+    /// 33-3: it isn't said to have failed, and not to be gone.
+    func testAPhotoThatMayNotHaveBeenRemoved() {
+        read("offline")
+        reach(saying("friends.read.photo", "15:20"), "My photo is missing").tap()
+        expect("friends.photo.remove", "No button").tap()
+        app.alerts.buttons["移除"].firstMatch.tap()
+        let title: XCUIElement = app.alerts["不知道有没有移除"]
+        XCTAssertTrue(title.waitForExistence(timeout: timeout), "It does not say that it isn't known")
+        XCTAssertTrue(title.staticTexts["照片可能还在篇章里。联网后再试一次。"].exists)
+        XCTAssertTrue(title.buttons["再试一次"].exists)
+        title.buttons["取消"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: timeout))
+    }
+
     func testTheStartersICloudIsFull() {
         read("full")
         writeAboutTheChapter("One more")

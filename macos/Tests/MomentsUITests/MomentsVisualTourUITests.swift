@@ -2158,6 +2158,12 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("23", "自己加的照片", "自己的照片右边没有「移除…」")
         }
+        openRead("full")
+        control("friends.write.chapter", timeout: 20)?.click()
+        find("friends.write.field", timeout: 10)?.typeText("Red wherever we walked.")
+        control("friends.write.send", timeout: 5)?.click()
+        settle(2)
+        shot("46", "写字时，开始的人 iCloud 满了")
         addToChapterWithFriends()
     }
 

@@ -260,12 +260,13 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 
 - **What it is:** the person's own words about the chapter or under a photo, changing and deleting them, and taking out photos they added themselves. Others' words under such a photo stay.
 - **How a user reaches it:** "Write something…" below the opening words or below a photo that has words; an open photo has its own button (iPhone) or field (Mac). A pencil stands beside one's own words, "Remove" under or beside one's own open photo.
-- **How a test drives it:** as for reading, with `whole`, `offline` (words are surely not sent), `lost` (they arrive, the answer doesn't, and nothing is reached for twelve seconds), `changed` (one's own words changed on another device), `gone` (the photo is taken out meanwhile) or `full`.
+- **How a test drives it:** as for reading, with `whole`, `offline` (words are surely not sent), `lost` (they arrive, the answer doesn't, and nothing is reached for twelve seconds), `changed` (one's own words changed on another device), `gone` (the photo is taken out meanwhile), `goneBefore` (it went before the words could be sent) or `full`.
   Press `friends.write.chapter`, `friends.write.photo`, `friends.photo.write` or `friends.words.edit`, type into `friends.write.field`, press `friends.write.send`; `friends.write.delete` and `friends.photo.remove` ask first.
   `-MomentsFriendKeepWriting` keeps the drafts of the last start; without it each start is empty.
 - **What proves it:** the words are among `friends.read.words` once, and no `friends.unsent` is left. After closing or quitting while typing, the field holds the same text.
   `offline`: `friends.unsent.status` says that they weren't added, and only `friends.unsent.again` sends them. `lost`: it says that this isn't known, and `friends.unsent.check` only looks.
   `changed`: `friends.compare.chapter` and `friends.compare.mine` stand side by side until the person chooses. `gone`: `friends.read.removedMeanwhile` stands above "Photo removed", with the words below.
+  `goneBefore`: the words aren't in the chapter, and `friends.unsent.toStart` puts them at its start, once.
 - **Who reads and sends:** `FriendWritingModel` (what isn't in the chapter, taking out) and `FriendWordsEditor` (one field) work through the chapter's one `FriendSender`, which `FriendChaptersHost` keeps for the whole app → `FriendChapterCloudSink.swift`.
   `MyWriting`, one for each account, owns the words from the first letter on: a field reports every change with `type` and only shows them; `MyWriting` alone saves (within 0.4 s, and again while the disk refuses).
   What was typed after a text had gone out `follows` that submission, so what it is to replace is worked out from the outcome and not carried over by anyone.
@@ -301,9 +302,9 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 
 - **What it is:** for whoever started the chapter: who asks to join and who is in, letting somebody in, saying no, putting somebody out, what somebody who is no longer on the list left behind, and taking out others' words and photos.
 - **How a user reaches it:** the people button at the top right of the open chapter. Others' words: a long press (iPhone) or a right click (Mac); others' photos: "Remove" at the open photo.
-- **How a test drives it:** `-MomentsFriendDemo asks -MomentsFriendReadDemo whole` and `-MomentsFriendPeopleDemo <state>` (`FriendPeopleDemo.swift`): `asks`, `expected` (the yes went out, she isn't in yet), `unanswered` (the answer never comes), `gone`, `back` (he is there again) or `halfway` (put out, his photos not all removed).
+- **How a test drives it:** `-MomentsFriendDemo asks -MomentsFriendReadDemo whole` and `-MomentsFriendPeopleDemo <state>` (`FriendPeopleDemo.swift`): `asks`, `unanswered` (the answer never comes), `gone`, `back` (he is there again) or `halfway` (put out, his photos not all removed).
   Press `friends.card`, `friends.people`, then `friends.people.approve`, `.decline` or `.remove`; on the page above the chapter `friends.people.goOn` and `friends.people.keep`; `friends.words.takeOut` on somebody's words.
-- **What proves it:** `friends.people.person` names somebody only as far as iCloud has said it: with `expected` it adds that she isn't in yet, with `unanswered` the asker stays and `friends.people.goOn` only looks. `.remove` asks first and says how many photos go; after a cancel nothing has changed.
+- **What proves it:** `friends.people.person` names somebody only as far as iCloud has said it: with `unanswered` the asker stays and `friends.people.goOn` only looks. `.remove` asks first and says how many photos go; after a cancel nothing has changed.
   `gone`: nothing is removed before the press. `back`: the press removes nothing and says so.
 - **Who reads and sends:** `FriendPeopleModel` (with `FriendPeopleRemoval.swift`) is what the pages show; `FriendStarterCloudDoor` joins `FriendDoor` and `FriendDeparture` for it → `FriendDoorCloudKit.swift`, `FriendChapterCloudHost.swift`. `FriendChaptersHost` keeps one for each chapter, so two windows never send twice. Names and addresses of people who ask are only shown, never stored.
 - **Where it is:** the parts both apps show are in `FriendPeopleViews.swift`, the pages in `FriendPeopleSheet.swift` (iPhone) and `FriendPeoplePopover.swift` (Mac).

@@ -148,6 +148,21 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         } else {
             missing("27", "移除照片前", "点了「移除」没有问")
         }
+        read("goneBefore")
+        down(to: "friends.write.photo", "")
+        write("friends.write.photo", "The tea was so good.")
+        find("friends.write.send", timeout: 5)?.tap()
+        shot("59", "照片没了，字可以写在篇章开头", when: "friends.unsent.toStart", else: "没有「写在篇章开头」")
+        read("offline")
+        down(to: "friends.read.photo", "15:20", "3:20")
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR label CONTAINS %@)", "friends.read.photo", "15:20", "3:20")).firstMatch.tap()
+        find("friends.photo.remove")?.tap()
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) { app.alerts.buttons.element(boundBy: 1).tap() }
+        if app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@", "不知道", "Not known", "Unklar")).firstMatch.waitForExistence(timeout: 15) {
+            shot("60", "不知道有没有移除")
+        } else {
+            missing("60", "不知道有没有移除", "没有写不知道")
+        }
         addingPhotos()
     }
 

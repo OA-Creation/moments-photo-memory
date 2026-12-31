@@ -546,6 +546,28 @@ public final class FriendWritingModel: MyWritingPage {
         guard isOpen, editor == nil, let words = newest(words), mayTryAgain(words), !isBusy(words) else { return }
         let field = field(for: words)
         guard field.stage == .writing, !isGone(words) else { return open(field) }
+        await send(field)
+    }
+
+    /// Whether these can only still stand at the start of the chapter: their
+    /// photo was taken out, and nothing that they could change is there.
+    public func mayMoveToStart(_ words: Unsent) -> Bool {
+        guard mayWrite, words.state != .unanswered, let photo = words.photo, isGone(photo) else { return false }
+        return !mayTryAgain(words)
+    }
+
+    /// The person wants the same words in the chapter without the photo. The
+    /// piece of writing stays one: from here on its place is the chapter,
+    /// also if this try doesn't work.
+    public func moveToStart(_ words: Unsent) async {
+        guard isOpen, editor == nil, let words = newest(words), mayMoveToStart(words), !isBusy(words) else { return }
+        let field = FriendWordsEditor(model: self, id: words.id, place: .init(chapterID: zoneName), text: words.text)
+        field.beginAgain()
+        await send(field)
+    }
+
+    /// Without a sheet, unless there is something to see first.
+    private func send(_ field: FriendWordsEditor) async {
         fields.append(field)
         await field.send()?.value
         guard !field.isDone else { return }
