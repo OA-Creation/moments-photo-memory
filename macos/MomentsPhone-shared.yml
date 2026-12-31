@@ -127,6 +127,7 @@ targets:
       - path: Sources/Moments/Sharing/ChapterPictureCopies.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+FriendWords.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+FriendZones.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift

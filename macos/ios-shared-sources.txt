@@ -175,6 +175,7 @@ Settings/PrivacyPolicy.swift
 Sharing/ChapterPictureCopies.swift
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+FriendWords.swift
 Sharing/CloudSyncEngine+FriendZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
