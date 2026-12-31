@@ -211,6 +211,35 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         shot("47", "我写过的字", when: "friends.mine.footnote", else: "没有打开")
         openMyWords("damaged")
         shot("48", "我写过的字，有打不开的", when: "friends.mine.damaged", else: "没有打开")
+        bringing()
+    }
+
+    /// Words and photos from a chapter of one's own.
+    private func bringing() {
+        bring("plain", pick: false)
+        shot("49", "从我的篇章里带：选篇章", when: "friends.bring.chapter", else: "没有列出自己的篇章")
+        find("friends.bring.chapter")?.tap()
+        shot("50", "从我的篇章里带：看一遍", when: "friends.bring.choose", else: "选了篇章没有出现字和照片")
+        find("friends.bring.place")?.tap()
+        shot("51", "从我的篇章里带：换一张照片", when: "friends.bring.candidate", else: "没有篇章里的照片可选")
+        bring("nothing")
+        shot("52", "从我的篇章里带：没有可以带的字", when: "friends.bring.nothing", else: "没有写没有可以带的字")
+        bring("missing")
+        find("friends.bring.send")?.tap()
+        shot("53", "从我的篇章里带：有的照片读不到", when: "friends.bring.round", else: "没有再问一次")
+        bring("asks", pick: false)
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+            shot("54", "这里的字都是你写的吗")
+        } else {
+            missing("54", "这里的字都是你写的吗", "没有问")
+        }
+    }
+
+    private func bring(_ demo: String, pick: Bool = true) {
+        read("whole", more: ["-MomentsFriendBringDemo", demo])
+        down(to: "friends.bring", "")
+        find("friends.bring")?.tap()
+        if pick { find("friends.bring.chapter")?.tap() }
     }
 
     private func openMyWords(_ state: String) {

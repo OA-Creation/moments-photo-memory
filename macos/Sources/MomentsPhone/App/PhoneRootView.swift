@@ -50,6 +50,7 @@ struct PhoneRootView: View {
                 .environment(session.shelf)
                 .environment(session.status)
                 .environment(session.thumbnails)
+                .environment(\.friendLibrary, session.container)
                 .environment(session.actions)
                 .environment(session.people)
                 .environment(session.daily)

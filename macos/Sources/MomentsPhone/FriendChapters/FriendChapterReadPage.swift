@@ -86,6 +86,7 @@ private struct FriendChapterReadContent: View {
     @State private var note: FriendReadingModel.Note?
     @State private var opened: FriendOpenedPhoto?
     @State private var wantsPhotos = false
+    @State private var wantsToBring = false
     @State private var showsPeople = false
     @State private var wantsMyWords = false
 
@@ -105,6 +106,7 @@ private struct FriendChapterReadContent: View {
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
         .friendAdding(model, isAsked: $wantsPhotos)
+        .friendBringing(model, isAsked: $wantsToBring)
         .friendWriting(model, isOverPhoto: false)
         .friendStayQuestion(model, isHere: !showsPeople)
         .sheet(isPresented: $showsPeople, onDismiss: openMyWords) {
@@ -410,9 +412,12 @@ private struct FriendChapterReadContent: View {
     private var chapterButtons: some View {
         PhoneStampFlowLayout(spacing: 10, rowSpacing: 8) {
             chapterButton(FriendWords.writeMore, symbol: "pencil", id: "friends.write.chapter") { model.writing?.write(at: nil) }
-            chapterButton(FriendWords.addPhotos, symbol: "plus", id: "friends.add") { wantsPhotos = true }
-                .disabled(model.writing?.mayAddPhotos != true)
-                .opacity(model.writing?.mayAddPhotos == true ? 1 : 0.45)
+            Group {
+                chapterButton(FriendWords.addPhotos, symbol: "plus", id: "friends.add") { wantsPhotos = true }
+                chapterButton(FriendWords.bring, symbol: "book.closed", id: "friends.bring") { wantsToBring = true }
+            }
+            .disabled(model.writing?.mayAddPhotos != true)
+            .opacity(model.writing?.mayAddPhotos == true ? 1 : 0.45)
         }
     }
 
