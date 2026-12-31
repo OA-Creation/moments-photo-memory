@@ -110,7 +110,8 @@ private struct FriendPhotoWithWords: View {
                 ForEach(photo.words) { (words: FriendChapterPage.Words) in
                     FriendWordsRow(
                         words: words, faceSide: 32, nameFont: .footnote,
-                        onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
+                        onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
+                        onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
                     )
                     .padding(.horizontal, PhoneMetrics.screenInset)
                 }
@@ -142,7 +143,7 @@ private struct FriendPhotoWithWords: View {
             if writing.mayWrite, let id = photo.photo {
                 button(FriendWords.write, symbol: "pencil", id: "friends.photo.write") { writing.write(at: id) }
             }
-            if photo.addedBy == .me {
+            if writing.canTakeOut(photo) {
                 button(String(localized: "Remove"), symbol: "trash", id: "friends.photo.remove") { asksToRemove = true }
                     .disabled(!writing.mayTakeOut(photo))
             }

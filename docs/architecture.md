@@ -228,7 +228,7 @@ Everything here runs on made-up chapters in a Debug build (`macos/Sources/Moment
 Launch with `-MomentsUITesting -MomentsFriendDemo <state>`, where the state is `empty`, `list`, `asks`, `asked`, `unknown` or `incomplete`.
 `-MomentsFriendDemoLink https://www.icloud.com/share/<token>` also opens a link, as if it had been tapped in a message.
 The token `demo-yes` is a link whose owner has said yes, `demo-gone` leads nowhere, `demo-offline` has no connection, `demo-newer` needs a newer app, `demo-lost` is sent without an answer, and any other token may be asked with.
-The tests are `FriendChaptersUITests` and `FriendWritingUITests` (iPhone), `MomentsFriendChaptersUITests` and `MomentsFriendWritingUITests` (Mac); the pictures are tour group 13 on the iPhone and 21 on the Mac.
+The tests are `FriendChaptersUITests`, `FriendWritingUITests` and `FriendPeopleUITests` (iPhone), `MomentsFriendChaptersUITests`, `MomentsFriendWritingUITests` and `MomentsFriendPeopleUITests` (Mac); the pictures are tour group 13 on the iPhone and 21 on the Mac.
 What the pages must look like is in `docs/design/approved/iphone-friend-chapters.md` and `docs/design/approved/mac-friend-chapters.md`.
 
 "Who reads and sends" names the object that does it, all in `macos/MomentsCore/Sources/MomentsCore/Friends`, and after the arrow the file in `macos/Sources/Moments/Sharing` that asks iCloud for it.
@@ -284,6 +284,17 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
   A post whose end isn't known is in `FriendJournal`; the chapter's next opening looks after it, and photos that didn't arrive are noted there too, before the post's own note goes, and named by `photoNotice` until the page that sent them said it or the person hides it.
 - **Where it is:** the parts both apps show are in `FriendAddViews.swift`, the pages in each app's `FriendAddSheet.swift`.
 
+### The people of a chapter
+
+- **What it is:** for whoever started the chapter: who asks to join and who is in, letting somebody in, saying no, putting somebody out, what somebody who is no longer on the list left behind, and taking out others' words and photos. Stopping the chapter is only named on the iPhone; it is done on the Mac.
+- **How a user reaches it:** the people button at the top right of the open chapter. Others' words: a long press (iPhone) or a right click (Mac); others' photos: "Remove" at the open photo.
+- **How a test drives it:** `-MomentsFriendDemo asks -MomentsFriendReadDemo whole` and `-MomentsFriendPeopleDemo <state>` (`FriendPeopleDemo.swift`): `asks`, `expected` (the yes went out, she isn't in yet), `unanswered` (the answer never comes), `gone`, `back` (he is there again) or `halfway` (put out, his photos not all removed).
+  Press `friends.card`, `friends.people`, then `friends.people.approve`, `.decline` or `.remove`; on the page above the chapter `friends.people.goOn` and `friends.people.keep`; `friends.words.takeOut` on somebody's words.
+- **What proves it:** `friends.people.person` names somebody only as far as iCloud has said it: with `expected` it adds that she isn't in yet, with `unanswered` the asker stays and `friends.people.goOn` only looks. `.remove` asks first and says how many photos go; after a cancel nothing has changed.
+  `gone`: nothing is removed before the press. `back`: the press removes nothing and says so.
+- **Who reads and sends:** `FriendPeopleModel` (with `FriendPeopleRemoval.swift`) is what the pages show; `FriendStarterCloudDoor` joins `FriendDoor` and `FriendDeparture` for it → `FriendDoorCloudKit.swift`, `FriendChapterCloudHost.swift`. `FriendChaptersHost` keeps one for each chapter, so two windows never send twice. Names and addresses of people who ask are only shown, never stored.
+- **Where it is:** the parts both apps show are in `FriendPeopleViews.swift`, the pages in `FriendPeopleSheet.swift` (iPhone) and `FriendPeoplePopover.swift` (Mac).
+
 ### Asking to join
 
 - **What it is:** pasting a friend's link and asking to be let in.
@@ -324,10 +335,8 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 
 Nothing on a screen reaches these. Each gets its own part here together with its page.
 
-- **Letting someone in or refusing:** `FriendDoor` → `FriendDoorCloudKit.swift`.
 - **Bringing one's own words and photos:** `FriendBringing` with `FriendPhotoMatcher` → `FriendPhotoLooks.swift` (on the device only), sent by `FriendSender`.
-- **Taking out others' words, as the starter:** `FriendSender` (`FriendTakeOut.swift`) → `FriendChapterCloudSink.swift`.
-- **Leaving, removing someone, coming back:** `FriendDeparture` (`FriendReturn.swift`) → `FriendChapterCloudSink.swift`, `FriendChapterCloudHost.swift` and `FriendDoorCloudKit.swift`.
+- **Leaving, coming back, stopping the chapter:** `FriendDeparture` (`FriendReturn.swift`) → `FriendChapterCloudSink.swift`, `FriendChapterCloudHost.swift` and `FriendDoorCloudKit.swift`.
 - **The list of what one wrote:** `MyWriting` on this device; it asks iCloud nothing.
 
 ## Directories of the app

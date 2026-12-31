@@ -142,6 +142,63 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         shot("31", "不知道照片有没有加进去", when: "friends.add.check", else: "没有写不知道")
         find("friends.add.close")?.tap()
         shot("32", "回到篇章，照片还不确定", when: "friends.interrupted.check", else: "篇章里没有写不确定的照片")
+        people()
+    }
+
+    /// The chapter that I started: who asks, who is in, and what somebody
+    /// left behind.
+    private func people() {
+        openPeople("asks")
+        shot("33", "有人想加入", when: "friends.people.asker", else: "没有写谁想加入")
+        find("friends.people.approve")?.tap()
+        _ = app.descendants(matching: .any).matching(identifier: "friends.people.asker").firstMatch.waitForNonExistence(timeout: 10)
+        shot("34", "篇章里的人", when: "friends.people.remove", else: "没有「移出…」")
+        find("friends.people.remove")?.tap()
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+            shot("35", "移出一个人前")
+        } else {
+            missing("35", "移出一个人前", "点了「移出…」没有问")
+        }
+        openPeople("expected")
+        find("friends.people.approve")?.tap()
+        _ = app.descendants(matching: .any).matching(identifier: "friends.people.asker").firstMatch.waitForNonExistence(timeout: 10)
+        shot("36", "同意了还没进来", when: "friends.people.person", else: "没有写还没进来")
+        openPeople("unanswered")
+        find("friends.people.approve")?.tap()
+        shot("37", "不知道同意到了没有", when: "friends.people.goOn", else: "没有写还没弄清楚")
+        readMine("gone")
+        shot("38", "名单里少了人", when: "friends.people.goOn", else: "没有写他可能退出了")
+        readMine("halfway")
+        shot("39", "移出后照片没清完", when: "friends.people.goOn", else: "没有写还剩几张")
+        readMine("back")
+        find("friends.people.goOn")?.tap()
+        _ = app.descendants(matching: .any).matching(identifier: "friends.people.keep").firstMatch.waitForNonExistence(timeout: 10)
+        shot("40", "点了移除，对方还在", when: "friends.people.card", else: "没有写对方还在")
+        readMine("asks")
+        down(to: "friends.read.words", "豆腐比雨还好喝", "The tofu was better")
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR label CONTAINS %@)", "friends.read.words", "豆腐比雨还好喝", "The tofu was better")
+        ).firstMatch.press(forDuration: 1)
+        shot("41", "移除别人的字", when: "friends.words.takeOut", else: "长按别人的字没有菜单")
+        find("friends.words.takeOut")?.tap()
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+            shot("42", "移除别人的字前")
+        } else {
+            missing("42", "移除别人的字前", "没有问")
+        }
+    }
+
+    private func readMine(_ people: String) {
+        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "asks", "-MomentsFriendReadDemo", "whole", "-MomentsFriendPeopleDemo", people])
+        _ = openTab("tab.chapters")
+        find("friends.card")?.tap()
+        _ = find("friends.read.back")
+    }
+
+    private func openPeople(_ people: String) {
+        readMine(people)
+        find("friends.people")?.tap()
+        _ = find("friends.people.person")
     }
 
     private func add(_ picks: String, in state: String) {
