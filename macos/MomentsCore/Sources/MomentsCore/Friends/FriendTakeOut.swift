@@ -25,6 +25,8 @@ public enum FriendTakeOutOutcome: Equatable, Sendable {
     case notKnown(left: Set<String>, why: FriendSendTrouble?)
     /// Only for `withdraw`: the post may still appear, so nothing was deleted.
     case mayStillAppear(why: FriendSendTrouble?)
+    /// It was called off, and some of them are there.
+    case stays
     case outdated
 }
 
@@ -48,8 +50,23 @@ extension FriendSender {
     }
 
     /// Notes what the person confirmed. `finishTakingOut` does it.
-    public func noteTakeOut(_ names: [String]) throws {
-        try journal.begin(FriendAction(.takeOut, in: zone, person: account, clearing: names.sorted()))
+    public func noteTakeOut(_ name: String) throws {
+        guard let old = try takeOutNote(of: name) else {
+            return try journal.begin(FriendAction(.takeOut, in: zone, person: account, clearing: [name]))
+        }
+        // The newer wish holds.
+        if old.isCalledOff == true { _ = try journal.note(old) { $0.isCalledOff = nil } }
+    }
+
+    /// The person takes it back. If nothing went out, nothing ever will;
+    /// otherwise `finishTakingOut` only looks.
+    public func callOffTakeOut(_ name: String) throws {
+        guard let note = try takeOutNote(of: name) else { return }
+        if note.mayHaveGone == true { _ = try journal.note(note) { $0.isCalledOff = true } } else { try journal.giveUp(note) }
+    }
+
+    private func takeOutNote(of name: String) throws -> FriendAction? {
+        try notes().first { $0.kind == .takeOut && $0.targets.contains(name) }
     }
 
     /// Goes on with a take-out that is still in the journal, after a restart
@@ -61,6 +78,12 @@ extension FriendSender {
         defer { busy.remove(action.id) }
         var action = action
         do {
+            if action.isCalledOff == true {
+                let reader = FriendChapterReader(zone: zone, account: account, source: source)
+                let there = Self.names(in: try await journal.waiting(for: action) { try await reader.read() }.reading)
+                try journal.giveUp(action)
+                return there.isDisjoint(with: targets) ? .takenOut : .stays
+            }
             let why = try await FriendClearing(zone: zone, account: account, journal: journal, source: source, sink: sink).run(&action)
             guard action.targets.isEmpty else { return .notKnown(left: Set(action.targets), why: why) }
             try? journal.end(action)
@@ -143,10 +166,11 @@ struct FriendClearing<Source: FriendChapterSource, Sink: FriendChapterSink> {
                 let part = Array(round[start..<min(start + Self.most, round.count)])
                 try Task.checkCancellation()
                 let request = try sink.request([], deleting: part)
-                let now = action
-                guard try await journal.waiting(for: now, { try await source.account() }) == account else {
+                guard try await journal.waiting(for: action, { try await source.account() }) == account else {
                     throw FriendSendTrouble.wrongAccount
                 }
+                if action.kind == .takeOut, action.mayHaveGone != true { action = try journal.note(action) { $0.mayHaveGone = true } }
+                let now = action
                 let answer = try await journal.waiting(for: now) { await sink.send(request) }
                 let gone = Set(part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) })
                 action = try journal.advance(action, to: .clearing(action.targets.filter { !gone.contains($0) }))

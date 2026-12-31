@@ -195,7 +195,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         }
         // What was typed last stays on this device, too.
         if hasMore {
-            try? setAside()
+            // Else they are a draft, and get a row.
+            if (try? setAside()) != nil { model.setAside[record] = entryID }
         } else {
             letGo()
         }

@@ -194,6 +194,8 @@ public final class MyWriting {
         for other in memory.pages where other.page !== page { other.page?.wordsChanged() }
     }
 
+    func tellPages(gone names: Set<String>) { for each in memory.pages { each.page?.wentFromChapter(names) } }
+
     func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
 
     /// In a field of any page: no other may open it, or the same words could
@@ -296,6 +298,15 @@ public final class MyWriting {
             }
             guard isSetAside, let last = entry.submissions.indices.last, entry.submissions[last].outcome != .added else { return }
             entry.submissions[last].isSetAside = true
+        }
+    }
+
+    /// Words that were set aside last are open again: the person took back
+    /// what they were set aside for.
+    func bringBack(_ id: String) throws {
+        try change(id, orStart: false) { entry in
+            guard let last = entry.submissions.indices.last else { return }
+            entry.submissions[last].isSetAside = nil
         }
     }
 
@@ -489,6 +500,8 @@ public final class MyWritingMemory {
 protocol MyWritingPage: AnyObject {
     /// Another page changed them.
     func wordsChanged()
+    /// These records were taken out of the chapter.
+    func wentFromChapter(_ names: Set<String>)
 }
 
 /// A field for words, as their owner knows it.

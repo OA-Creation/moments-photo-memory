@@ -85,6 +85,11 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// still that one, the approval can land.
     public let shareVersion: String?
     public internal(set) var phase: Phase
+    /// Of a take-out: a request may be on its way, or may have landed.
+    var mayHaveGone: Bool?
+    /// The person took the take-out back when it was too late to be sure. It
+    /// is never sent again; only what became of it is still to be seen.
+    var isCalledOff: Bool?
 
     public init(
         _ kind: Kind, in zone: FriendChapterZone, person: String, period: String? = nil, records: [String] = [],
@@ -260,6 +265,16 @@ public final class FriendJournal {
         return next
     }
 
+    /// Notes something else about it. Whoever works with the action as it was
+    /// stops there: its next `waiting` throws.
+    func note(_ action: FriendAction, _ change: (inout FriendAction) -> Void) throws -> FriendAction {
+        try check(action)
+        var next = action
+        change(&next)
+        try attempt { try save(next) }
+        return next
+    }
+
     /// It is certain what became of it: done, or refused for good.
     public func end(_ action: FriendAction) throws {
         try check(action)
@@ -268,7 +283,7 @@ public final class FriendJournal {
     }
 
     /// The chapter can't be reached any more, so nobody will find out: say
-    /// exactly that, never that it is done.
+    /// exactly that, never that it is done. Also for one that was called off.
     public func giveUp(_ action: FriendAction) throws {
         try check(action)
         try attempt { try disk.remove(file(action.id)) }

@@ -285,7 +285,7 @@ private struct FriendTakeOutTrouble: ViewModifier {
         let words = FriendWords.notice(Self.isOffline(trouble?.why) ? .offline : .failed)
         let isShown = Binding<Bool>(get: { trouble != nil }, set: { (shown: Bool) in if !shown, writing?.isPhotoOpen == isOverPhoto { writing?.trouble = nil } })
         content.alert(Text(verbatim: words.title), isPresented: isShown, presenting: trouble) { (trouble: FriendWritingModel.Trouble) in
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { writing?.callOff(trouble.name) }
             Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name) }
         } message: { (_: FriendWritingModel.Trouble) in
             if let detail = words.detail { Text(verbatim: detail) }

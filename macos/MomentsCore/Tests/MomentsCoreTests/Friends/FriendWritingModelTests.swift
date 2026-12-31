@@ -1252,6 +1252,184 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
     }
 
+    private func deletions() -> Int { cloud.sent.count { $0.contains { $0.type == FriendTestCloud.deletion } } }
+
+    /// "Delete", and it doesn't get there.
+    private func deletionInTrouble(_ deliveries: [FriendTestServer.Delivery]) async throws -> (page: FriendReadingModel, name: String) {
+        if try await onServer().isEmpty { try await write("Mine", in: await open(), at: photo) }
+        let page = await open(), words = try mine(page)
+        page.writing?.edit(words)
+        cloud.deliveries = deliveries
+        server.isReachable = !deliveries.isEmpty
+        page.writing?.editor?.deleteFromChapter()
+        await rest(page)
+        XCTAssertEqual(page.writing?.trouble?.name, words.id)
+        return (page, words.id)
+    }
+
+    /// "Cancel" before anything went out: nothing is ever sent.
+    func testCancelEndsADeletionThatNeverWentOut() async throws {
+        let (page, name) = try await deletionInTrouble([])
+        page.writing?.callOff(name)
+        await rest(page)
+        XCTAssertNil(page.writing?.trouble)
+        XCTAssertEqual(try sender(anna).notes(), [])
+        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+        server.isReachable = true
+        await page.refresh()
+        await rest(page)
+        page.close()
+        restart()
+        let next = await open()
+        XCTAssertEqual(texts(next), ["Mine"])
+        XCTAssertEqual(next.writing?.mayEdit(try mine(next)), true)
+        XCTAssertEqual(next.writing?.unsent, [])
+        let left = try await onServer()
+        XCTAssertEqual(left, ["Mine"])
+        XCTAssertEqual(deletions(), 0)
+    }
+
+    /// What was typed when "Delete" was pressed is open again after "Cancel".
+    func testCancelBringsBackWhatWasTyped() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        for deliveries in [[], [FriendTestServer.Delivery.never]] {
+            let page = await open()
+            page.writing?.edit(try mine(page))
+            let editor = try XCTUnwrap(page.writing?.editor)
+            editor.text = "Mine, changed"
+            cloud.deliveries = deliveries
+            server.isReachable = !deliveries.isEmpty
+            editor.deleteFromChapter()
+            await rest(page)
+            XCTAssertEqual(page.writing?.unsent, [])
+            page.writing?.callOff(try XCTUnwrap(page.writing?.trouble).name)
+            await rest(page)
+            server.isReachable = true
+            page.close()
+            restart()
+            let next = await open()
+            XCTAssertEqual(texts(next), ["Mine"])
+            XCTAssertEqual(next.writing?.unsent.map(\.text), ["Mine, changed"])
+            next.writing?.open(try XCTUnwrap(next.writing?.unsent.first))
+            next.writing?.editor?.text = ""
+            next.close()
+        }
+    }
+
+    /// It may have gone out: "Cancel" only looks. It didn't land.
+    func testCancelLooksWhatBecameOfADeletionAndTheWordsStay() async throws {
+        let (page, name) = try await deletionInTrouble([.never])
+        let before = deletions()
+        page.writing?.callOff(name)
+        await rest(page)
+        await page.refresh()
+        await rest(page)
+        let left = try await onServer()
+        XCTAssertEqual(left, ["Mine"])
+        XCTAssertEqual(deletions(), before, "Sent again")
+        XCTAssertEqual(try sender(anna).notes(), [])
+        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+    }
+
+    /// Nor is it sent again if the look has to wait, or the app ends first.
+    func testCancelHoldsUntilItCanLook() async throws {
+        for ends in [false, true] {
+            var (page, name) = try await deletionInTrouble([.never])
+            let before = deletions()
+            server.isReachable = false
+            page.writing?.callOff(name)
+            await rest(page)
+            XCTAssertEqual(page.writing?.mayEdit(try mine(page)), false)
+            if ends {
+                page.close()
+                restart()
+            }
+            server.isReachable = true
+            if ends { page = await open() } else { await page.refresh() }
+            await rest(page)
+            let left = try await onServer()
+            XCTAssertEqual(left, ["Mine"], "Ends: \(ends)")
+            XCTAssertEqual(deletions(), before, "Sent again")
+            XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+            page.close()
+        }
+    }
+
+    /// It had landed, and only its answer was lost.
+    func testCancelComesTooLateForADeletionThatLanded() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        let page = await open()
+        page.writing?.edit(try mine(page))
+        cloud.deliveries = [.answerLost]
+        cloud.meanwhile = { self.server.isReachable = false }
+        page.writing?.editor?.deleteFromChapter()
+        await rest(page)
+        cloud.meanwhile = {}
+        page.writing?.callOff(try XCTUnwrap(page.writing?.trouble).name)
+        await rest(page)
+        server.isReachable = true
+        await page.refresh()
+        await rest(page)
+        XCTAssertEqual(texts(page), [])
+        XCTAssertEqual(try sender(anna).notes(), [])
+        XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "Mine" })
+    }
+
+    /// Deleted once more after "Cancel", from a field that was open: the newer
+    /// wish holds.
+    func testDeletingAgainAfterCancel() async throws {
+        let (page, name) = try await deletionInTrouble([.never])
+        server.isReachable = false
+        page.writing?.callOff(name)
+        await rest(page)
+        page.writing?.takeOut(name)
+        await rest(page)
+        server.isReachable = true
+        await page.refresh()
+        await rest(page)
+        let left = try await onServer()
+        XCTAssertEqual(left, [])
+    }
+
+    /// A read while the field is open couldn't get the text: the deletion is
+    /// noted, and the person hears that it isn't done.
+    func testDeletingWordsThatCouldNotBeRead() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        let page = await open(), words = try mine(page)
+        page.writing?.edit(words)
+        let editor = try XCTUnwrap(page.writing?.editor)
+        editor.text = "Mine, changed"
+        cloud.unread = [words.id]
+        await page.refresh()
+        editor.deleteFromChapter()
+        await rest(page)
+        XCTAssertEqual(page.writing?.trouble?.name, words.id)
+        cloud.unread = []
+        await page.refresh()
+        await rest(page)
+        let left = try await onServer()
+        XCTAssertEqual(left, [])
+        XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "Mine" })
+    }
+
+    /// Back before the deletion of a page that closed is over.
+    func testTheReopenedPageDropsWordsTheClosedOneDeleted() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        let old = await open()
+        old.writing?.edit(try mine(old))
+        var next: FriendReadingModel?
+        cloud.beforeSend = {
+            self.cloud.beforeSend = {}
+            old.close()
+            next = await self.open()
+        }
+        old.writing?.editor?.deleteFromChapter()
+        await rest(old)
+        let page = try XCTUnwrap(next)
+        await rest(page)
+        XCTAssertEqual(texts(page), [])
+    }
+
     /// Confirmed without a network, and the app ends: the wish is noted, no
     /// page offers to change the words, and it is carried out later.
     func testADeletionConfirmedOfflineIsCarriedOutAfterARestart() async throws {

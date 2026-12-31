@@ -40,7 +40,7 @@ private final class Walk {
     static let zoneName = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
     static let places = [
         "typed", "late", "late in a closed field", "autosaved", "sent", "added", "compare", "full", "unanswered", "deleted", "crash while sending",
-        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile"
+        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile", "called off"
     ]
     private let me = "_anna", starter = "_starter"
 
@@ -81,6 +81,8 @@ private final class Walk {
     private var wasThere: Set<String> = []
     /// Words whose deletion the person confirmed, and what each entry said.
     private var confirmed: Set<String> = []
+    /// Those that the person took back, and how often they had gone out.
+    private var calledOff: [String: Int] = [:]
     private var said: [String: String] = [:]
     private var isChangedElsewhere = false
 
@@ -143,6 +145,7 @@ private final class Walk {
             try write(data, file)
         }
         sentBefore += Self.requests(cloud)
+        calledOff = calledOff.mapValues { _ in 0 }
         cloud = FriendTestCloud(server, me: me)
         sender = Sender(
             zone: Self.zone(false), account: me, journal: FriendJournal(root: root.appendingPathComponent("journal"), accountID: me, disk: Self.quickDisk),
@@ -247,6 +250,7 @@ private final class Walk {
             note("deleted")
             mustStay.formUnion(Self.split(text).filter { $0.hasPrefix("mac") })
         }
+        for (name, count) in calledOff where deletions(of: name) != count { fail("Deleted after Cancel: \(name)") }
         said = now
         isChangedElsewhere = false
     }
@@ -350,6 +354,7 @@ private final class Walk {
         for words in pages[0].writing?.unsent ?? [] where words.state == .unanswered { await pages[0].writing?.check(words) }
         await rest()
         check("the end")
+        if !confirmed.isEmpty { fail("Confirmed, and still there: \(confirmed.map { said[$0] ?? $0 })") }
         checkSeen(pages[0])
         for words in pages[0].writing?.unsent ?? [] { await pages[0].writing?.tryAgain(words) }
         await rest()
@@ -428,7 +433,9 @@ private final class Walk {
         case 85 ..< 88: server.isReachable.toggle(); log.append("reachable \(server.isReachable)")
         case 88 ..< 91:
             log.append("read again")
+            if chance(40), let entry = pick(onServer.sorted { $0.text < $1.text }) { cloud.unread = [entry.name] }
             await page.refresh()
+            cloud.unread = []
             saved()
         case 91 ..< 93:
             closePage(pages.firstIndex { $0 === page }!)
@@ -621,11 +628,25 @@ private final class Walk {
             field.deleteFromChapter()
             if field.isDone {
                 self.confirmed.insert(name)
+                self.calledOff[name] = nil
                 self.putAway.formUnion(Self.split(field.text))
             }
             await self.rest()
             self.cloud.unread = []
+            // "Cancel" where it says that they may still be there.
+            guard self.killed == nil, self.chance(60), let page = self.pages.first(where: { $0.writing?.trouble?.name == name }) else { return }
+            self.note("called off")
+            self.log.append("  cancel")
+            page.writing?.callOff(name)
+            self.confirmed.remove(name)
+            self.calledOff[name] = self.deletions(of: name)
+            if field.isDone { self.putAway.subtract(Self.split(field.text)) }
+            await self.rest()
         }
+    }
+
+    private func deletions(of name: String) -> Int {
+        cloud.sent.count { $0.contains { $0.type == FriendTestCloud.deletion && $0.name == name } }
     }
 
     /// The person's Mac changes words, or the starter takes something out.
