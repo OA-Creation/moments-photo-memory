@@ -245,4 +245,62 @@ final class FriendWordsFieldTests: XCTestCase {
         let mine: [String] = writing.page?.reading?.entries.filter { $0.writer == "_me" }.map(\.text) ?? []
         XCTAssertTrue(mine.contains("nihao"), "\(mine)")
     }
+
+    // MARK: Only its own field
+
+    private struct Two: View {
+        let first: FriendWordsEditor
+        /// Comes later, at the same place.
+        let second: FriendWordsEditor?
+        @FocusState private var isFocused: Bool
+
+        var body: some View {
+            ZStack {
+                FriendWordsField(editor: first, isFocused: $isFocused, minHeight: 140, radius: 8)
+                if let second { FriendWordsField(editor: second, isFocused: $isFocused, minHeight: 140, radius: 8) }
+            }
+            .frame(maxHeight: 140)
+        }
+    }
+
+    private func show(_ page: Two) {
+        #if os(iOS)
+        if let host = window.rootViewController as? UIHostingController<Two> { host.rootView = page } else {
+            window.rootViewController = UIHostingController(rootView: page)
+        }
+        window.layoutIfNeeded()
+        #else
+        if let host = window.contentView as? NSHostingView<Two> { host.rootView = page } else { window.contentView = NSHostingView(rootView: page) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        #endif
+    }
+
+    private func all(in view: FriendWordsBaseView) -> [FriendWordsSystemField] {
+        if let field = view as? FriendWordsSystemField { return [field] }
+        return view.subviews.flatMap { all(in: $0) }
+    }
+
+    /// The field of the words before may still be there, with letters being
+    /// composed. The next words must not begin with them.
+    func testAFieldNeverReadsTheOneBeforeIt() async throws {
+        let (writing, _, _) = try await open()
+        writing.closeEditor()
+        let photos: [FriendPhotoID] = writing.page?.page?.pictures.compactMap(\.photo) ?? []
+        XCTAssertGreaterThan(photos.count, 1)
+        let first: FriendWordsEditor = writing.newWords(at: photos[0]), second: FriendWordsEditor = writing.newWords(at: photos[1])
+        show(Two(first: first, second: nil))
+        try await wait(until: "the first field is there") { all(in: root()).count == 1 }
+        let one: FriendWordsSystemField = try XCTUnwrap(all(in: root()).first)
+        try await Task.sleep(for: .milliseconds(100))
+        compose("nihao", in: one)
+        XCTAssertEqual(first.words, "nihao")
+        show(Two(first: first, second: second))
+        try await wait(until: "the second field is there") { all(in: root()).count == 2 }
+        let two: FriendWordsSystemField = try XCTUnwrap(all(in: root()).first { $0 !== one })
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(second.words, "")
+        compose("nihaoma", in: one)
+        compose("zai", in: two)
+        XCTAssertEqual([first.words, second.words], ["nihaoma", "zai"])
+    }
 }

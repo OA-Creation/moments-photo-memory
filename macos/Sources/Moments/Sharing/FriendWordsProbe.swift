@@ -43,6 +43,9 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     /// The field showed this editor's words once. Before that it may still
     /// show those of the one before.
     private var isMatched = false
+    /// Whose field is whose. The one for the next words may come before the
+    /// last one is gone, at the same place.
+    private static let owners = NSMapTable<Field, FriendWordsProbeView>.weakToWeakObjects()
 
     var isOnScreen: Bool { window != nil }
 
@@ -130,7 +133,7 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
         while let view = above {
             if let field = Self.fields(in: view).first(where: { (field: Field) -> Bool in
                 let place: CGRect = Self.place(of: field)
-                return !place.isEmpty && here.contains(CGPoint(x: place.midX, y: place.midY))
+                return !place.isEmpty && here.contains(CGPoint(x: place.midX, y: place.midY)) && !isAnothers(field)
             }) {
                 follow(field)
                 return field
@@ -138,6 +141,11 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
             above = view.superview
         }
         return nil
+    }
+
+    private func isAnothers(_ field: Field) -> Bool {
+        guard let owner = Self.owners.object(forKey: field), owner !== self else { return false }
+        return owner.window != nil && owner.field === field
     }
 
     private static func fields(in view: FriendWordsBaseView) -> [Field] {
@@ -154,6 +162,7 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     /// Every change of the letters, those being composed included.
     private func follow(_ field: Field) {
         self.field = field
+        Self.owners.setObject(self, forKey: field)
         isMatched = false
         field.inlinePredictionType = .no
         #if os(iOS)
