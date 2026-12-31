@@ -205,7 +205,10 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         expectWords("friends.start.fact.reason", "你的 iCloud 空间不够了")
         expectWords("friends.start.fact.reason", "MB")
         expectWords("friends.start.nothingAdded", "还没有加进篇章")
+        // Back to what friends will see: nothing is sent before the person says so again.
         expect("friends.start.again").click()
+        XCTAssertTrue(element("friends.start.trouble").waitForNonExistence(timeout: timeout), "The page stayed open")
+        expect("friends.start.create").click()
         expect("friends.start.trouble")
     }
 
