@@ -3,18 +3,22 @@ import Foundation
 
 /// The test server as one person's device reaches it.
 @MainActor
-final class FriendTestCloud: FriendChapterSource, FriendChapterSink {
+final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapterHost {
     typealias Server = FriendTestServer
 
     let server: Server
     var me: String
     /// How the next requests travel; `.now` once it is empty.
     var deliveries: [Server.Delivery] = []
+    /// iCloud answers for an account that has no such zone.
+    var isElsewhere = false
     /// Changes the next answer on its way.
     var answering: ((FriendAnswer) -> FriendAnswer)?
     /// Runs while a request is under way.
     var meanwhile: () async -> Void = {}
     var unread: Set<String> = []
+    /// Runs when a page is asked for, after the account was checked.
+    var beforePage: () -> Void = {}
     var sent: [[FriendSave]] = []
     var tickets: [Int] = []
     var reads = 0
@@ -27,9 +31,10 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink {
     func account() async throws -> String { me }
 
     func page(after token: Int?, withPictures: Bool, check: () throws -> Void) async throws -> FriendReadPage<Int> {
+        beforePage()
         reads += 1
         let page: Server.Page
-        do { page = try server.page(for: me, after: token ?? 0, limit: 2) } catch {
+        do { page = try (isElsewhere ? Server(owner: me) : server).page(for: me, after: token ?? 0, limit: 2) } catch {
             throw error as? Server.ReadFailure == .offline ? FriendReadFailure.wait(seconds: 0) : .notThere
         }
         try check()
@@ -71,5 +76,45 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink {
         if let change = answering { answer = change(answer); answering = nil }
         await meanwhile()
         return answer
+    }
+
+    // MARK: The starter's side
+
+    var canTakeRequests = true
+    /// What reached iCloud's door, in order.
+    var steps: [String] = []
+
+    private func step(_ name: String, _ work: () -> FriendTestServer.Answer) async throws {
+        steps.append(name)
+        let delivery = deliveries.isEmpty ? Server.Delivery.now : deliveries.removeFirst()
+        if case .held = delivery { throw FriendSendTrouble.wait(seconds: 0) }
+        if case .never = delivery { throw FriendSendTrouble.wait(seconds: 0) }
+        guard server.isReachable else { throw FriendSendTrouble.wait(seconds: 0) }
+        let answer = work()
+        await meanwhile()
+        if case .answerLost = delivery { throw FriendSendTrouble.wait(seconds: 0) }
+        guard case .done = answer else { throw FriendSendTrouble.other("\(answer)") }
+    }
+
+    func createZone() async throws {
+        try await step("zone") { server.createZone(); return .done([:]) }
+    }
+
+    func createShare(with saves: [FriendSave]) async throws {
+        try await step("share") {
+            server.send(.init(sender: me, saves: [Server.share([], tag: nil)] + saves.map {
+                .init(type: $0.type, name: $0.name, tag: nil, fields: $0.fields)
+            })).answer
+        }
+    }
+
+    func allowRequests() async throws {
+        try await step("requests") { server.allowRequests(); return .done([:]) }
+    }
+
+    func isShareReady() async throws -> Bool { server.takesRequests }
+
+    func deleteZone() async throws {
+        try await step("delete") { server.stop(); return .done([:]) }
     }
 }
