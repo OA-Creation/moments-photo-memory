@@ -100,9 +100,15 @@ struct FriendCoverFiles: Sendable {
         let found = try? await cloud.database(of: zone).records(for: [id], desiredKeys: ["preview"])
         guard !Task.isCancelled, await isWanted(), case .success(let record)? = found?[id],
               let source = (record["preview"] as? CKAsset)?.fileURL else { return nil }
+        return await save(source, as: photo, isWanted: isWanted)
+    }
+
+    func save(_ source: URL, as photo: FriendPhotoID, isWanted: @MainActor @Sendable () -> Bool) async -> URL? {
+        let target = file(for: photo)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let copy = folder.appending(path: UUID().uuidString, directoryHint: .notDirectory)
+            // Not in `folder`: `keepPhotos` may clear up there meanwhile.
+            let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .notDirectory)
             defer { try? FileManager.default.removeItem(at: copy) }
             try FileManager.default.copyItem(at: source, to: copy)
             // The account may have changed, or the page gone, during the copy.
