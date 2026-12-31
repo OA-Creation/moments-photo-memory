@@ -19,6 +19,10 @@ public struct FriendReadingTools {
     public var sender: (any FriendContributing)?
     /// The chapter's people; nil unless this person started it.
     public var people: FriendPeopleModel?
+    /// Only on the Mac, for whoever started it.
+    public var stop: FriendStopModel?
+    /// Who is in the share. Nil if it can't be had.
+    public var list: () async -> FriendList? = { nil }
 
     public init(
         read: @escaping () async throws -> FriendChapterReading,
@@ -27,7 +31,9 @@ public struct FriendReadingTools {
         keepOnly: @escaping (Set<FriendPhotoID>) -> Void,
         close: @escaping () -> Void,
         sender: (any FriendContributing)? = nil,
-        people: FriendPeopleModel? = nil
+        people: FriendPeopleModel? = nil,
+        stop: FriendStopModel? = nil,
+        list: @escaping () async -> FriendList? = { nil }
     ) {
         self.read = read
         self.names = names
@@ -36,6 +42,8 @@ public struct FriendReadingTools {
         self.close = close
         self.sender = sender
         self.people = people
+        self.stop = stop
+        self.list = list
     }
 }
 
@@ -65,11 +73,16 @@ public final class FriendReadingModel {
     public let card: FriendShelfCard
     public let writing: FriendWritingModel?
     public let people: FriendPeopleModel?
+    public let stop: FriendStopModel?
+    /// Who is in, for whoever can't see `people`. Nil until it was loaded.
+    public private(set) var list: [FriendPeopleModel.Person]?
     public private(set) var seen: FriendSeenChapter?
     public private(set) var isReading = false
     /// Stopped, or this person is no longer in it. iCloud says the same for
     /// both, and nothing is shown any more.
     public private(set) var isGone = false
+    /// Because this person left or stopped it here: they know why.
+    public private(set) var isEndedHere = false
     /// Of an account that isn't signed in any more: show not even the card.
     public private(set) var isForgotten = false
     /// Goes up when pictures that failed are worth another try.
@@ -114,9 +127,11 @@ public final class FriendReadingModel {
         seen = earlier
         writing = tools.sender.map(FriendWritingModel.init)
         people = tools.people
+        stop = tools.stop
         writing?.page = self
         writing?.show(earlier?.reading)
         people?.show(on: self)
+        stop?.show(on: self)
     }
 
     /// The page closed. `forgetting` if somebody else is signed in now: then
@@ -182,11 +197,9 @@ public final class FriendReadingModel {
             switch error as? FriendReadFailure {
             case .outdated: return
             case .notThere:
-                seen = nil
-                trouble = nil
-                failed = []
-                tools.keepOnly([])
-                isGone = true
+                if await stop?.endsStopping() == true { return }
+                guard isOpen, !isGone else { return }
+                forget()
                 return
             case .wait:
                 if let at = seen?.seenAt, calendar.isDate(at, inSameDayAs: now()) { trouble = .offlineSince(at) } else { trouble = .offline }
@@ -195,6 +208,27 @@ public final class FriendReadingModel {
             }
             if !failed.isEmpty { attempt += 1 }
         }
+    }
+
+    private func forget() {
+        seen = nil
+        trouble = nil
+        failed = []
+        tools.keepOnly([])
+        isGone = true
+    }
+
+    /// iCloud confirmed that this person left or stopped it.
+    func end() {
+        guard isOpen, !isGone else { return }
+        isEndedHere = true
+        forget()
+    }
+
+    /// Each time the list of people opens.
+    public func loadList() async {
+        guard isOpen, !isGone, let list = await tools.list(), isOpen, let reading, let me = writing?.account else { return }
+        self.list = list.people(in: reading, me: me)
     }
 
     /// A name that was told once stays.

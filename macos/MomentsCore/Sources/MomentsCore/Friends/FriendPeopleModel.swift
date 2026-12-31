@@ -21,6 +21,7 @@ public final class FriendPeopleModel {
         public let photos: Int?
         /// The person who started the chapter, and looks at it.
         public let isMe: Bool
+        public let isStarter: Bool
         /// Let in just now, and iCloud says that they have yet to come.
         public let isExpected: Bool
         let member: FriendMember?
@@ -199,13 +200,13 @@ public final class FriendPeopleModel {
         for asker in look.askers { keep(asker.name, of: asker.account) }
         for member in look.members { keep(member.name, of: member.account) }
         func photos(_ person: String) -> Int { look.chapter.photos.count { $0.writer == person } }
-        people = [Person(id: account, name: names[account], photos: photos(account), isMe: true, isExpected: false, member: nil)]
+        people = [Person(id: account, name: names[account], photos: photos(account), isMe: true, isStarter: true, isExpected: false, member: nil)]
         for member in look.members where member.account != account {
             let isExpected = !member.isIn && member.account.map(expected.contains) == true
             guard member.isIn || isExpected else { continue }
             people.append(Person(
                 id: member.account ?? "#\(member.id)", name: member.name ?? member.account.flatMap { names[$0] },
-                photos: member.account.map(photos), isMe: false, isExpected: isExpected, member: member
+                photos: member.account.map(photos), isMe: false, isStarter: false, isExpected: isExpected, member: member
             ))
         }
         load()

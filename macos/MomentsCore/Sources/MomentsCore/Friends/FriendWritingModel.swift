@@ -194,6 +194,8 @@ public final class FriendWritingModel: MyWritingPage {
         words.writer != .me && isStarter && mayDelete && page?.reading?.entries.contains { $0.name == words.id } == true
     }
 
+    var account: String { sender.account }
+
     private var isStarter: Bool { sender.zone.database == .privateDatabase && page?.reading?.starter == sender.account }
 
     // MARK: Following the chapter

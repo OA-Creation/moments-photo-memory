@@ -23,7 +23,7 @@ public protocol FriendStartChapter: AnyObject {
 /// `FriendChapterMaker` and `FriendSender` of one of the person's own
 /// chapters. Keep one for a chapter in the whole app.
 @MainActor
-public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendChapterHost, Sink: FriendChapterSink>: FriendStartChapter {
+public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendChapterHost, Sink: FriendChapterSink>: FriendStartChapter, FriendStopDoor {
     public var zone: FriendChapterZone { maker.zone }
     private let maker: FriendChapterMaker<Source, Host>
     private let sender: FriendSender<Source, Sink>
@@ -96,6 +96,13 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
     }
 
     public func link() async -> URL? { await findLink(zone) }
+
+    // MARK: Stopping
+
+    public var isStopping: Bool { maker.isStopping }
+    public func stop() async throws -> FriendStopOutcome { try await maker.stop() }
+    public func lookAfterStop() async -> FriendStopOutcome? { await maker.lookAfterStop() }
+    public func callOffStop() throws { try maker.callOffStop() }
 }
 
 /// A start that was interrupted, or whose end isn't known, for the list of

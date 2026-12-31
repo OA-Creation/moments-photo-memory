@@ -189,15 +189,46 @@ public final class FriendChapterMaker<Source: FriendChapterSource, Host: FriendC
             guard try await journal.waiting(for: action, { try await source.account() }) == account else {
                 return .notKnown(why: .wrongAccount)
             }
-            // What else was asked of this chapter can't land any more. First,
-            // so that a crash here leaves the stop to be finished.
-            for other in try notes() where other != action { try? journal.giveUp(other) }
-            try? journal.end(action)
+            settle(action)
             return .stopped
         } catch {
             guard let trouble = FriendSendTrouble(error) else { return .outdated }
             return .notKnown(why: trouble)
         }
+    }
+
+    /// Whether the end of a stop isn't known.
+    public var isStopping: Bool { (try? notes().contains { $0.kind == .stop }) == true }
+
+    /// Whether a stop got there. Sends nothing.
+    /// - Returns: nil if the chapter is still there.
+    public func lookAfterStop() async -> FriendStopOutcome? {
+        guard !isWorking, isMine, let action = try? notes().first(where: { $0.kind == .stop }) else { return .outdated }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            _ = try await journal.waiting(for: action) { try await read() }
+            return nil
+        } catch FriendReadFailure.nothingThere {
+            return nil
+        } catch FriendReadFailure.notThere {
+            do { guard try await journal.waiting(for: action, { try await source.account() }) == account else { return .outdated } } catch {
+                return .notKnown(why: FriendSendTrouble(error))
+            }
+            settle(action)
+            return .stopped
+        } catch { return .notKnown(why: FriendSendTrouble(error)) }
+    }
+
+    /// The person saw that it is still there, and keeps it. A request that
+    /// was already on its way could still end it.
+    public func callOffStop() throws { for note in try notes() where note.kind == .stop { try journal.giveUp(note) } }
+
+    /// The zone is gone, so what else was asked of this chapter can't land
+    /// any more. That first: a crash here leaves the stop to be finished.
+    private func settle(_ stop: FriendAction) {
+        for other in (try? notes()) ?? [] where other != stop { try? journal.giveUp(other) }
+        try? journal.end(stop)
     }
 
     // MARK: Steps
