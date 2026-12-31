@@ -6,6 +6,7 @@ import SwiftUI
 /// link. Only shown while `FriendChaptersHost.isShown`.
 struct FriendChaptersSection: View {
     private let host = FriendChaptersHost.shared
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
 
     var body: some View {
         let model: FriendChaptersModel = host.model
@@ -23,7 +24,9 @@ struct FriendChaptersSection: View {
                 .accessibilityIdentifier("friends.incomplete")
             }
             ForEach(model.cards) { (card: FriendShelfCard) in
-                FriendChapterCardRow(card: card)
+                Button { open(card) } label: { FriendChapterCardRow(card: card) }
+                    .buttonStyle(ChapterCardButtonStyle())
+                    .accessibilityIdentifier("friends.card")
             }
             ForEach(model.requests) { (request: FriendRequestNote) in
                 FriendRequestCard(request: request)
@@ -42,6 +45,14 @@ struct FriendChaptersSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Once: a second tap while the page opens does nothing.
+    private func open(_ card: FriendShelfCard) {
+        guard let router, router.chaptersPath.isEmpty else { return }
+        host.openReading(card)
+        guard host.reading != nil else { return }
+        router.chaptersPath.append(.friendChapter(card.zone))
     }
 
     private var joinRow: some View {
@@ -68,9 +79,13 @@ struct FriendChaptersSection: View {
 
 /// One chapter with friends: its first photo, the name, how many photos and
 /// people, and their faces; for whoever started it, that somebody asks.
-private struct FriendChapterCardRow: View {
+struct FriendChapterCardRow: View {
+    /// The card opens into its page and closes back into its place.
+    static func zoomID(_ zone: FriendChapterZone) -> String { "friends.\(zone.zoneOwnerName).\(zone.zoneName)" }
+
     let card: FriendShelfCard
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.chapterZoomNamespace) private var zoomNamespace
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -105,8 +120,8 @@ private struct FriendChapterCardRow: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous))
         .phoneCard(padding: 0)
+        .chapterZoomSource(id: Self.zoomID(card.zone), in: zoomNamespace)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("friends.card")
     }
 
     private var words: some View {
@@ -156,7 +171,7 @@ private struct FriendRequestCard: View {
 
 /// A note on the page: a quiet icon, a line, what it means, and answers in
 /// a row under the words, which take more rows when they need them.
-private struct FriendNoteCard<Actions: View>: View {
+struct FriendNoteCard<Actions: View>: View {
     let symbol: String
     let title: Text
     var message: Text?
@@ -193,7 +208,7 @@ private struct FriendNoteCard<Actions: View>: View {
 
 /// Plain accent words. Pale while its own work runs, so that a tap is seen
 /// even when nothing comes of it.
-private struct FriendNoteAction: View {
+struct FriendNoteAction: View {
     let title: Text
     let id: String
     let action: () async -> Void

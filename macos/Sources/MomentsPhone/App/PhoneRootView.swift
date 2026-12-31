@@ -592,6 +592,11 @@ private struct PhoneSessionView: View {
                     localDeck: router.recentLocalDeck
                 )
                 .phoneInteractivePopEnabled()
+            case .friendChapter(let zone):
+                FriendChapterReadPage()
+                    .navigationTransition(.zoom(sourceID: FriendChapterCardRow.zoomID(zone), in: chapterZoomNamespace))
+                    .phoneInteractivePopEnabled()
+                    .phoneSidewaysSwipeGuard()
             }
         }
         .overlay(alignment: .top) {
@@ -871,7 +876,7 @@ enum PhonePartnerActivityTracker {
             return currentID == photoID
         case .recentLocalPhoto(let localID, _):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
-        case .chapter, .dailyFeed, nil:
+        case .chapter, .dailyFeed, .friendChapter, nil:
             return false
         }
     }
