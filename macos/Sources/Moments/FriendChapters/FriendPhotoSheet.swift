@@ -100,7 +100,7 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
                         FriendWordsRow(
                             words: words, faceSide: 28, nameFont: .caption,
                             onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
-                            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
+                            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut($0) } : nil
                         )
                     }
                     if let writing = model.writing, let id = shown?.photo {

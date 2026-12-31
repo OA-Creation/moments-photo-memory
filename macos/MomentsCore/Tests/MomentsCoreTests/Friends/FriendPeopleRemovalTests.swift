@@ -21,6 +21,121 @@ final class FriendPeopleRemovalTests: FriendPeopleTestCase {
         XCTAssertNil(writing.deletion(in: zone.zoneName))
     }
 
+    /// SwiftUI takes the alert away around the press, and a look that began
+    /// meanwhile keeps the page busy: the yes counts all the same.
+    func testAYesIsNeverDropped() async throws {
+        try await post(anna, photos: 1)
+        await model.refresh()
+        model.askToRemove(try person(anna))
+        let asked = try XCTUnwrap(model.question)
+        var yes: Task<Void, Never>?
+        cloud.beforePage = { [model, cloud] in
+            cloud!.beforePage = {}
+            XCTAssertTrue(model!.isWorking)
+            model!.cancelQuestion()
+            yes = model!.accept(asked)
+            XCTAssertNil(model!.accept(asked), "It counts once")
+        }
+        await model.refresh()
+        await yes?.value
+        XCTAssertEqual(server.members, [])
+        XCTAssertEqual(photos(of: anna), 0)
+    }
+
+    /// A page deletes something: the yes can't be carried out, and says so.
+    func testAYesWhileAPageDeletesIsAnswered() async throws {
+        try await post(anna, photos: 1)
+        await model.refresh()
+        model.askToRemove(try person(anna))
+        writing.setDeletion(MyWritingDeletion(name: "x"), in: zone.zoneName)
+        await model.confirm(try XCTUnwrap(model.question))
+        XCTAssertEqual(server.members, [anna])
+        XCTAssertEqual(model.notice, .failed)
+    }
+
+    /// The removal landed unheard, and they ask again: letting them in would
+    /// take their photos, so that is asked first, with the number.
+    func testAnUnheardRemovalIsAskedAboutBeforeAYes() async throws {
+        try await removeUnheard(.answerLost)
+        server.ask(anna)
+        await model.refresh()
+        XCTAssertEqual(model.cards.map(\.kind), [.photosLeft(2, wasRemoved: true)])
+        await model.approve(try asker)
+        XCTAssertEqual(photos(of: anna), 2, "Nobody said that they go")
+        guard case .first(let card)? = model.question?.kind else { return XCTFail("It does not ask") }
+        XCTAssertEqual(card.kind, .photosLeft(2, wasRemoved: true))
+        await model.confirm(try XCTUnwrap(model.question))
+        XCTAssertEqual(photos(of: anna), 0)
+        await model.approve(try asker)
+        XCTAssertEqual(server.members, [anna])
+        XCTAssertEqual(model.cards, [])
+    }
+
+    /// "Check" only finds out, also if it lands after the last look.
+    func testCheckDeletesNothing() async throws {
+        try await removeUnheard(.held)
+        await model.refresh()
+        XCTAssertEqual(model.cards.map(\.kind), [.notSettled])
+        server.arrive(try XCTUnwrap(cloud.tickets.last))
+        await model.goOn(with: model.cards[0])
+        XCTAssertEqual(photos(of: anna), 2)
+        XCTAssertEqual(model.cards.map(\.kind), [.photosLeft(2, wasRemoved: true)])
+        await model.goOn(with: model.cards[0])
+        XCTAssertEqual(photos(of: anna), 0)
+        XCTAssertEqual(model.cards, [])
+    }
+
+    /// The removal never arrived, and they left another way: that is settled
+    /// like any other leaving, and they can come in again.
+    func testARemovalThatNeverArrivedDoesNotStayForGood() async throws {
+        for asks in [false, true] {
+            try await tearDown()
+            try await setUp()
+            try await removeUnheard(.never)
+            server.remove(anna)
+            if asks { server.ask(anna) }
+            await model.refresh()
+            XCTAssertEqual(model.cards.map(\.kind), [.gone(photos: 2)])
+            if asks {
+                await model.approve(try asker)
+                XCTAssertEqual(photos(of: anna), 2)
+                await model.confirm(try XCTUnwrap(model.question))
+                await model.approve(try asker)
+                XCTAssertEqual(server.members, [anna])
+                XCTAssertEqual(state(anna), .open)
+            } else {
+                await model.goOn(with: model.cards[0])
+            }
+            XCTAssertEqual(photos(of: anna), 0)
+            open()
+            await model.refresh()
+            XCTAssertEqual(model.cards, [], "\(asks)")
+        }
+    }
+
+    /// As above, for somebody who had added nothing: there is nothing to say.
+    func testARemovalOfSomebodyWithoutPhotosThatNeverArrived() async throws {
+        try await removeUnheard(.never, photos: 0)
+        await model.refresh()
+        XCTAssertEqual(model.cards.map(\.kind), [.notSettled], "They are in, and it may still arrive")
+        server.remove(anna)
+        await model.refresh()
+        XCTAssertEqual(model.cards, [])
+    }
+
+    /// The connection breaks with the request, and the app starts again.
+    private func removeUnheard(_ delivery: Server.Delivery, photos count: Int = 2) async throws {
+        if count > 0 { try await post(anna, photos: count) }
+        await model.refresh()
+        cloud.deliveries = [delivery]
+        cloud.meanwhile = { [server] in server!.isReachable = false }
+        try await remove(anna)
+        cloud.meanwhile = {}
+        server.isReachable = true
+        XCTAssertEqual(photos(of: anna), count)
+        open()
+    }
+
     /// They added something after the question was shown.
     func testAPhotoMeanwhileStopsTheRemoval() async throws {
         try await post(anna, photos: 1)

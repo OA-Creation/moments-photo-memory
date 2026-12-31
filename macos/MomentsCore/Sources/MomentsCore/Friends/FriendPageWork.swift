@@ -16,9 +16,15 @@ final class FriendPageWork {
     /// Goes up with each work, so that an older answer doesn't reach the page.
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var cancels: [Int: () -> Void] = [:]
+    @ObservationIgnored private var last: Task<Void, Never>?
 
     /// Whether anything still runs, also what another work displaced.
     var hasUnfinished: Bool { !cancels.isEmpty }
+
+    /// Once nothing runs. What the caller begins in the same turn is the next.
+    func idle() async {
+        while isWorking, let last { await last.value }
+    }
 
     /// Each work is a task of its own, so that it can be called off.
     /// - Parameters:
@@ -45,6 +51,7 @@ final class FriendPageWork {
             return answer
         }
         cancels[mine] = { task.cancel() }
+        last = Task { _ = await task.value }
         return await task.value
     }
 

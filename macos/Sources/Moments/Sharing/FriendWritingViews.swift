@@ -283,13 +283,17 @@ private struct FriendTakeOutTrouble: ViewModifier {
     func body(content: Content) -> some View {
         // Not under an open field, where it couldn't come up.
         let trouble: FriendWritingModel.Trouble? = writing?.isPhotoOpen == isOverPhoto && writing?.editor == nil ? writing?.trouble : nil
-        let words = FriendWords.notice(Self.isOffline(trouble?.why) ? .offline : .failed)
+        let words = FriendWords.notice(Self.isOffline(trouble?.why) ? FriendChaptersModel.JoinNotice.offline : .failed)
         let isShown = Binding<Bool>(get: { trouble != nil }, set: { (shown: Bool) in
             if !shown, let trouble, writing?.isPhotoOpen == isOverPhoto { writing?.callOff(trouble) }
         })
         content.alert(Text(verbatim: words.title), isPresented: isShown, presenting: trouble) { (trouble: FriendWritingModel.Trouble) in
-            Button("Cancel", role: .cancel) { writing?.callOff(trouble) }
-            Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name) }
+            if trouble.mayTryAgain {
+                Button("Cancel", role: .cancel) { writing?.callOff(trouble) }
+                Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name) }
+            } else {
+                Button("OK", role: .cancel) { writing?.callOff(trouble) }
+            }
         } message: { (_: FriendWritingModel.Trouble) in
             if let detail = words.detail { Text(verbatim: detail) }
         }

@@ -71,6 +71,8 @@ public final class FriendPeopleModel {
     public private(set) var people: [Person] = []
     public private(set) var cards: [Card] = []
     public private(set) var notice: Notice?
+    /// It is about an answer or a removal, not about looking.
+    public private(set) var isAboutAnswer = false
     public internal(set) var question: Question?
     /// This system can't let anybody in or put anybody out.
     public private(set) var needsNewerSystem = false
@@ -98,6 +100,8 @@ public final class FriendPeopleModel {
     /// What iCloud called them while the app runs: whoever left has no name.
     @ObservationIgnored private var names: [String: String] = [:]
     @ObservationIgnored private var expected: Set<String> = []
+    /// The question that had its yes. It counts once.
+    @ObservationIgnored var accepted: UUID?
     /// "Keep for now", until the app ends.
     @ObservationIgnored var kept: Set<String> = []
     /// Said once, until the next answer or the next opening.
@@ -155,7 +159,14 @@ public final class FriendPeopleModel {
 
     func begin() {
         notice = nil
+        isAboutAnswer = false
         told = []
+    }
+
+    /// Without a look, or while a page deletes something.
+    func couldNotBegin() {
+        notice = notice ?? .failed
+        isAboutAnswer = true
     }
 
     /// - Returns: why it couldn't; what was seen before stays then.
@@ -163,6 +174,9 @@ public final class FriendPeopleModel {
         do {
             for note in try door.notes() where note.kind == .approve { await door.finish(note) }
             let look = try await door.look()
+            guard !work.isClosed else { return nil }
+            // Over in another way: that ends the note and sends nothing.
+            for note in try door.notes() where look.standing(of: note) == .over { await door.finish(note) }
             guard !work.isClosed else { return nil }
             hasOpenAnswer = false
             show(look)
@@ -204,10 +218,13 @@ public final class FriendPeopleModel {
     /// The cards, from the notes and the last look. The notes are there also
     /// while iCloud can't be reached.
     func load() {
-        let notes = (try? door.notes()) ?? []
+        // A wish that never arrived says nothing about them any more.
+        let notes = ((try? door.notes()) ?? []).filter { look?.standing(of: $0) != .neverCame }
         var cards = notes.map { (note: FriendAction) -> Card in
             var kind = Card.Kind.notSettled
             if case .clearing(let left) = note.phase, !left.isEmpty { kind = .photosLeft(left.count, wasRemoved: note.kind == .remove) }
+            // It arrived, unheard: the photos wait for a tap that names them.
+            if case .photosLeft(let left)? = look?.standing(of: note) { kind = .photosLeft(left, wasRemoved: note.kind == .remove) }
             return Card(id: note.id, kind: kind, name: names[note.person], account: note.person, note: note)
         }
         if let look {
@@ -270,6 +287,9 @@ public final class FriendPeopleModel {
                 }
             } catch { why = Self.notice(error) }
             await self.lookAfter(isOpen: isOpen, why: why) { (now: FriendPeopleLook) in !isDone && now.askers.contains { Self.isSame($0, asker) } }
+            // Perhaps the chapter was stopped: its page finds out.
+            guard self.look == nil else { return }
+            for page in self.pages.compactMap(\.model) { await page.refresh() }
         }
     }
 
@@ -277,6 +297,7 @@ public final class FriendPeopleModel {
     /// - Parameter isAsBefore: whether this look shows it as it was.
     func lookAfter(isOpen: Bool, why: Notice?, isAsBefore: (FriendPeopleLook) -> Bool) async {
         look = nil
+        isAboutAnswer = true
         let trouble = await lookAgain()
         guard !work.isClosed else { return }
         if let look {
@@ -324,7 +345,12 @@ public final class FriendPeopleModel {
 
     /// What is left of somebody's stay, as the card said.
     func clear(_ card: Card, seen look: FriendPeopleLook) async throws -> FriendDepartureOutcome? {
-        if let note = card.note { return await door.finish(note) }
+        if let note = card.note {
+            // What may still land isn't gone on with: only a look tells, and
+            // then the photos are named first.
+            if card.kind == .notSettled, look.standing(of: note) != .toEnd { return nil }
+            return await door.finish(note)
+        }
         guard let person = card.account else { return nil }
         return switch card.kind {
         case .gone(let photos): try await door.takeOutPhotos(of: FriendGone(account: person, photos: photos), seen: look)

@@ -844,13 +844,25 @@ final class FriendWritingModelTests: XCTestCase {
         let model = await open(starter)
         let words = try XCTUnwrap(model.page?.opening.first)
         try await elsewhere(anna, "New", .edit(words.id))
-        model.writing?.takeOut(words.id)
+        model.writing?.takeOut(words)
         await rest(model)
         XCTAssertNotNil(model.writing?.trouble)
         XCTAssertEqual(texts(model), ["New"])
         let there = try await onServer()
         XCTAssertEqual(there, ["New"])
         model.writing?.takeOut(words.id)
+        await rest(model)
+        XCTAssertEqual(texts(model), ["New"], "Trying again is about the old words")
+        if let trouble = model.writing?.trouble { model.writing?.callOff(trouble) }
+        await rest(model)
+        // Asked about before the page showed the new ones.
+        model.writing?.takeOut(words)
+        await rest(model)
+        XCTAssertEqual(texts(model), ["New"])
+        XCTAssertEqual(model.writing?.trouble?.mayTryAgain, false)
+        if let trouble = model.writing?.trouble { model.writing?.callOff(trouble) }
+        await rest(model)
+        model.writing?.takeOut(try XCTUnwrap(model.page?.opening.first))
         await rest(model)
         XCTAssertEqual(texts(model), [])
     }

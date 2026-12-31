@@ -30,6 +30,46 @@ public struct FriendPeopleLook {
     func photos(of person: String) -> Set<String> {
         chapter.writers[person].map { Set(chapter.photosToTakeOut(of: person, period: $0.period).names) } ?? []
     }
+
+    /// What this look says of an ending that is still in the journal.
+    enum Standing: Equatable {
+        /// It isn't there, but may still arrive.
+        case mayArrive
+        /// It isn't there, and nothing needs it: they are out already, or
+        /// they left before and are in again. If it arrives after all, the
+        /// next look says so.
+        case neverCame
+        /// It arrived, and this many photos are still there.
+        case photosLeft(Int)
+        /// Only the last step is missing; no photo goes with it.
+        case toEnd
+        /// Something else came of it.
+        case over
+    }
+
+    /// Nil for an approval, and if this look can't tell.
+    func standing(of note: FriendAction) -> Standing? {
+        guard [.remove, .leave].contains(note.kind) else { return nil }
+        if case .clearing(let left) = note.phase { return left.isEmpty ? .toEnd : .photosLeft(left.count) }
+        guard note.phase == .unanswered else { return .toEnd }
+        guard let before = note.writer?.writing, let now = chapter.writers[note.person] else { return nil }
+        guard now.period == before.period else { return .over }
+        let reason: FriendWriting.Reason
+        switch now.state {
+        case .open:
+            guard now.mark == before.mark else { return .over }
+            let isOut = inside.map { !$0.contains(note.person) } ?? false
+            return note.kind == .leave || isOut ? .neverCame : .mayArrive
+        case .closing(let why), .closed(let why): reason = why
+        }
+        guard note.kind != .remove || reason == .removed else { return .over }
+        let left = photos(of: note.person).count
+        if left > 0 { return .photosLeft(left) }
+        // One that couldn't be read may be theirs.
+        guard !chapter.unavailable.contains(where: { $0.reason == .notRead }) else { return nil }
+        if case .closed = now.state { return .over }
+        return .toEnd
+    }
 }
 
 /// `FriendDoor` and `FriendDeparture` of a chapter that this person started,
@@ -47,8 +87,9 @@ public protocol FriendStarterDoor: AnyObject {
     func takeOutPhotos(of person: FriendGone, seen look: FriendPeopleLook) async throws -> FriendDepartureOutcome
     /// Goes on with a stay that was ended on another device.
     func tidy(after person: String, seen look: FriendPeopleLook) async throws -> FriendDepartureOutcome
-    /// Goes on with one of `notes`. For an approval, and for a removal whose
-    /// answer was lost, it only finds out.
+    /// Goes on with one of `notes`. For an approval it only finds out. An
+    /// ending that arrived unheard is finished: its photos go. See
+    /// `FriendPeopleLook.standing` first.
     /// - Returns: nil for an approval; the next look tells.
     @discardableResult
     func finish(_ note: FriendAction) async -> FriendDepartureOutcome?

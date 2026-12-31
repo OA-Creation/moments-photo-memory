@@ -355,15 +355,15 @@ struct FriendWordsRow: View {
     /// Only for the person's own words.
     var onEdit: (() -> Void)?
     /// Only for somebody else's, on the page of whoever started the chapter.
-    var onTakeOut: (() -> Void)?
-    @State private var asksToTakeOut = false
+    var onTakeOut: ((FriendChapterPage.Words) -> Void)?
+    @State private var asked: FriendChapterPage.Words?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            row.modifier(FriendTakeOutMenu(isOffered: onTakeOut != nil, isAsked: $asksToTakeOut))
+            row.modifier(FriendTakeOutMenu(isOffered: onTakeOut != nil, ask: { asked = words }))
             if let onEdit { FriendPencil(action: onEdit) }
         }
-        .friendTakeOutQuestion(name: FriendWords.somebody(words.writer), isAsked: $asksToTakeOut) { onTakeOut?() }
+        .friendTakeOutQuestion($asked) { (chosen: FriendChapterPage.Words) in onTakeOut?(chosen) }
     }
 
     @ViewBuilder

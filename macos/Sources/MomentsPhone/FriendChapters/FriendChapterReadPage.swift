@@ -372,7 +372,7 @@ private struct FriendChapterReadContent: View {
         FriendWordsRow(
             words: words, faceSide: Self.faceSide, nameFont: .footnote,
             onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
-            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
+            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut($0) } : nil
         )
     }
 

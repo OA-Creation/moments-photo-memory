@@ -54,8 +54,8 @@ struct FriendPeopleCards: View {
     var isOnPage = false
 
     var body: some View {
-        if let notice = people.notice, !isOnPage || !people.cards.isEmpty {
-            let words = FriendWords.notice(notice)
+        if let notice = people.notice, !isOnPage || people.isAboutAnswer || !people.cards.isEmpty {
+            let words = FriendWords.peopleNotice(notice)
             FriendNoteCard(symbol: "info.circle", title: Text(verbatim: words.title), message: words.detail.map { Text(verbatim: $0) }) {
                 FriendNoteAction(Text(verbatim: FriendWords.tryAgain), id: "friends.people.retry") { await people.refresh() }
             }

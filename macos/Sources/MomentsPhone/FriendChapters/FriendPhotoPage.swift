@@ -111,7 +111,7 @@ private struct FriendPhotoWithWords: View {
                     FriendWordsRow(
                         words: words, faceSide: 32, nameFont: .footnote,
                         onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
-                        onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
+                        onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut($0) } : nil
                     )
                     .padding(.horizontal, PhoneMetrics.screenInset)
                 }

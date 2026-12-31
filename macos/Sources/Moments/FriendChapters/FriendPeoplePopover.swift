@@ -56,8 +56,8 @@ struct FriendPeopleCards: View {
     var isOnPage = false
 
     var body: some View {
-        if let notice = people.notice, !isOnPage || !people.cards.isEmpty {
-            let words = FriendWords.notice(notice)
+        if let notice = people.notice, !isOnPage || people.isAboutAnswer || !people.cards.isEmpty {
+            let words = FriendWords.peopleNotice(notice)
             FriendShelfNote(symbol: "info.circle", title: words.title, detail: words.detail) {
                 FriendShelfAction(FriendWords.tryAgain, id: "friends.people.retry") { await people.refresh() }
             }

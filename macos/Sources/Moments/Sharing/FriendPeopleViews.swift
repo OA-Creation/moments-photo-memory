@@ -77,8 +77,8 @@ extension FriendWords {
         }
     }
 
-    static func notice(_ notice: FriendPeopleModel.Notice) -> (title: String, detail: String?) {
-        self.notice(notice == .offline ? FriendChaptersModel.JoinNotice.offline : .failed)
+    static func peopleNotice(_ notice: FriendPeopleModel.Notice) -> (title: String, detail: String?) {
+        Self.notice(notice == .offline ? FriendChaptersModel.JoinNotice.offline : .failed)
     }
 }
 
@@ -88,11 +88,17 @@ extension View {
     func friendPeopleQuestion(_ people: FriendPeopleModel?) -> some View { modifier(FriendPeopleQuestion(people: people)) }
 
     /// p39, before the starter takes out what somebody else wrote.
-    func friendTakeOutQuestion(name: String, isAsked: Binding<Bool>, remove: @escaping () -> Void) -> some View {
-        alert(Text("Remove these words by \(name)?", tableName: "Friends"), isPresented: isAsked) {
+    /// - Parameter asked: the words as they stood there then. The page may be
+    ///   read again behind the question.
+    func friendTakeOutQuestion(_ asked: Binding<FriendChapterPage.Words?>, remove: @escaping (FriendChapterPage.Words) -> Void) -> some View {
+        let name: String = asked.wrappedValue.map { FriendWords.somebody($0.writer) } ?? ""
+        let isAsked = Binding<Bool>(get: { asked.wrappedValue != nil }, set: { (shown: Bool) in if !shown { asked.wrappedValue = nil } })
+        return alert(
+            Text("Remove these words by \(name)?", tableName: "Friends"), isPresented: isAsked, presenting: asked.wrappedValue
+        ) { (words: FriendChapterPage.Words) in
             Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive, action: remove)
-        } message: {
+            Button("Remove", role: .destructive) { remove(words) }
+        } message: { (_: FriendChapterPage.Words) in
             Text("Nobody in the chapter will see them anymore. This doesn’t delete \(name)’s own copy.", tableName: "Friends")
         }
     }
@@ -110,7 +116,7 @@ private struct FriendPeopleQuestion: ViewModifier {
         })
         content.alert(Text(verbatim: words?.title ?? ""), isPresented: isShown, presenting: question) { (asked: FriendPeopleModel.Question) in
             Button("Cancel", role: .cancel) {}
-            Button(FriendWords.question(asked).yes, role: .destructive) { Task { await people?.confirm(asked) } }
+            Button(FriendWords.question(asked).yes, role: .destructive) { people?.accept(asked) }
         } message: { (asked: FriendPeopleModel.Question) in
             if let detail = FriendWords.question(asked).detail { Text(verbatim: detail) }
         }
@@ -120,14 +126,14 @@ private struct FriendPeopleQuestion: ViewModifier {
 /// p22: on what somebody else wrote.
 struct FriendTakeOutMenu: ViewModifier {
     let isOffered: Bool
-    @Binding var isAsked: Bool
+    let ask: () -> Void
 
     func body(content: Content) -> some View {
         if isOffered {
             content
                 .contentShape(Rectangle())
                 .contextMenu {
-                    Button(role: .destructive) { isAsked = true } label: {
+                    Button(role: .destructive, action: ask) {
                         Label(String(localized: "Remove these words from the chapter…", table: "Friends"), systemImage: "trash")
                     }
                     .accessibilityIdentifier("friends.words.takeOut")

@@ -79,7 +79,13 @@ public final class FriendWritingModel: MyWritingPage {
         /// The photo or the words.
         public let name: String
         public let why: FriendSendTrouble?
+        /// False if somebody changed their words after they were shown: the
+        /// new ones are another decision.
+        public var mayTryAgain = true
     }
+
+    /// Somebody else's words aren't the ones any more that were shown.
+    private struct ChangedMeanwhile: Error {}
 
     /// Oldest first.
     public private(set) var unsent: [Unsent] = []
@@ -100,7 +106,7 @@ public final class FriendWritingModel: MyWritingPage {
     /// can't be read.
     private var noted: Set<String>?
     /// For "Try again", also if the alert has let go of it before.
-    @ObservationIgnored private var tried: (name: String, typed: MyWriting.Entry?)?
+    @ObservationIgnored private var tried: (name: String, typed: MyWriting.Entry?, shown: String?)?
     /// Words of this person reached the chapter while their photo went.
     private var landedWithoutPhoto: Set<FriendPhotoID> = []
 
@@ -552,13 +558,21 @@ public final class FriendWritingModel: MyWritingPage {
     /// chapter, after the person confirmed it.
     /// Others' words under the photo stay. This tries once: if it doesn't get
     /// there, trying again is the person's new decision.
-    public func takeOut(_ name: String) { takeOut(name, with: tried?.name == name ? tried?.typed : nil) }
+    public func takeOut(_ name: String) {
+        guard trouble?.name != name || trouble?.mayTryAgain == true else { return }
+        let last = tried?.name == name ? tried : nil
+        takeOut(name, with: last?.typed, shown: trouble?.name == name ? last?.shown : nil)
+    }
+
+    /// What somebody else wrote, as it stood there when the starter was asked:
+    /// only that goes, also if it is tried again.
+    public func takeOut(_ words: FriendChapterPage.Words) { takeOut(words.id, with: nil, shown: words.text) }
 
     /// - Parameter typed: what the field held in which it was confirmed.
-    func takeOut(_ name: String, with typed: MyWriting.Entry?) {
+    func takeOut(_ name: String, with typed: MyWriting.Entry?, shown: String? = nil) {
         guard isOpen, deletion == nil || trouble?.name == name, noted?.subtracting([name]).isEmpty != false else { return }
-        tried = (name, typed)
-        let shown = page?.reading?.entries.first { $0.name == name && $0.writer != sender.account }?.text
+        let shown = shown ?? page?.reading?.entries.first { $0.name == name && $0.writer != sender.account }?.text
+        tried = (name, typed, shown)
         writing.setDeletion(MyWritingDeletion(name: name, typed: typed), in: zoneName)
         load()
         // It goes on if the page closes.
@@ -597,7 +611,7 @@ public final class FriendWritingModel: MyWritingPage {
         let seen = try await sender.read()
         guard seen.reading.names.contains(name) else { return .takenOut }
         // Changed meanwhile: the page shows them first.
-        if let shown, seen.reading.entries.first(where: { $0.name == name })?.text != shown { throw FriendNotTakenOut.notThere }
+        if let shown, seen.reading.entries.first(where: { $0.name == name })?.text != shown { throw ChangedMeanwhile() }
         try keepCopies(of: [name], in: seen.reading)
         return try await sender.takeOut([name], seen: seen)
     }
@@ -630,7 +644,7 @@ public final class FriendWritingModel: MyWritingPage {
             case .stays, .outdated: failed = Trouble(name: name, why: nil)
             }
         } catch {
-            failed = Trouble(name: name, why: FriendSendTrouble(error))
+            failed = Trouble(name: name, why: FriendSendTrouble(error), mayTryAgain: !(error is ChangedMeanwhile))
         }
         // Without its page nobody is asked, and the look after it comes now.
         let page = isOpen ? page : nil

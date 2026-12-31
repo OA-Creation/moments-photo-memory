@@ -157,7 +157,10 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         // too. The reader checks the account before and after.
         try await checkAccount()
         let people = try await cloud.people()
-        let known = Set(people.askers.compactMap(\.account) + people.members.compactMap(\.account))
+        // Also whoever something is unfinished about: out of the list and
+        // without a photo, nothing else in the chapter names them.
+        let unfinished = ((try? journal.contents().actions) ?? []).filter { $0.zone == zone && $0.kind != .post && !$0.person.isEmpty }
+        let known = Set(people.askers.compactMap(\.account) + people.members.compactMap(\.account) + unfinished.map(\.person))
         let chapter = try await FriendChapterReader(zone: zone, account: account, source: source).read(others: known)
         guard journal.isOpen else { throw FriendNotAnswered.wrongAccount }
         return View(people: people, chapter: chapter)
