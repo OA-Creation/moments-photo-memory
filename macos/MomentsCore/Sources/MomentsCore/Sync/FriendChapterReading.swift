@@ -10,14 +10,21 @@ public struct FriendStoredRecord: Equatable, Sendable {
     public var modifier: String?
     public var created: Date?
     public var fields: [String: SyncValue]
+    /// False if iCloud named the record but it, or its picture, couldn't be
+    /// had this time. What is known of it besides the name may be nothing.
+    public var isRead: Bool
 
-    public init(type: String, name: String, creator: String?, modifier: String?, created: Date?, fields: [String: SyncValue]) {
+    public init(
+        type: String, name: String, creator: String?, modifier: String?, created: Date?, fields: [String: SyncValue],
+        isRead: Bool = true
+    ) {
         self.type = type
         self.name = name
         self.creator = creator
         self.modifier = modifier
         self.created = created
         self.fields = fields
+        self.isRead = isRead
     }
 }
 
@@ -51,6 +58,8 @@ public struct FriendChapterReading: Equatable, Sendable {
         public enum Kind: Equatable, Sendable { case heading, writer, photo(FriendPhotoID?), entry, unknown }
         public enum Reason: Equatable, Sendable {
             case damaged, newerVersion, unknownAuthor
+            /// It is there, but couldn't be had this time. Another read may.
+            case notRead
             /// Last changed by somebody who may not.
             case altered
         }
@@ -109,6 +118,7 @@ public struct FriendChapterReading: Equatable, Sendable {
                 guard creator == modifier else { fail(kind, .altered); return nil }
                 return creator
             }
+            guard record.isRead else { fail(Self.kind(of: record), .notRead); continue }
 
             // By its type too: a picture with an odd name is still a picture
             // that somebody put here.
@@ -163,6 +173,16 @@ public struct FriendChapterReading: Equatable, Sendable {
         entries.sort { ($0.created, $0.name) < ($1.created, $1.name) }
     }
 
+    /// What a record is, as far as its name and type tell.
+    private static func kind(of record: FriendStoredRecord) -> Unavailable.Kind {
+        if record.type == "PreviewAsset" || FriendRecordName.split(record.name, kind: "photo") != nil {
+            return .photo(FriendPhotoID(name: record.name))
+        }
+        if FriendRecordName.split(record.name, kind: "writer") != nil { return .writer }
+        if FriendRecordName.split(record.name, kind: "entry") != nil { return .entry }
+        return record.name == FriendRecordName.heading ? .heading : .unknown
+    }
+
     /// Whether the photo that words stand under is still in the chapter.
     public func state(of id: FriendPhotoID) -> PhotoState {
         if photos.contains(where: { $0.id == id }) { return .live }
@@ -179,6 +199,8 @@ public struct FriendChapterReading: Equatable, Sendable {
         var names = photos.filter { $0.writer == account && $0.id.period == period }.map(\.id.name)
         var unclear: [String] = []
         for record in unavailable {
+            // Not read, and no name that says what it is: it may be a photo.
+            if record.kind == .unknown, record.reason == .notRead { unclear.append(record.name) }
             guard case .photo(let id) = record.kind, id == nil || id?.period == period,
                   record.creator == account || record.creator == nil else { continue }
             if id != nil, record.creator != nil { names.append(record.name) } else { unclear.append(record.name) }
