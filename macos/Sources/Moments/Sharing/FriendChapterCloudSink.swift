@@ -10,7 +10,7 @@ extension FriendChapterZone {
     var cloudID: CKRecordZone.ID { CKRecordZone.ID(zoneName: zoneName, ownerName: cloudOwnerName) }
 }
 
-/// The iCloud side of `FriendSender`. Not used by either app yet.
+/// The iCloud side of `FriendSender`.
 struct FriendChapterCloudSink: FriendChapterSink {
     /// The file of a picture that was prepared for sending.
     typealias PictureFile = (SyncAssetRef) -> URL?
