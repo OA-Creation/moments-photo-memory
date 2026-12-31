@@ -303,58 +303,6 @@
         }
       }
     },
-    "%lld photos are left out for now, with the words under them. You can add them later." : {
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Es bleibt samt seinen Texten erst einmal draußen. Du kannst es später hinzufügen."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Sie bleiben samt ihren Texten erst einmal draußen. Du kannst sie später hinzufügen."
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "It’s left out for now, with the words under it. You can add it later."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "They’re left out for now, with the words under them. You can add them later."
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "这次先不加，以后还能加。照片下面的字也会一起等。"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld photos can’t be loaded now" : {
       "localizations" : {
         "de" : {
@@ -1163,158 +1111,68 @@
         }
       }
     },
-    "Add %lld photos now, or send the link first." : {
+    "Add it now, or send the link first." : {
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Füge es jetzt hinzu oder verschicke erst den Link."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Füge sie jetzt hinzu oder verschicke erst den Link."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge es jetzt hinzu oder verschicke erst den Link."
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add it now, or send the link first."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add them now, or send the link first."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add it now, or send the link first."
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "可以现在加，也可以先发链接。"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可以现在加，也可以先发链接。"
           }
         }
       }
     },
-    "Add %lld photos… (rest)" : {
+    "Add it once it has synced." : {
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Hinzufügen …"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Hinzufügen …"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge ihn hinzu, sobald er synchronisiert ist."
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add it…"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add them…"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add it once it has synced."
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "接着加…"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等它同步好，再加进来。"
           }
         }
       }
     },
-    "Add %lld texts once they have synced." : {
+    "Add it…" : {
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Füge ihn hinzu, sobald er synchronisiert ist."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Füge sie hinzu, sobald sie synchronisiert sind."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hinzufügen …"
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add it once it has synced."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Add them once they have synced."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add it…"
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "等它同步好，再加进来。"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接着加…"
           }
         }
       }
@@ -1337,6 +1195,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "加照片…"
+          }
+        }
+      }
+    },
+    "Add them now, or send the link first." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge sie jetzt hinzu oder verschicke erst den Link."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add them now, or send the link first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可以现在加，也可以先发链接。"
+          }
+        }
+      }
+    },
+    "Add them once they have synced." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge sie hinzu, sobald sie synchronisiert sind."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add them once they have synced."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等它同步好，再加进来。"
+          }
+        }
+      }
+    },
+    "Add them…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hinzufügen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add them…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接着加…"
           }
         }
       }
@@ -2371,6 +2295,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有做成"
+          }
+        }
+      }
+    },
+    "It’s left out for now, with the words under it. You can add it later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es bleibt samt seinen Texten erst einmal draußen. Du kannst es später hinzufügen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It’s left out for now, with the words under it. You can add it later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这次先不加，以后还能加。照片下面的字也会一起等。"
           }
         }
       }
@@ -4747,6 +4693,28 @@
         }
       }
     },
+    "They’re left out for now, with the words under them. You can add them later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie bleiben samt ihren Texten erst einmal draußen. Du kannst sie später hinzufügen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "They’re left out for now, with the words under them. You can add them later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这次先不加，以后还能加。照片下面的字也会一起等。"
+          }
+        }
+      }
+    },
     "This chapter comes from a newer version of Moments." : {
       "localizations" : {
         "de" : {
@@ -5533,106 +5501,46 @@
         }
       }
     },
-    "Your partner can bring %lld photos after joining." : {
+    "Your partner can bring it after joining. (photo)" : {
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Dein Partner kann es nach dem Beitreten selbst holen."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Dein Partner kann sie nach dem Beitreten selbst holen."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner kann es nach dem Beitreten selbst holen."
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Your partner can bring it after joining."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Your partner can bring them after joining."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner can bring it after joining."
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "对方加入以后，可以自己带进来。"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方加入以后，可以自己带进来。"
           }
         }
       }
     },
-    "Your partner can bring %lld texts after joining." : {
+    "Your partner can bring it after joining. (text)" : {
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Dein Partner kann ihn nach dem Beitreten selbst holen."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Dein Partner kann sie nach dem Beitreten selbst holen."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner kann ihn nach dem Beitreten selbst holen."
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Your partner can bring it after joining."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Your partner can bring them after joining."
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner can bring it after joining."
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "对方加入以后，可以自己带进来。"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方加入以后，可以自己带进来。"
           }
         }
       }

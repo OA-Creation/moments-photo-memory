@@ -163,6 +163,28 @@ class ExportFaults(unittest.TestCase):
         self.assertEqual(self.run_check(units), (
             1, [('Config/en.lproj/Other-InfoPlist.strings', 'CFBundleName', ['de', 'zh-Hans'])]))
 
+    def catalog(self, forms):
+        path = self.folder() / 'Small.xcstrings'
+        plural = {name: {'stringUnit': {'state': 'translated', 'value': text}} for name, text in forms.items()}
+        path.write_text(json.dumps({'strings': {'Add %lld photos': {'localizations': {
+            'de': {'variations': {'plural': plural}}}}}}), encoding='utf-8')
+        return path
+
+    def test_plural_forms_that_never_show_the_number_are_found(self):
+        """Xcode 27.3 stops the build at these (seen on a481252)."""
+        for forms in ({'one': 'Add it', 'other': 'Add them'}, {'other': 'Add %@'}):
+            with self.subTest(forms=forms):
+                self.assertEqual(check.plurals_without_number(self.catalog(forms)), [('Add %lld photos', 'de')])
+        for forms in ({'one': 'Add it', 'other': 'Add %lld'}, {'other': 'Add %2$lld of %1$@'}, {'other': 'Add %arg'}):
+            with self.subTest(forms=forms):
+                self.assertEqual(check.plurals_without_number(self.catalog(forms)), [])
+
+    def test_no_catalog_has_plural_forms_without_the_number(self):
+        """Red here: use one key for one and another for several, chosen in code."""
+        for path in sorted((ROOT / 'macos').glob('**/*.xcstrings')):
+            with self.subTest(catalog=path.name):
+                self.assertEqual(check.plurals_without_number(path), [])
+
     def test_every_listed_key_holds_on_this_repository(self):
         """Red here: read the new place in the code, then update NUMBER_KEYS."""
         for key, (catalogs, _) in check.NUMBER_KEYS.items():

@@ -120,7 +120,9 @@ struct FriendStartConfirmation: View {
         if failed > 0 {
             facts.append(.init(
                 id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.notLoaded(failed),
-                detail: String(localized: "\(failed) photos are left out for now, with the words under them. You can add them later.", table: "Friends")
+                detail: failed == 1
+                    ? String(localized: "It’s left out for now, with the words under it. You can add it later.", table: "Friends")
+                    : String(localized: "They’re left out for now, with the words under them. You can add them later.", table: "Friends")
             ))
         }
         if !round.photos.isEmpty {
@@ -272,12 +274,16 @@ struct FriendStartOmissionsSheet: View {
         } else if photos > 0 {
             facts.append(.init(
                 id: "partner", symbol: "person.2", title: String(localized: "\(photos) photos from your partner", table: "Friends"),
-                detail: String(localized: "Your partner can bring \(photos) photos after joining.", table: "Friends")
+                detail: photos == 1
+                    ? String(localized: "Your partner can bring it after joining. (photo)", table: "Friends")
+                    : String(localized: "Your partner can bring them after joining.", table: "Friends")
             ))
         } else if texts > 0 {
             facts.append(.init(
                 id: "partner", symbol: "person.2", title: String(localized: "\(texts) texts from your partner", table: "Friends"),
-                detail: String(localized: "Your partner can bring \(texts) texts after joining.", table: "Friends")
+                detail: texts == 1
+                    ? String(localized: "Your partner can bring it after joining. (text)", table: "Friends")
+                    : String(localized: "Your partner can bring them after joining.", table: "Friends")
             ))
         }
         if omissions.sealedTexts > 0 {
@@ -301,7 +307,9 @@ struct FriendStartOmissionsSheet: View {
         if omissions.syncingTexts > 0 {
             facts.append(.init(
                 id: "syncing", symbol: "clock", title: String(localized: "\(omissions.syncingTexts) texts still syncing", table: "Friends"),
-                detail: String(localized: "Add \(omissions.syncingTexts) texts once they have synced.", table: "Friends")
+                detail: omissions.syncingTexts == 1
+                    ? String(localized: "Add it once it has synced.", table: "Friends")
+                    : String(localized: "Add them once they have synced.", table: "Friends")
             ))
         }
         // Named without a reason: there are no approved words for it yet.

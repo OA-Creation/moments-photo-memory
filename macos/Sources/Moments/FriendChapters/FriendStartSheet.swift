@@ -293,10 +293,15 @@ struct FriendStartSheet: View {
     private var more: some View {
         FriendShelfNote(
             symbol: "photo", title: String(localized: "\(flow.left) photos not added yet", table: "Friends"),
-            detail: String(localized: "Add \(flow.left) photos now, or send the link first.", table: "Friends")
+            detail: flow.left == 1
+                ? String(localized: "Add it now, or send the link first.", table: "Friends")
+                : String(localized: "Add them now, or send the link first.", table: "Friends")
         ) {
-            FriendShelfAction(String(localized: "Add \(flow.left) photos… (rest)", table: "Friends"), id: "friends.start.more") { await flow.addMore() }
-                .disabled(flow.isWorking)
+            FriendShelfAction(
+                flow.left == 1 ? String(localized: "Add it…", table: "Friends") : String(localized: "Add them…", table: "Friends"),
+                id: "friends.start.more"
+            ) { await flow.addMore() }
+            .disabled(flow.isWorking)
         }
         .accessibilityIdentifier("friends.start.left")
     }

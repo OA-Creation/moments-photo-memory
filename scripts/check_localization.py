@@ -14,7 +14,8 @@ NUMBER_KEYS lists the keys read in the code, with every place that uses them.
 Such a key passes only while the same catalog has the `%lld` form translated
 and the code uses it in exactly those places.
 
-Also fails when a catalog lists a key twice.
+Also fails when a catalog lists a key twice, or has singular and plural forms
+that never show the number: Xcode refuses to compile those.
 
 Usage: check_localization.py EXPORT_DIR
 """
@@ -28,6 +29,9 @@ from pathlib import Path
 NS = {'x': 'urn:oasis:names:tc:xliff:document:1.2'}
 LANGUAGES = ('de', 'zh-Hans')
 DONE_STATES = {'translated', 'final', 'signed-off', 'needs-review-l10n'}
+
+# A whole number in a text: %lld, %2$lld, or %arg inside a substitution.
+NUMBER = re.compile(r'%(\d+\$)?(arg|l{0,2}[du])')
 
 CATALOGS = 'Sources/Moments/Resources/'
 # Key as exported: the catalogs it may come from, and every place that uses it
@@ -106,9 +110,6 @@ NUMBER_KEYS = {
     '%@ photos can’t be loaded now': (['Friends'], {
         ('Moments/Sharing/FriendAddViews.swift', 'count'): 1,
     }),
-    '%@ photos are left out for now, with the words under them. You can add them later.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartPages.swift', 'failed'): 1,
-    }),
     'Up to 60 at a time. Once it’s ready, add the other %@ with one more click.': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'waiting'): 1,
     }),
@@ -118,28 +119,13 @@ NUMBER_KEYS = {
     '%@ texts from your partner': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'texts'): 1,
     }),
-    'Your partner can bring %@ photos after joining.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartPages.swift', 'photos'): 1,
-    }),
-    'Your partner can bring %@ texts after joining.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartPages.swift', 'texts'): 1,
-    }),
     '%@ private texts': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.privateTexts'): 1,
     }),
     '%@ texts still syncing': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.syncingTexts'): 1,
     }),
-    'Add %@ texts once they have synced.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.syncingTexts'): 1,
-    }),
     '%@ photos not added yet': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
-    }),
-    'Add %@ photos now, or send the link first.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
-    }),
-    'Add %@ photos… (rest)': (['Friends'], {
         ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
     }),
     '%@ texts (short)': (['Friends'], {
@@ -315,9 +301,35 @@ def duplicate_keys(catalog):
     return found
 
 
+def plurals_without_number(catalog):
+    """(key, language) whose singular and plural forms never show the number."""
+    found = []
+
+    def look(node, place):
+        if not isinstance(node, dict):
+            return
+        forms = node.get('variations', {}).get('plural')
+        if forms and not any(NUMBER.search(u.get('value', '')) for form in forms.values() for u in string_units(form)):
+            found.append(place)
+        for child in node.values():
+            look(child, place)
+
+    for key, entry in json.loads(catalog.read_text(encoding='utf-8'))['strings'].items():
+        for language, node in entry.get('localizations', {}).items():
+            look(node, (key, language))
+    return found
+
+
 def main():
     export = Path(sys.argv[1])
     root = Path(__file__).resolve().parent.parent
+    numberless = {c: f for c in sorted(root.glob('macos/**/*.xcstrings')) if (f := plurals_without_number(c))}
+    if numberless:
+        for catalog, places in numberless.items():
+            for key, language in places:
+                print(f'::error::{catalog.relative_to(root)}: "{key}" ({language}) has plural forms without the number; '
+                      'use one key for one and another for several')
+        return 1
     duplicates = {str(c.relative_to(root)): d for c in sorted(root.glob('macos/**/*.xcstrings')) if (d := duplicate_keys(c))}
     if duplicates:
         for catalog, keys in duplicates.items():
