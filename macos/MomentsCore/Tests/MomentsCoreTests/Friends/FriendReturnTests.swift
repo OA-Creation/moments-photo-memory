@@ -208,4 +208,220 @@ final class FriendReturnTests: XCTestCase {
         XCTAssertEqual(old, .outdated)
         XCTAssertEqual(server.members, [anna, ben])
     }
+
+    func testOfTwoDevicesOnlyOneBeginsTheStay() async throws {
+        _ = try await leave(anna)
+        try enter(anna)
+        let old = try await seen(anna)
+        _ = try await comeBack(anna)
+        let first = writing(anna)
+        try await post(anna, photos: 1)
+        let second = try await departure(anna).comeBack(keepingPhotos: false, seen: old)
+        XCTAssertEqual(second, .back(unclear: 0))
+        XCTAssertEqual(writing(anna)?.period, first?.period)
+        XCTAssertEqual(photos(of: anna).count, 1)
+    }
+
+    // MARK: Without having left in the app
+
+    func testTheirPhotosFromBeforeAreAskedAbout() async throws {
+        try await post(anna, photos: 2, words: "Hello")
+        server.remove(anna)
+        try enter(anna)
+        // Also after a restart, and nothing goes by itself.
+        open(anna)
+        for _ in 0..<2 {
+            let standing = try await standing(anna)
+            XCTAssertEqual(standing, .cameBack(photos: 2))
+        }
+        let period = writing(anna)?.period
+        let kept = try await comeBack(anna, keepingPhotos: true)
+        XCTAssertEqual(kept, .back(unclear: 0))
+        XCTAssertEqual(photos(of: anna).count, 2)
+        XCTAssertEqual(writing(anna)?.period, period)
+        XCTAssertEqual(try unfinished(anna), [])
+        let after = try await standing(anna)
+        XCTAssertEqual(after, .mayPost)
+        // They still go with a later leave.
+        _ = try await leave(anna)
+        XCTAssertEqual(photos(of: anna), [])
+        XCTAssertEqual(texts, ["Hello"])
+    }
+
+    /// Accepted on two devices: the other one posted since the question.
+    func testAPhotoPostedSinceTheQuestionIsNotTakenOut() async throws {
+        try await post(anna, photos: 1)
+        try enter(anna)
+        let old = try await seen(anna)
+        try await post(anna, photos: 1)
+        for keeping in [false, true] {
+            let outcome = try await departure(anna).comeBack(keepingPhotos: keeping, seen: old)
+            XCTAssertEqual(outcome, .changed)
+        }
+        XCTAssertEqual(photos(of: anna).count, 2)
+        let standing = try await standing(anna)
+        XCTAssertEqual(standing, .cameBack(photos: 2))
+    }
+
+    func testKeepingThatIsNotConfirmedIsAskedAgain() async throws {
+        try await post(anna, photos: 1)
+        try enter(anna)
+        clouds[anna]!.deliveries = [.never]
+        let lost = try await comeBack(anna, keepingPhotos: true)
+        XCTAssertEqual(lost, .notKnown(.asked, why: .wait(seconds: 0)))
+        let standing = try await standing(anna)
+        XCTAssertEqual(standing, .cameBack(photos: 1))
+        clouds[anna]!.deliveries = [.answerLost]
+        let found = try await comeBack(anna, keepingPhotos: true)
+        XCTAssertEqual(found, .back(unclear: 0))
+    }
+
+    func testWhoeverIsNewIsAskedNothing() async throws {
+        try enter(anna)
+        let new = try await standing(anna)
+        XCTAssertEqual(new, .mayPost)
+        try await post(anna, photos: 1)
+        let later = try await standing(anna)
+        XCTAssertEqual(later, .mayPost)
+        let other = try await standing(ben)
+        XCTAssertEqual(other, .mayPost)
+    }
+
+    // MARK: After a removal
+
+    func testARemovedPersonCannotBeginAStay() async throws {
+        try await post(anna, photos: 1)
+        _ = try await remove(anna)
+        // Even if iCloud let them in.
+        server.add(anna)
+        let standing = try await standing(anna)
+        XCTAssertEqual(standing, .needsStarter)
+        do { _ = try await comeBack(anna); XCTFail("Came back") } catch { XCTAssertEqual(error as? FriendNotLeft, .needsStarter) }
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+    }
+
+    func testARemovalDuringTheReturnWins() async throws {
+        try await post(anna, photos: 1)
+        try enter(anna)
+        clouds[anna]!.deliveries = [.now, .never]
+        _ = try await comeBack(anna)
+        _ = try await remove(anna)
+        open(anna)
+        let note = try XCTUnwrap(unfinished(anna).first { $0.kind == .comeBack })
+        let out = await departure(anna).finish(note)
+        XCTAssertEqual(out, .out)
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+    }
+
+    // MARK: The starter is asked
+
+    func testOnlyWhoPostedAndIsOutIsAskedAbout() async throws {
+        try await post(anna, photos: 2)
+        try await post(ben, photos: 1)
+        let nobody = try await gone()
+        XCTAssertEqual(nobody, [])
+        server.remove(anna)
+        clouds[starter]!.namelessOutside = 1
+        let one = try await gone()
+        XCTAssertEqual(one, [FriendGone(account: anna, photos: 2)])
+        // Somebody who is in can't be named: it could be her.
+        clouds[starter]!.hidesAccounts = true
+        let unknown = try await gone()
+        XCTAssertEqual(unknown, [])
+        XCTAssertEqual(photos(of: anna).count, 2)
+    }
+
+    /// The list is read first; she comes in and posts before the chapter is.
+    func testSomebodyNewIsNotCalledGone() async throws {
+        server.remove(anna)
+        let door = door()
+        var isFirst = true
+        clouds[starter]!.beforePage = { [server, anna, unowned self] in
+            guard isFirst else { return }
+            isFirst = false
+            server!.add(anna)
+            self.put(anna, FriendWriting(state: .open, period: FriendRecordName.newRandom(), isUsed: true))
+        }
+        let view = try await door.look()
+        let gone = try await door.gone(in: view)
+        XCTAssertEqual(gone, [])
+    }
+
+    func testTheStartersYesTakesOutThePhotosAndTheyMayComeBack() async throws {
+        try await post(anna, photos: 2, words: "Anna")
+        try await post(ben, photos: 1)
+        server.remove(anna)
+        let door = door(), view = try await door.look(), person = try await door.gone(in: view)[0]
+        let outcome = try await door.takeOutPhotos(ofGone: person, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .tidied(unclear: 0))
+        XCTAssertEqual([anna, ben].map { photos(of: $0).count }, [0, 1])
+        XCTAssertEqual(texts, ["Anna"])
+        XCTAssertEqual(writing(anna)?.state, .closed(.left))
+        try enter(anna)
+        let back = try await comeBack(anna)
+        XCTAssertEqual(back, .back(unclear: 0))
+    }
+
+    func testWhoeverIsBackBeforeTheYesLosesNothing() async throws {
+        try await post(anna, photos: 1)
+        server.remove(anna)
+        let door = door(), view = try await door.look(), person = try await door.gone(in: view)[0]
+        server.add(anna)
+        let outcome = try await door.takeOutPhotos(ofGone: person, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(photos(of: anna).count, 1)
+        XCTAssertEqual(writing(anna)?.state, .open)
+    }
+
+    /// The yes never arrived, and she came back before the app went on.
+    func testAnOldYesIsNotSentAgain() async throws {
+        try await post(anna, photos: 1)
+        server.remove(anna)
+        let door = door(), view = try await door.look(), person = try await door.gone(in: view)[0]
+        clouds[starter]!.deliveries = [.never]
+        let lost = try await door.takeOutPhotos(ofGone: person, seen: view, then: departure(starter))
+        XCTAssertEqual(lost, .notKnown(.asked, why: .wait(seconds: 0)))
+        server.add(anna)
+        let outcome = try await finish(starter)
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(photos(of: anna).count, 1)
+        XCTAssertEqual(try unfinished(starter), [])
+    }
+
+    /// A wish from before they left outside the app. They came back on
+    /// another device, so this one's journal still has the note.
+    func testAnOldWishDeletesNothingAfterAReturn() async throws {
+        for isLeave in [true, false] {
+            try await tearDown()
+            try await setUp()
+            try await post(anna, photos: 2)
+            clouds[anna]!.deliveries = [.never]
+            if isLeave { _ = try await leave(anna) } else { _ = try await comeBack(anna) }
+            server.remove(anna)
+            server.add(anna)
+            let outcome = try await finish(anna)
+            XCTAssertEqual(outcome, .changed)
+            XCTAssertEqual(photos(of: anna).count, 2)
+            XCTAssertEqual(server.members, [anna, ben])
+            XCTAssertEqual(try unfinished(anna), [])
+        }
+    }
+
+    /// Whether coming back changes the share's version isn't measured.
+    func testSomebodyBackUnderTheSameVersionIsNotGone() async throws {
+        try await post(anna, photos: 1)
+        server.remove(anna)
+        clouds[starter]!.fixedVersion = "same"
+        let door = door(), view = try await door.look(), person = try await door.gone(in: view)[0]
+        var isFirst = true
+        clouds[starter]!.beforePage = { [server, anna] in
+            if isFirst { server!.add(anna) }
+            isFirst = false
+        }
+        let outcome = try await door.takeOutPhotos(ofGone: person, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(photos(of: anna).count, 1)
+        let gone = try await door.gone(in: view)
+        XCTAssertEqual(gone, [])
+    }
 }
