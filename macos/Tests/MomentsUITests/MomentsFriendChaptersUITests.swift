@@ -204,4 +204,99 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         expect("friends.start.back").click()
         expect("friends.start.link")
     }
+
+    // MARK: Reading
+
+    private func read(_ state: String) {
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+            "-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state,
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
+        expect("sidebar.trips").click()
+        openCard()
+    }
+
+    private func openCard() {
+        expect("trips.shelf")
+        for _ in 0 ..< 12 where !element("friends.card").exists { expect("trips.shelf").scroll(byDeltaX: 0, deltaY: -600) }
+        expect("friends.card").click()
+    }
+
+    /// Scrolls the chapter until it is there.
+    private func reach(_ identifier: String, _ words: String) {
+        let found: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)", identifier, words, words)).firstMatch
+        for _ in 0 ..< 14 where !found.exists { expect("friends.read").scroll(byDeltaX: 0, deltaY: -400) }
+        XCTAssertTrue(found.exists, "Missing \(identifier) with \(words)")
+    }
+
+    /// m09: days, who added it, the words; a removed photo keeps its place.
+    func testReadingAChapter() {
+        read("whole")
+        expect("friends.read.range")
+        XCTAssertFalse(element("friends.read.note").exists, "A whole chapter needs no note")
+        reach("friends.read.words", "豆腐比雨还好喝")
+        reach("friends.read.removed", "照片已移除")
+        reach("friends.read.words", "竹子比我想的高好多")
+        reach("friends.read.day", "没有日期")
+        expect("window.back").click()
+        expectGone("friends.read")
+        expect("trips.shelf")
+    }
+
+    /// m12: the photo beside its words, the arrow keys, Escape.
+    func testOpeningAPhoto() {
+        read("whole")
+        expect("friends.read.photo").click()
+        expect("friends.photo.close")
+        expect("friends.photo.name")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        expect("friends.photo.name")
+        app.typeKey(.escape, modifierFlags: [])
+        expectGone("friends.photo.close")
+        expect("friends.read.photo").click()
+        expect("friends.photo.close")
+        let page: XCUIElement = expect("friends.photo")
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).doubleClick()
+        expectGone("friends.photo.close")
+        expect("friends.read")
+    }
+
+    func testAnotherAccountClosesThePage() {
+        read("account")
+        expectGone("friends.read")
+        expect("trips.shelf")
+        XCTAssertFalse(element("friends.card").exists)
+    }
+
+    /// What was seen before stays, and it says when; what wasn't read is not
+    /// called removed.
+    func testOfflineAndNotEverythingRead() {
+        read("offline")
+        expect("friends.read.range")
+        expect("window.back").click()
+        expectGone("friends.read")
+        openCard()
+        expect("friends.read.note")
+        expect("friends.read.range")
+        read("missing")
+        expect("friends.read.note")
+        expect("friends.read.retry")
+        reach("friends.read.notLoaded", "这张照片现在读不到")
+    }
+
+    /// The page goes, and the list says why.
+    func testAChapterThatClosed() {
+        read("closed")
+        let button: XCUIElement = app.buttons["好"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: timeout), "It does not say why the page went away")
+        XCTAssertFalse(element("friends.read").exists, "It says so while the page is still there")
+        XCTAssertFalse(button.waitForNonExistence(timeout: 3), "Nobody can read it that fast")
+        button.click()
+        expect("trips.shelf")
+    }
 }
