@@ -255,8 +255,15 @@ enum MacCoupleRitualsStore {
         let key = formatDayKey(unlockDay)
         if let existing {
             guard capsuleState(for: existing, openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return nil }
+            let before = (title: existing.title, text: existing.text, tripID: existing.tripID, day: existing.unlockDayKey, sealedAt: existing.sealedAt, updatedAt: existing.updatedAt)
             existing.title = resolvedTitle; existing.text = cleanText; existing.tripID = tripID; existing.unlockDayKey = key; existing.sealedAt = now; existing.updatedAt = now
-            context.saveOrReport(); return existing
+            // Not on disk: as below. A changed letter has no draft, so its sheet must stay.
+            guard context.saveOrReport() else {
+                existing.title = before.title; existing.text = before.text; existing.tripID = before.tripID
+                existing.unlockDayKey = before.day; existing.sealedAt = before.sealedAt; existing.updatedAt = before.updatedAt
+                return nil
+            }
+            return existing
         }
         let capsule = TimeCapsule(tripID: tripID, title: resolvedTitle, text: cleanText, unlockDayKey: key, sealedAt: now, createdAt: now, updatedAt: now)
         context.insert(capsule)
@@ -711,6 +718,9 @@ struct MacTimeCapsuleSealSheet: View {
     @State private var isChoosingChapter = false
     @State private var chapters: CapsuleChapterPicker?
     @State private var keeper: TimeCapsuleDraftKeeper
+    @State private var titleShown = FieldWords(.line)
+    @State private var textShown = FieldWords(.editor)
+    @FocusState private var titleFocused: Bool
     @FocusState private var bodyFocused: Bool
     @Environment(LibraryStore.self) private var store
     @Environment(SharingController.self) private var sharing: SharingController?
@@ -743,9 +753,9 @@ struct MacTimeCapsuleSealSheet: View {
             subtitle: String(localized: "Keep this moment for your future selves. Until the day arrives, it stays quietly sealed.", table: "Recent")
         ) {
             VStack(alignment: .leading, spacing: 12) {
-                TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).accessibilityIdentifier("capsule.seal.title")
+                TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).focused($titleFocused).read(by: titleShown, isFocused: titleFocused).accessibilityIdentifier("capsule.seal.title")
                 ZStack(alignment: .topLeading) {
-                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).padding(8)
+                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).read(by: textShown, isFocused: bodyFocused).padding(8)
                         .accessibilityLabel(String(localized: "Write a letter to open together later…", table: "Recent")).accessibilityIdentifier("capsule.seal.text")
                     if text.isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
                 }.frame(minHeight: 76, maxHeight: 140).background(bodyFocused ? Paper.raised : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).paperFocusRing(bodyFocused)
@@ -774,19 +784,34 @@ struct MacTimeCapsuleSealSheet: View {
                 Spacer(minLength: 8)
             }
             // Esc closes an open drop-down first, never the unsealed letter with it.
-            Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(isChoosingChapter ? nil : .cancelAction)
-            Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
-                if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: title, text: text, tripID: tripID, unlockDay: chosenDay, in: context) != nil {
-                    keeper.finish()
-                    PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
-                }
-            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
+            Button(String(localized: "Cancel")) { keeper.close(with: letterNow()); dismiss() }.keyboardShortcut(isChoosingChapter ? nil : .cancelAction)
+            FieldWordsReader {
+                Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
+                    let letter = letterNow()
+                    if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: letter.title, text: letter.text, tripID: tripID, unlockDay: chosenDay, in: context) != nil {
+                        keeper.finish()
+                        PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
+                    } else {
+                        keeper.keep(letter)
+                    }
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(textShown.words(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
+            }
         }.frame(width: 460, height: 540)
-            .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text, tripID: tripID), with: keeper)
+            .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text, tripID: tripID), with: keeper, shown: shownLetter)
             // As long as the sheet is open: an unchanged letter keeps nothing.
-            .savesBeforeQuit(when: true) { keeper.keep(TimeCapsuleDraft(title: title, text: text, tripID: tripID)) }
+            .savesBeforeQuit(when: true) { keeper.keep(shownLetter()) }
             .onChange(of: sharing?.phase, initial: true) { loadChapters() }
             .onChange(of: sharing?.effectiveSharedTripIDs) { loadChapters() }
+    }
+
+    /// The letter with what is still being composed in it.
+    private func shownLetter() -> TimeCapsuleDraft {
+        TimeCapsuleDraft(title: titleShown.words(title), text: textShown.words(text), tripID: tripID)
+    }
+
+    /// The same, for a button: read from the fields themselves.
+    private func letterNow() -> TimeCapsuleDraft {
+        TimeCapsuleDraft(title: titleShown.now(title), text: textShown.now(text), tripID: tripID)
     }
 
     private func loadChapters() { chapters = CapsuleChapterPicker(store: store, sharing: sharing, in: context) }

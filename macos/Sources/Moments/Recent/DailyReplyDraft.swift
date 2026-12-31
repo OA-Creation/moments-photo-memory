@@ -59,7 +59,10 @@ final class DailyReplyDraftKeeper {
 }
 
 extension View {
-    func keepingDailyReply(_ words: String, with keeper: DailyReplyDraftKeeper) -> some View {
+    /// `shown`: the words with what an input method is still composing.
+    func keepingDailyReply(
+        _ words: String, with keeper: DailyReplyDraftKeeper, shown: (@MainActor () -> String)? = nil
+    ) -> some View {
         task(id: words) {
             // A pause in typing, so the app ending costs a second of it.
             try? await Task.sleep(for: .seconds(1))
@@ -67,6 +70,6 @@ extension View {
             keeper.keep(words)
         }
         .onChange(of: words) { _, words in keeper.changed(to: words) }
-        .onDisappear { keeper.keep(words) }
+        .onDisappear { keeper.keep(shown?() ?? words) }
     }
 }

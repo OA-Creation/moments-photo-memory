@@ -82,6 +82,7 @@ struct PrivateChapterNameSheet: View {
     @Environment(SharingController.self) private var sharing: SharingController?
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var draft = ""
+    @State private var shown = FieldWords(.line)
     @FocusState private var fieldFocused: Bool
 
     private var hasExistingAlias: Bool { PrivateChapterNamePolicy.hasAlias(for: tripID, sharing: sharing) }
@@ -96,6 +97,7 @@ struct PrivateChapterNameSheet: View {
                 TextField("", text: $draft, prompt: Text(realTitle))
                     .textFieldStyle(.paper)
                     .focused($fieldFocused)
+                    .read(by: shown, isFocused: fieldFocused)
                     .onSubmit { save() }
                     .accessibilityIdentifier("privateChapterName.field")
                 if let realNameLine {
@@ -129,7 +131,7 @@ struct PrivateChapterNameSheet: View {
         }
     }
 
-    private func save() { _ = sharing?.setPrivateChapterName(draft, for: tripID, realName: realTitle); close() }
+    private func save() { _ = sharing?.setPrivateChapterName(shown.now(draft), for: tripID, realName: realTitle); close() }
     private func restore() { _ = sharing?.setPrivateChapterName(nil, for: tripID, realName: realTitle); close() }
     private func close() { onDismiss?(); dismiss() }
 }

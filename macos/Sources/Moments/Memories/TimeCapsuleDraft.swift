@@ -56,6 +56,13 @@ final class TimeCapsuleDraftKeeper {
         last = draft
     }
 
+    /// The sheet closes with these words. What its fields still report while
+    /// they go may be shorter, so nothing is kept after them.
+    func close(with draft: TimeCapsuleDraft) {
+        keep(draft)
+        isFinished = true
+    }
+
     func finish() {
         guard !isFinished else { return }
         isFinished = true
@@ -65,13 +72,16 @@ final class TimeCapsuleDraftKeeper {
 }
 
 extension View {
-    func keepingTimeCapsuleDraft(_ draft: TimeCapsuleDraft, with keeper: TimeCapsuleDraftKeeper) -> some View {
+    /// `shown`: the letter with what an input method is still composing.
+    func keepingTimeCapsuleDraft(
+        _ draft: TimeCapsuleDraft, with keeper: TimeCapsuleDraftKeeper, shown: (@MainActor () -> TimeCapsuleDraft)? = nil
+    ) -> some View {
         task(id: draft) {
             // A pause in typing, so the app ending costs a second of it.
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
             keeper.keep(draft)
         }
-        .onDisappear { keeper.keep(draft) }
+        .onDisappear { keeper.keep(shown?() ?? draft) }
     }
 }
