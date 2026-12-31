@@ -4,6 +4,12 @@ import Foundation
 import MomentsCore
 import os
 
+extension FriendChapterZone {
+    /// The only place that names the zone for CloudKit
+    /// (`tests/test_friend_chapter_flag.py`).
+    var cloudID: CKRecordZone.ID { CKRecordZone.ID(zoneName: zoneName, ownerName: cloudOwnerName) }
+}
+
 /// The iCloud side of `FriendSender`. Not used by either app yet.
 struct FriendChapterCloudSink: FriendChapterSink {
     /// The file of a picture that was prepared for sending.
@@ -16,7 +22,7 @@ struct FriendChapterCloudSink: FriendChapterSink {
 
     init(container: CKContainer, zone: FriendChapterZone, account: String, pictureFile: @escaping PictureFile) {
         database = zone.database == .privateDatabase ? container.privateCloudDatabase : container.sharedCloudDatabase
-        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: zone.zoneOwnerName)
+        zoneID = zone.cloudID
         self.account = account
         self.pictureFile = pictureFile
     }
@@ -30,10 +36,19 @@ struct FriendChapterCloudSink: FriendChapterSink {
         #if os(iOS)
         try Self.checkPhone([], deleting: names, in: zoneID, account: account)
         #endif
-        return Request(
-            saves: try Self.records(saves, in: zoneID, account: account, pictureFile: pictureFile),
-            deletes: names.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
-        )
+        let records = try Self.records(saves, in: zoneID, account: account, pictureFile: pictureFile)
+        let zoneID = records.first?.recordID.zoneID ?? zoneID
+        let request = Request(saves: records, deletes: names.map { CKRecord.ID(recordName: $0, zoneID: zoneID) })
+        try Self.checkOneZone(request.saves.map(\.recordID) + request.deletes)
+        return request
+    }
+
+    /// CloudKit makes two requests of one that spells the zone's owner in two
+    /// ways, takes one half without the other and still calls the whole a
+    /// success (measured 12-30). Then somebody could get in without their
+    /// record, or stay in with a closed one.
+    nonisolated static func checkOneZone(_ ids: [CKRecord.ID]) throws {
+        guard Set(ids.map(\.zoneID)).count < 2 else { throw FriendSendTrouble.other("zone spelling") }
     }
 
     /// Compiled in both apps, asked only on the iPhone.
@@ -52,8 +67,7 @@ struct FriendChapterCloudSink: FriendChapterSink {
         #if os(iOS)
         try checkPhone(saves, deleting: [], in: zoneID, account: account)
         #endif
-        // The owner of one zone has two spellings. New records take the one of
-        // the old versions, or CloudKit might see two zones and split the request.
+        // New records take the spelling of the old versions (`checkOneZone`).
         let zoneID = saves.lazy.compactMap { save in
             save.systemFields.flatMap(CloudKitRecordCoding.decodeSystemFields)?.recordID.zoneID
         }.first { CloudKitRecordCoding.matchesZone($0, zoneID, currentAccountID: account) } ?? zoneID

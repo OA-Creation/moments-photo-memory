@@ -364,6 +364,24 @@ final class FriendDepartureTests: XCTestCase {
         } catch { XCTAssertEqual(error as? FriendNotLeft, .lookAgain) }
     }
 
+    /// iCloud took only the record: they are still in, so nobody says "done"
+    /// and no photo goes. The next try puts them out.
+    func testHalfARemovalIsNotARemoval() async throws {
+        try await post(anna, photos: 1)
+        server.facts.isAtomic = false
+        let door = door(), view = try await door.look()
+        server.add("_carl")
+        let member = try XCTUnwrap(view.people.members.first { $0.account == anna })
+        let outcome = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(server.members, [anna, ben, "_carl"])
+        XCTAssertEqual(photos(of: anna).count, 1)
+        XCTAssertEqual(try unfinished(starter), [])
+        let next = try await remove(anna)
+        XCTAssertEqual(next, .out)
+        XCTAssertEqual(server.members, [ben, "_carl"])
+    }
+
     func testAnUploadAfterTheRemovalIsRefused() async throws {
         for checksAccess in [true, false] {
             server.facts.accessIsCheckedOnArrival = checksAccess

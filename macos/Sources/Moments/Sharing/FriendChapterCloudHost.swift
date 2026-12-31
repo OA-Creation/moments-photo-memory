@@ -12,9 +12,7 @@ struct FriendChapterCloudHost: FriendChapterHost {
 
     init(container: CKContainer, zone: FriendChapterZone, account: String) {
         database = container.privateCloudDatabase
-        // The starter's own zone, whoever is signed in: with an account's
-        // name in it, CloudKit could take it for somebody else's.
-        zoneID = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: CKCurrentUserDefaultName)
+        zoneID = zone.cloudID
         self.account = account
         sink = FriendChapterCloudSink(container: container, zone: zone, account: account, pictureFile: { _ in nil })
     }
