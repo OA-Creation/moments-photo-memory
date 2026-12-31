@@ -210,12 +210,7 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
     /// removed before: being in after it takes a yes. Any other record that
     /// is there, however old, is never touched.
     public func admitMembers(seen view: View) async throws -> FriendDoorOutcome {
-        let chapter = view.chapter.reading
-        let saves = Set(view.people.members.filter(\.isIn).compactMap(\.account)).sorted().compactMap { person -> FriendSave? in
-            guard person != account, person != FriendWriting.currentUser else { return nil }
-            if let state = chapter.writers[person]?.state, state != .closed(.removed) { return nil }
-            return try? admission(of: person, in: view.chapter).1
-        }
+        let saves = admissions(in: view)
         guard !saves.isEmpty else { return .done }
         // The list was read before the records: a removal in between would
         // look like a yes after it.
@@ -223,6 +218,17 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         let request = try cloud.request(saves)
         try await beforeSending()
         return await answer(to: request, for: saves.map(\.name))
+    }
+
+    /// Whether `admitMembers` has anything to do.
+    func hasToAdmit(in view: View) -> Bool { !admissions(in: view).isEmpty }
+
+    private func admissions(in view: View) -> [FriendSave] {
+        Set(view.people.members.filter(\.isIn).compactMap(\.account)).sorted().compactMap { person -> FriendSave? in
+            guard person != account, person != FriendWriting.currentUser else { return nil }
+            if let state = view.chapter.reading.writers[person]?.state, state != .closed(.removed) { return nil }
+            return try? admission(of: person, in: view.chapter).1
+        }
     }
 
     /// Finds out what became of an approval that is still in the journal.

@@ -813,6 +813,48 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertNil(model.writing?.removedMeanwhile(mine))
     }
 
+    /// p22, p39: the starter may take out what somebody else added.
+    func testTheStarterTakesOutOthersWordsAndPhotos() async throws {
+        let theirs = try await addPhoto(by: anna)
+        try await elsewhere(anna, "About the chapter", .newInChapter)
+        try await elsewhere(anna, "Under it", .newUnder(theirs))
+        let guest = await open()
+        let start = try XCTUnwrap(guest.page?.pictures.first { $0.photo == photo })
+        XCTAssertFalse(guest.writing!.mayTakeOut(start), "Only the starter")
+        let model = await open(starter)
+        let words = try XCTUnwrap(model.page?.opening.first)
+        XCTAssertFalse(model.writing!.mayEdit(words))
+        XCTAssertTrue(model.writing!.mayTakeOut(words))
+        XCTAssertFalse(guest.writing!.mayTakeOut(words))
+        model.writing?.takeOut(words.id)
+        await rest(model)
+        XCTAssertEqual(texts(model), ["Under it"])
+        XCTAssertEqual(try self.words("phone", starter).contents().entries, [], "Not this person's words: no copy")
+        XCTAssertTrue(model.writing!.mayTakeOut(try XCTUnwrap(model.page?.pictures.first { $0.photo == theirs })))
+        model.writing?.takeOut(theirs.name)
+        await rest(model)
+        XCTAssertEqual(model.page?.pictures.map(\.photo), [photo])
+        XCTAssertEqual(texts(model), ["Under it"])
+        XCTAssertNil(model.writing?.trouble)
+    }
+
+    /// Their writer changed them after the starter's page was read.
+    func testOthersWordsThatChangedAreShownFirst() async throws {
+        try await elsewhere(anna, "Old", .newInChapter)
+        let model = await open(starter)
+        let words = try XCTUnwrap(model.page?.opening.first)
+        try await elsewhere(anna, "New", .edit(words.id))
+        model.writing?.takeOut(words.id)
+        await rest(model)
+        XCTAssertNotNil(model.writing?.trouble)
+        XCTAssertEqual(texts(model), ["New"])
+        let there = try await onServer()
+        XCTAssertEqual(there, ["New"])
+        model.writing?.takeOut(words.id)
+        await rest(model)
+        XCTAssertEqual(texts(model), [])
+    }
+
     func testAPhotoThatMayStillBeThereIsNotCalledRemoved() async throws {
         let mine = try await addPhoto(by: anna)
         var model = await open()

@@ -174,9 +174,18 @@ public final class FriendWritingModel: MyWritingPage {
             && !unsent.contains { $0.sentAs == words.id && $0.state == .unanswered }
     }
 
+    /// One's own photo, or anybody's for whoever started the chapter.
     public func mayTakeOut(_ photo: FriendChapterPage.Photo) -> Bool {
-        photo.look == .picture && photo.addedBy == .me && mayDelete
+        photo.look == .picture && (photo.addedBy == .me || isStarter) && mayDelete
     }
+
+    /// What somebody else wrote, for whoever started the chapter. Their own
+    /// words are deleted in the field.
+    public func mayTakeOut(_ words: FriendChapterPage.Words) -> Bool {
+        words.writer != .me && isStarter && mayDelete && page?.reading?.entries.contains { $0.name == words.id } == true
+    }
+
+    private var isStarter: Bool { sender.zone.database == .privateDatabase && page?.reading?.starter == sender.account }
 
     // MARK: Following the chapter
 
@@ -536,7 +545,8 @@ public final class FriendWritingModel: MyWritingPage {
 
     // MARK: Taking out
 
-    /// One's own photo, or one's own words, after the person confirmed it.
+    /// One's own photo or words, or anybody's for whoever started the
+    /// chapter, after the person confirmed it.
     /// Others' words under the photo stay. This tries once: if it doesn't get
     /// there, trying again is the person's new decision.
     public func takeOut(_ name: String) { takeOut(name, with: tried?.name == name ? tried?.typed : nil) }
@@ -545,10 +555,11 @@ public final class FriendWritingModel: MyWritingPage {
     func takeOut(_ name: String, with typed: MyWriting.Entry?) {
         guard isOpen, deletion == nil || trouble?.name == name, noted?.subtracting([name]).isEmpty != false else { return }
         tried = (name, typed)
+        let shown = page?.reading?.entries.first { $0.name == name && $0.writer != sender.account }?.text
         writing.setDeletion(MyWritingDeletion(name: name, typed: typed), in: zoneName)
         load()
         // It goes on if the page closes.
-        run(untilDone: true) { await self.takeOutNow(name, typed: typed) }
+        run(untilDone: true) { await self.takeOutNow(name, typed: typed, shown: shown) }
     }
 
     /// "Cancel" where it says that this may not have been taken out, or the
@@ -570,7 +581,8 @@ public final class FriendWritingModel: MyWritingPage {
         return outcome
     }
 
-    private func deleteOnce(_ name: String) async throws -> FriendTakeOutOutcome {
+    /// - Parameter shown: somebody else's words as the starter saw them.
+    private func deleteOnce(_ name: String, shown: String?) async throws -> FriendTakeOutOutcome {
         // An earlier try may have got there.
         for note in try sender.notes() where note.targets.contains(name) {
             // Another page may have looked first: then this one's read decides.
@@ -581,6 +593,8 @@ public final class FriendWritingModel: MyWritingPage {
         await finish(try sender.notes().filter { $0.kind == .post && $0.words.contains { $0.record == name } })
         let seen = try await sender.read()
         guard seen.reading.names.contains(name) else { return .takenOut }
+        // Changed meanwhile: the page shows them first.
+        if let shown, seen.reading.entries.first(where: { $0.name == name })?.text != shown { throw FriendNotTakenOut.notThere }
         try keepCopies(of: [name], in: seen.reading)
         return try await sender.takeOut([name], seen: seen)
     }
@@ -598,10 +612,10 @@ public final class FriendWritingModel: MyWritingPage {
         }
     }
 
-    private func takeOutNow(_ name: String, typed: MyWriting.Entry?) async {
+    private func takeOutNow(_ name: String, typed: MyWriting.Entry?, shown: String?) async {
         var failed: Trouble?
         do {
-            switch try await deleteOnce(name) {
+            switch try await deleteOnce(name, shown: shown) {
             case .takenOut:
                 writing.tellPages(gone: [name])
                 // With the words, the change of them that was in the field. Not
