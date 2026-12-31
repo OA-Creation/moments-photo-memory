@@ -3,13 +3,15 @@ import XCTest
 /// A made-up chapter that somebody else started (`FriendEndDemo`): who is in
 /// it, leaving it, and what is asked after going in again. No iCloud.
 final class FriendLeaveUITests: PhoneUITestCase {
-    private func read(_ end: String) {
+    /// - Parameter first: what can be reached first; a card over the page
+    ///   hides the page behind it.
+    private func read(_ end: String, first: String = "friends.read.range") {
         launch(scenario: "empty", language: "zh-Hans", more: [
             "-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", "whole", "-MomentsFriendEndDemo", end,
         ])
         XCTAssertTrue(openTab("tab.chapters"), "No Chapters tab")
         expect("friends.card", "The chapter is not on the list").tap()
-        expect("friends.read.range", "It was not read")
+        expect(first, "It was not read")
     }
 
     private func any(_ identifier: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: identifier).firstMatch }
@@ -79,12 +81,12 @@ final class FriendLeaveUITests: PhoneUITestCase {
 
     /// p46.
     func testPhotosFromBefore() {
-        read("cameBack")
+        read("cameBack", first: "friends.stay.keep")
         XCTAssertTrue(app.staticTexts["你以前加的 2 张照片，还留着吗？"].waitForExistence(timeout: timeout), "It does not ask")
         expect("friends.stay.keep", "No way to keep them").tap()
         XCTAssertTrue(any("friends.stay.keep").waitForNonExistence(timeout: timeout))
-        XCTAssertTrue(saying("friends.read.range", "16 张").exists, "Keeping took some out")
-        read("cameBack")
+        XCTAssertTrue(saying("friends.read.range", "16 张").waitForExistence(timeout: timeout), "Keeping took some out")
+        read("cameBack", first: "friends.stay.keep")
         expect("friends.stay.remove", "No way to remove them").tap()
         XCTAssertTrue(saying("friends.read.range", "14 张").waitForExistence(timeout: timeout), "They are still there")
         XCTAssertFalse(any("friends.stay.card").exists)

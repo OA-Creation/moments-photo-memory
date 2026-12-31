@@ -72,12 +72,27 @@ final class FriendMyWordsUITests: PhoneUITestCase {
         start("some")
         openFromThePeople()
         expect("friends.mine.save", "No way to save").tap()
-        let browser: XCUIElement = app.otherElements["Browse View (File Picker)"].firstMatch
-        let cancel: XCUIElement = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
-        XCTAssertTrue(browser.waitForExistence(timeout: timeout) || cancel.waitForExistence(timeout: timeout), "It does not ask where")
-        cancel.tap()
+        // The system's page, in the language of the simulator. Its other
+        // buttons differ between versions of iOS.
+        let save: XCUIElement = app.buttons.matching(NSPredicate(format: "label IN %@", ["保存", "存储", "Save", "Sichern"])).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: timeout), "It does not ask where")
+        let name: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", "我写过的字.", "我写过的字.")).firstMatch
+        let plainName: XCUIElement = app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", "我写过的字")).firstMatch
+        XCTAssertTrue(plainName.waitForExistence(timeout: timeout) || name.exists, "The file has no name")
+        let cancel: XCUIElement = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel", "Abbrechen"])).firstMatch
+        if cancel.exists { cancel.tap() } else {
+            // Pulled down by its top, as any page of the system.
+            let window: XCUIElement = app.windows.firstMatch
+            let top: CGFloat = (save.frame.midY - window.frame.minY) / window.frame.height
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: top))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        }
+        XCTAssertTrue(save.waitForNonExistence(timeout: timeout), "The system's page stays")
         expect("friends.mine.footnote", "The page went, too")
         XCTAssertFalse(any("friends.mine.notice").exists, "Cancelling is no trouble")
+        XCTAssertTrue(app.staticTexts["下次带上我。"].exists && app.staticTexts["竹子比我想的高好多。"].exists, "Something went")
+        XCTAssertTrue(any("friends.mine.save").isEnabled, "It can't be tried again")
     }
 
     /// p29: the way there when the chapter is gone, and no way back into it.
