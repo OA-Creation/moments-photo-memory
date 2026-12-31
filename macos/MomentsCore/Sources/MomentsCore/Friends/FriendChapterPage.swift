@@ -204,7 +204,7 @@ public struct FriendChapterPage: Equatable, Sendable {
         return newer ? .newerVersion : .nothing
     }
 
-    private static func date(_ time: FriendPhotoTime) -> Date? {
+    static func date(_ time: FriendPhotoTime) -> Date? {
         guard case .taken(let text) = time, text.count == 15 else { return nil }
         func number(_ from: Int, _ length: Int) -> Int? { Int(text.dropFirst(from).prefix(length)) }
         return calendar.date(from: DateComponents(

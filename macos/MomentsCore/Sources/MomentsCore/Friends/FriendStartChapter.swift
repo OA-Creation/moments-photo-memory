@@ -81,6 +81,13 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
         return last
     }
 
+    /// For a start that was interrupted, from the list of chapters. That says
+    /// nothing about photos that aren't there, so the chapter does.
+    public func finishInterrupted() async {
+        guard let notes = try? journal.contents().actions.filter({ $0.zone == zone && $0.kind == .post }) else { return }
+        for note in notes { sender.writing.remember(await sender.finish(note), of: note) }
+    }
+
     public func link() async -> URL? { await findLink(zone) }
 }
 

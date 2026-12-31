@@ -69,6 +69,10 @@ public final class FriendReadingModel {
     public private(set) var isForgotten = false
     /// Goes up when pictures that failed are worth another try.
     public private(set) var attempt = 0
+    /// "Add photos…" while its page is open.
+    public private(set) var adding: FriendAddFlow?
+    /// The first of the photos that were just added, to show it.
+    public private(set) var arrived: FriendPhotoID?
     private var failed: Set<FriendPhotoID> = []
     private var trouble: Note?
     @ObservationIgnored private var gone: Set<String> = []
@@ -117,6 +121,9 @@ public final class FriendReadingModel {
             failed = []
         }
         guard isOpen else { return }
+        let flow = adding
+        adding = nil
+        flow?.close()
         writing?.close()
         isOpen = false
         isReading = false
@@ -205,6 +212,32 @@ public final class FriendReadingModel {
     }
 
     var reading: FriendChapterReading? { seen?.reading }
+
+    // MARK: Adding photos
+
+    /// The person picked this many photos. Their copies are made at once;
+    /// nothing is sent before they say so.
+    public func startAdding(_ count: Int, tools: FriendAddTools) {
+        guard isOpen, !isGone, adding == nil, count > 0, let writing else { return }
+        let flow = FriendAddFlow(count: count, tools: tools, chapter: self, writing: writing)
+        adding = flow
+        Task { await flow.prepare() }
+    }
+
+    /// The page of `flow` went away, however that came.
+    public func closeAdding(_ flow: FriendAddFlow) {
+        flow.close()
+        guard adding === flow else { return }
+        adding = nil
+        if let first = flow.first { arrived = first }
+        writing?.load()
+    }
+
+    /// iCloud confirmed them: shown at once, and the next read decides.
+    func landed(_ photos: [FriendPhotoID]) {
+        writing?.hidePhotoNotice()
+        showAgain { reading in photos.reduce(reading) { $0.with(photo: $1) } }
+    }
 
     /// The person's own unsent words while the chapter can't be read and
     /// wasn't since the app began, so there is no place to show them at.

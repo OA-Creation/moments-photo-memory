@@ -195,6 +195,14 @@ public struct FriendChapterReading: Equatable, Sendable {
         return next
     }
 
+    /// With this person's new photo as iCloud confirmed it, until the next read.
+    func with(photo id: FriendPhotoID) -> FriendChapterReading {
+        guard state(of: id) == .removed else { return self }
+        var next = self
+        next.photos.append(Photo(id: id, writer: me, picture: nil))
+        return next
+    }
+
     /// Without photos and entries that are surely gone.
     func without(_ names: Set<String>) -> FriendChapterReading {
         var next = self

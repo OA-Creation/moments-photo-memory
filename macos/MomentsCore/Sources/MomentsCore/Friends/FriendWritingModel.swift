@@ -98,6 +98,11 @@ public final class FriendWritingModel: MyWritingPage {
     @ObservationIgnored let sender: any FriendContributing
     @ObservationIgnored weak var page: FriendReadingModel?
     @ObservationIgnored private(set) var isOpen = true
+    /// How many photos may be in the chapter, or not; nil while the notes
+    /// can't be read.
+    private(set) var openPhotos: Int?
+    /// What may have gone out before the page was opened was looked after.
+    private(set) var hasLooked = false
     @ObservationIgnored private var isSettled = false
     @ObservationIgnored private var isLooking = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -198,6 +203,7 @@ public final class FriendWritingModel: MyWritingPage {
     private func loadHere(isRead: Bool) {
         guard isOpen, let notes = try? sender.notes() else { return }
         noted = Set(notes.flatMap(\.targets))
+        openPhotos = notes.reduce(0) { $0 + ($1.kind == .post ? $1.photoNames.count : 0) }
         guard let entries = try? writing.contents().entries else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
@@ -311,6 +317,7 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     private func settle() async {
+        defer { hasLooked = true }
         guard let notes = try? sender.notes(), !notes.isEmpty else { return }
         isLooking = true
         defer { isLooking = false }
@@ -324,14 +331,23 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     /// Finds out about them. Sends no words.
-    private func finish(_ notes: [FriendAction]) async {
+    /// - Returns: what became of the last one with photos.
+    @discardableResult
+    func finish(_ notes: [FriendAction]) async -> FriendPostOutcome? {
+        var photos: FriendPostOutcome?
         for note in notes where !Task.isCancelled {
             guard note.kind == .post else {
                 _ = await look(after: note)
                 continue
             }
-            if case .added(let notThereNow) = await sender.finish(note) { found(note.words.filter { !notThereNow.contains($0.record) }) }
+            let outcome = await sender.finish(note)
+            if case .added(let notThereNow) = outcome { found(note.words.filter { !notThereNow.contains($0.record) }) }
+            guard !note.photoNames.isEmpty else { continue }
+            photos = outcome
+            // An open page of theirs tells it itself.
+            if page?.adding == nil { writing.remember(outcome, of: note) }
         }
+        return photos
     }
 
     /// The page may not be read again right now, and must not call them
@@ -358,7 +374,9 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     /// The person asks what became of it.
-    public func check(_ words: Unsent) async {
+    public func check(_ words: Unsent) async { await check() }
+
+    public func check() async {
         await run {
             await self.finish((try? self.sender.notes())?.filter { $0.kind == .post } ?? [])
             self.load()

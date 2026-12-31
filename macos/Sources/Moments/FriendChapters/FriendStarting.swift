@@ -143,7 +143,7 @@ final class FriendStarting {
     /// Finds out what became of it. Nothing goes on by itself.
     func check(_ start: FriendInterruptedStart) async {
         guard let chapter = chapter(start.zone) else { return }
-        if start.isEmpty { _ = await chapter.look() } else { _ = await chapter.finish() }
+        if start.isEmpty { _ = await chapter.look() } else { await chapter.finishInterrupted() }
         await refresh()
     }
 

@@ -205,6 +205,12 @@ public final class MyWriting {
         memory.deletions[folder.appendingPathComponent(chapterID)] = deletion
     }
 
+    func photosNotAdded(in chapterID: String) -> FriendPhotosNotAdded? { memory.photosNotAdded[folder.appendingPathComponent(chapterID)] }
+
+    func setPhotosNotAdded(_ photos: FriendPhotosNotAdded?, in chapterID: String) {
+        memory.photosNotAdded[folder.appendingPathComponent(chapterID)] = photos
+    }
+
     func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
 
     /// In a field of any page: no other may open it, or the same words could
@@ -488,6 +494,7 @@ public final class MyWritingMemory {
     fileprivate var refused: Set<URL> = []
     @ObservationIgnored fileprivate var pages: [Page] = []
     fileprivate var deletions: [URL: MyWritingDeletion] = [:]
+    fileprivate var photosNotAdded: [URL: FriendPhotosNotAdded] = [:]
 
     public init() {}
 
