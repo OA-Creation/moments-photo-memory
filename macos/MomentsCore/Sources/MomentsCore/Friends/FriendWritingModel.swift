@@ -166,7 +166,7 @@ public final class FriendWritingModel {
         let reading = page?.reading
         var found: [Unsent] = []
         // Those in a field on the page are seen there.
-        for entry in contents.entries.reversed() where !fields.contains(where: { $0.isInline && $0.entryID == entry.id }) {
+        for entry in contents.entries.reversed() where !fields.contains(where: { $0.isInline && !$0.isLeft && $0.entryID == entry.id }) {
             guard let shown = unsent(entry, open: open, in: reading) else { continue }
             if settled(shown, entry, in: reading) { continue }
             found.append(shown)
@@ -187,6 +187,11 @@ public final class FriendWritingModel {
         }
         if let last, last.outcome == .notKnown, open.contains(last.id) {
             return last.isBrought == true ? nil : words(.unanswered, last.text, last.place, last.record, last.replacing)
+        }
+        // Its field is closed, and the words are still on their way.
+        if fields.contains(where: { $0.isLeft && $0.entryID == entry.id }) {
+            if let draft = entry.draft { return words(.unanswered, draft.text, draft.place, draft.record, draft.replacing) }
+            if let last { return words(.unanswered, last.text, last.place, last.record, last.replacing) }
         }
         let isOpenEnd = Self.isOpenEnd(last)
         let state: Unsent.State = last?.outcome == .notKnown ? .notThere : .notAdded
@@ -238,7 +243,25 @@ public final class FriendWritingModel {
     /// Finds out about them. Sends no words.
     private func finish(_ notes: [FriendAction]) async {
         for note in notes where !Task.isCancelled {
-            if note.kind == .post { _ = await sender.finish(note) } else { _ = await sender.finishTakingOut(note) }
+            guard note.kind == .post else {
+                _ = await sender.finishTakingOut(note)
+                continue
+            }
+            if case .added(let notThereNow) = await sender.finish(note) { found(note.words.filter { !notThereNow.contains($0.record) }) }
+        }
+    }
+
+    /// The page may not be read again right now, and must not call them
+    /// not added until then.
+    private func found(_ words: [FriendAction.Words]) {
+        guard let reading = page?.reading, let entries = try? writing.contents().entries else { return }
+        for words in words where !reading.names.contains(words.record) {
+            guard let sent = entries.first(where: { $0.id == words.entryID })?.submissions.first(where: { $0.id == words.submissionID })
+            else { continue }
+            landed(.init(
+                name: words.record, writer: sender.account, text: sent.text,
+                place: sent.place.photoID.flatMap(FriendPhotoID.init(name:)).map { .photo($0) } ?? .chapter, created: sent.writtenAt
+            ))
         }
     }
 

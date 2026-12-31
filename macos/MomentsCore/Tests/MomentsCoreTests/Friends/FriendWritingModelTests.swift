@@ -15,6 +15,7 @@ final class FriendWritingModelTests: XCTestCase {
     private var cloud: FriendTestCloud!
     private var senders: [String: FriendSender<FriendTestCloud, FriendTestCloud>] = [:]
     private var isDiskFull = false
+    private var isPageOffline = false
     private var photo: FriendPhotoID!
 
     override func setUp() async throws {
@@ -70,7 +71,10 @@ final class FriendWritingModelTests: XCTestCase {
         let model = FriendReadingModel(
             card: FriendShelfCard(zone: zone(person), title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false),
             tools: FriendReadingTools(
-                read: { try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
+                read: {
+                    if self.isPageOffline { throw FriendReadFailure.wait(seconds: 0) }
+                    return try await sender.read().reading
+                }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
             )
         )
         await model.refresh()
@@ -408,6 +412,89 @@ final class FriendWritingModelTests: XCTestCase {
         await rest(model)
         let there = try await onServer()
         XCTAssertEqual(there, ["Once"])
+    }
+
+    /// They got there, but the look what became of them met a full iCloud.
+    private func addedUnknown(_ text: String, in field: FriendWordsEditor) async {
+        cloud.deliveries = [.answerLost]
+        cloud.meanwhile = { [server] in server?.isStorageFull = true }
+        field.text = text
+        await field.send()?.value
+        cloud.meanwhile = {}
+        XCTAssertEqual(field.stage, .full(.unanswered))
+    }
+
+    func testWordsThatGotThereDoNotComeBackIntoTheField() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        for isInline in [true, false] {
+            server.isStorageFull = false
+            if !isInline { writing.write(at: photo) }
+            let field = try isInline ? writing.newWords(at: photo) : XCTUnwrap(writing.editor)
+            await addedUnknown("Big \(isInline)", in: field)
+            // The app goes to the background, or the person presses Close.
+            XCTAssertTrue(field.keep())
+            server.isStorageFull = false
+            await field.check()
+            await rest(model)
+            XCTAssertTrue(field.isDone)
+            XCTAssertEqual(try kept().compactMap(\.draft), [])
+            XCTAssertEqual(writing.newWords(at: photo).text, "")
+        }
+        XCTAssertEqual(texts(model), ["Big true", "Big false"])
+    }
+
+    func testALastCorrectionStaysWhenICloudIsFull() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        for answer in [FriendTestServer.Delivery.now, .answerLost] {
+            let field = writing.newWords(at: photo)
+            field.text = "See you tomorow"
+            cloud.deliveries = [answer]
+            if case .now = answer { server.isStorageFull = true }
+            cloud.beforeSend = { field.text = "See you tomorrow" }
+            cloud.meanwhile = { [server] in server?.isStorageFull = true }
+            await field.send()?.value
+            guard case .full = field.stage else { return XCTFail("\(field.stage)") }
+            field.leave()
+            cloud.beforeSend = {}
+            cloud.meanwhile = {}
+            XCTAssertTrue(try kept().contains { $0.draft?.text == "See you tomorrow" })
+            server.isStorageFull = false
+            if let words = writing.unsent.first { await writing.check(words) }
+            for entry in try kept() { try sender(anna).writing.discardDraft(id: entry.id) }
+        }
+    }
+
+    /// The look says that they are there, and then the page can't be read.
+    func testACorrectionOfWordsThatGotThereIsNotCalledNotAdded() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let editor = try XCTUnwrap(writing.editor)
+        editor.text = "See you tomorow"
+        cloud.deliveries = [.answerLost]
+        cloud.beforeSend = { editor.text = "See you tomorrow" }
+        cloud.meanwhile = { [server] in server?.isReachable = false }
+        await editor.send()?.value
+        await rest(model)
+        cloud.beforeSend = {}
+        cloud.meanwhile = {}
+        server.isReachable = true
+        isPageOffline = true
+        await writing.check(try XCTUnwrap(writing.unsent.first))
+        XCTAssertEqual(writing.unsent, [])
+    }
+
+    func testWordsOnTheirWayWithoutAFieldAreSeen() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo)
+        field.text = "On their way"
+        cloud.meanwhile = {
+            field.leave(stopsSending: false)
+            XCTAssertEqual(writing.unsent.map(\.state), [.unanswered])
+            XCTAssertTrue(writing.unsent.allSatisfy(writing.isBusy))
+        }
+        await field.send()?.value
+        await rest(model)
+        XCTAssertEqual(writing.unsent, [])
     }
 
     /// The next photo came while the words were on their way.

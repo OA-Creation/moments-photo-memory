@@ -40,7 +40,7 @@ public final class FriendWordsEditor: Identifiable {
     private var sent = ""
     private let model: FriendWritingModel
     /// Closed while its words were on their way.
-    private var isLeft = false
+    private(set) var isLeft = false
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var sending: Task<Void, Never>?
 
@@ -94,6 +94,13 @@ public final class FriendWordsEditor: Identifiable {
         stopSaving()
         guard !isDone, stage != .sending, !isBlank, isKept || !isUnchanged else { return true }
         do {
+            if case .full(let state) = stage {
+                // As they were sent they are kept already. A draft of the same
+                // would come back once they are found in the chapter.
+                try state == .unanswered ? keepLateUnanswered() : keepLate(replacing: original, of: record)
+                isNotKept = false
+                return true
+            }
             try model.writing.keepDraft(text, id: entryID, place: place, record: record, replacing: original)
             isKept = true
             isNotKept = false
@@ -117,11 +124,10 @@ public final class FriendWordsEditor: Identifiable {
         isLeft = true
         if stage == .sending {
             if stopsSending { sending?.cancel() }
+            model.load()
             return
         }
-        if case .full = stage {
-            // Kept as they were sent.
-        } else if isBlank || isUnchanged {
+        if stage == .writing, isBlank || isUnchanged {
             if isKept { letGo() }
         } else if !keep() {
             model.hold(self)
@@ -288,7 +294,7 @@ public final class FriendWordsEditor: Identifiable {
         switch outcome {
         case .added(let notThereNow):
             if let record = kept?.submissions.last?.record, !notThereNow.contains(record) {
-                keepLate(replacing: sent, of: record)
+                try? keepLate(replacing: sent, of: record)
                 model.landed(.init(
                     name: record, writer: model.sender.account, text: sent, place: photo.map { .photo($0) } ?? .chapter,
                     created: model.page?.reading?.entries.first { $0.name == record }?.created ?? Date()
@@ -304,7 +310,7 @@ public final class FriendWordsEditor: Identifiable {
                 stage = .compare(inChapter: now)
                 keep()
             } else {
-                keepLate(replacing: original, of: record)
+                try? keepLate(replacing: original, of: record)
                 await over()
             }
         case .notKnown(_, let why):
@@ -312,25 +318,25 @@ public final class FriendWordsEditor: Identifiable {
                 stage = .full(.unanswered)
                 model.load()
             } else {
-                keepLateUnanswered()
+                try? keepLateUnanswered()
                 await over()
             }
         case .outdated:
-            keepLateUnanswered()
+            try? keepLateUnanswered()
             end()
         }
     }
 
     /// What an input method finished after the words had gone out.
-    private func keepLate(replacing: String?, of record: String?) {
+    private func keepLate(replacing: String?, of record: String?) throws {
         guard text != sent else { return }
-        try? model.writing.keepDraft(text, id: entryID, place: place, record: record, replacing: replacing)
+        try model.writing.keepDraft(text, id: entryID, place: place, record: record, replacing: replacing)
     }
 
     /// It would replace the words that may be there.
-    private func keepLateUnanswered() {
-        guard let record = kept?.submissions.last?.record else { return keepLate(replacing: original, of: record) }
-        keepLate(replacing: sent, of: record)
+    private func keepLateUnanswered() throws {
+        guard let record = kept?.submissions.last?.record else { return try keepLate(replacing: original, of: record) }
+        try keepLate(replacing: sent, of: record)
     }
 
     private func changedElsewhere() async -> String? {
@@ -341,7 +347,7 @@ public final class FriendWordsEditor: Identifiable {
 
     /// Nothing was sent. The page shows the words as not added.
     private func notAdded() async {
-        keepLate(replacing: original, of: record)
+        try? keepLate(replacing: original, of: record)
         try? model.writing.keepUnsent(id: entryID, isSetAside: false)
         await over()
     }
