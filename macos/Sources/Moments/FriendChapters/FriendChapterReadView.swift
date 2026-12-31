@@ -6,7 +6,7 @@ import SwiftUI
 /// missing, gone or offline as on the iPhone): its cover, the words about
 /// all of it, then a grid of photos for each day, each with who added it and
 /// what everybody wrote, where this person writes and adds photos, too.
-/// People come with their own page.
+/// Whoever started it has its people at the top right (`FriendPeopleButton`).
 struct FriendChapterReadView: View {
     let model: FriendReadingModel
     private let host = FriendChaptersHost.shared
@@ -36,6 +36,7 @@ struct FriendChapterReadView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     cover
                     if let note { noteCard(note) }
+                    if let people = model.people { FriendPeopleCards(people: people, isOnPage: true) }
                     if let notice = model.writing?.photoNotice { photoNotice(notice) }
                     if let page = model.page {
                         ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
@@ -76,6 +77,12 @@ struct FriendChapterReadView: View {
         .navigationTitle(model.isForgotten ? String(localized: "Chapters") : model.title)
         .navigationSubtitle("")
         .friendWriting(model, isOverPhoto: false)
+        .toolbar {
+            if let people = model.people, host.isShown, !model.isForgotten {
+                ToolbarItem(placement: .primaryAction) { FriendPeopleButton(people: people, before: model.card.people.count) }
+            }
+        }
+        .friendPeopleQuestion(model.people)
         .sheet(item: $opened) { (photo: FriendOpenedPhoto) in
             FriendPhotoSheet(model: model, first: photo.id, size: Self.sheetSize(in: pageSize)) { opened = nil }
         }
@@ -236,7 +243,8 @@ struct FriendChapterReadView: View {
     private func wordsRow(_ words: FriendChapterPage.Words) -> some View {
         FriendWordsRow(
             words: words, faceSide: 28, nameFont: .caption,
-            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
+            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
+            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
         )
     }
 

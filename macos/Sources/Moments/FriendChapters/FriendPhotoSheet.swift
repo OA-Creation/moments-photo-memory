@@ -99,7 +99,8 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
                     ForEach(shown?.words ?? []) { (words: FriendChapterPage.Words) in
                         FriendWordsRow(
                             words: words, faceSide: 28, nameFont: .caption,
-                            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
+                            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil,
+                            onTakeOut: model.writing?.mayTakeOut(words) == true ? { model.writing?.takeOut(words.id) } : nil
                         )
                     }
                     if let writing = model.writing, let id = shown?.photo {
@@ -114,7 +115,7 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let writing = model.writing, let shown, shown.addedBy == .me { remove(writing, shown) }
+            if let writing = model.writing, let shown, writing.canTakeOut(shown) { remove(writing, shown) }
         }
         .padding(20)
     }

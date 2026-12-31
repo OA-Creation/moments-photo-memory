@@ -54,7 +54,8 @@ extension FriendShelfCloudKit {
 
     /// One page's way to its chapter, with a reader of its own.
     func readingTools(
-        for zone: FriendChapterZone, account: String, files: FriendPictureFiles, sender: (any FriendContributing)?
+        for zone: FriendChapterZone, account: String, files: FriendPictureFiles, sender: (any FriendContributing)?,
+        people: FriendPeopleModel?
     ) -> FriendReadingTools {
         let reader = FriendChapterReader(zone: zone, account: account, source: source(of: zone))
         let pictures: FriendCoverFiles = files.pictures(of: zone)
@@ -66,7 +67,8 @@ extension FriendShelfCloudKit {
             },
             keepOnly: { (photos: Set<FriendPhotoID>) in pictures.keepPhotos(photos) },
             close: { reader.close() },
-            sender: sender
+            sender: sender,
+            people: people
         )
     }
 }

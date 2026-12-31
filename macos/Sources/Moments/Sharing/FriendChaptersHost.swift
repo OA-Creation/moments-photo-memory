@@ -57,6 +57,8 @@ final class FriendChaptersHost {
     /// One for a chapter in the whole app, or one page would settle what
     /// another is still sending.
     @ObservationIgnored private var senders: [FriendChapterZone: Sender] = [:]
+    /// The same for the people of a chapter that this person started.
+    @ObservationIgnored private var people: [FriendChapterZone: FriendPeopleModel] = [:]
     @ObservationIgnored private(set) var signedIn: Account?
     /// Somebody else, or nobody, is signed in now.
     @ObservationIgnored var accountChanged: () -> Void = {}
@@ -156,6 +158,8 @@ final class FriendChaptersHost {
         signedIn?.journal.close()
         signedIn?.writing.close()
         senders = [:]
+        for model in people.values { model.close() }
+        people = [:]
         account = accountID
         notes = nil
         signedIn = nil
@@ -175,7 +179,10 @@ final class FriendChaptersHost {
         use(
             Self.tools(cloud: cloud, account: now.id, notes: notes, journal: journal, pictures: pictures),
             reading: { [weak self] (zone: FriendChapterZone) -> FriendReadingTools in
-                cloud.readingTools(for: zone, account: now.id, files: pictures, sender: self?.sender(of: zone, for: account))
+                cloud.readingTools(
+                    for: zone, account: now.id, files: pictures, sender: self?.sender(of: zone, for: account),
+                    people: self?.people(of: zone, for: account)
+                )
             }
         )
     }
@@ -194,6 +201,24 @@ final class FriendChaptersHost {
         )
         senders[zone] = sender
         return sender
+    }
+
+    /// Nil in a chapter that somebody else started.
+    private func people(of zone: FriendChapterZone, for account: Account) -> FriendPeopleModel? {
+        guard zone.database == .privateDatabase, let signedIn, signedIn.journal === account.journal else { return nil }
+        if let known = people[zone] { return known }
+        let container: CKContainer = account.container
+        let shelf = FriendShelfCloudKit(container: container)
+        let door = FriendStarterCloudDoor(
+            zone: zone, account: account.id, journal: account.journal, source: shelf.source(of: zone),
+            cloud: FriendDoorCloudKit(container: container, zone: zone, account: account.id),
+            sink: FriendChapterCloudSink(container: container, zone: zone, account: account.id) { (_: SyncAssetRef) -> URL? in nil }
+        )
+        let model = FriendPeopleModel(zone: zone, account: account.id, door: door, writing: account.writing) { () async -> URL? in
+            try? await shelf.share(of: zone).link?.url
+        }
+        people[zone] = model
+        return model
     }
 
     private static func tools(

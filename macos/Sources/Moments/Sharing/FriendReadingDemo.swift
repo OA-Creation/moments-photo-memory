@@ -43,13 +43,17 @@ final class FriendReadingDemo {
     private let zone: FriendChapterZone
     private let cloud: FriendWritingDemo
     private let reader: FriendChapterReader<FriendWritingDemo>
+    private let journal: FriendJournal
     private let sender: FriendSender<FriendWritingDemo, FriendWritingDemo>
     private var records: [FriendStoredRecord] = []
     /// By name of the photo.
     private var pictures: [String: Int] = [:]
     private var lost: FriendPhotoID?
+    /// Only in the chapter that I started.
+    private var people: FriendPeopleModel?
 
-    init(_ state: String?, zone: FriendChapterZone) {
+    /// - Parameter people: what `FriendPeopleDemo` shows, in a chapter of mine.
+    init(_ state: String?, zone: FriendChapterZone, people: String? = nil) {
         let state: State = state.flatMap(State.init) ?? .whole
         self.state = state
         self.zone = zone
@@ -57,14 +61,33 @@ final class FriendReadingDemo {
         self.cloud = cloud
         reader = FriendChapterReader(zone: zone, account: "_me", source: cloud)
         let folder: URL = FriendWritingDemo.folder()
+        journal = FriendJournal(root: folder.appending(path: "journal", directoryHint: .isDirectory), accountID: "_me")
         sender = FriendSender(
-            zone: zone, account: "_me",
-            journal: FriendJournal(root: folder.appending(path: "journal", directoryHint: .isDirectory), accountID: "_me"),
+            zone: zone, account: "_me", journal: journal,
             writing: MyWriting(root: folder.appending(path: "words", directoryHint: .isDirectory), accountID: "_me"),
             source: cloud, sink: cloud
         )
         fill()
+        if isMine { fillPeople(FriendPeopleDemo(people, cloud: cloud, zone: zone)) }
         cloud.fill(records)
+    }
+
+    private var isMine: Bool { zone.database == .privateDatabase }
+
+    /// In my chapter, Mia's part is mine and mine is Jonas's.
+    private func person(_ account: String) -> String {
+        guard isMine else { return account }
+        return account == "_demo" ? "_me" : "_jonas"
+    }
+
+    private func fillPeople(_ demo: FriendPeopleDemo) {
+        let period = String(repeating: "a", count: 32)
+        add("Trip", FriendRecordName.writer(account: "_jonas", zoneName: zone.zoneName), by: "_demo",
+            ["name": .string("1 \(demo.jonas) \(period) used \(random("jonas"))")])
+        let door = FriendStarterCloudDoor(zone: zone, account: "_me", journal: journal, source: cloud, cloud: demo, sink: cloud)
+        people = FriendPeopleModel(zone: zone, account: "_me", door: FriendPeopleDemo.Door(door, demo), writing: sender.writing) { () async -> URL? in
+            URL(string: "https://www.icloud.com/share/demo")
+        }
     }
 
     var tools: FriendReadingTools {
@@ -89,7 +112,8 @@ final class FriendReadingDemo {
             },
             keepOnly: { (_: Set<FriendPhotoID>) in },
             close: {},
-            sender: sender
+            sender: sender,
+            people: people
         )
     }
 
@@ -157,6 +181,7 @@ final class FriendReadingDemo {
     }
 
     private func add(_ type: String, _ name: String, by account: String, _ fields: [String: SyncValue] = [:]) {
+        let account: String = person(account)
         records.append(FriendStoredRecord(
             type: type, name: name, creator: account, modifier: account,
             created: Date(timeIntervalSince1970: 1_796_000_000 + Double(records.count)), fields: fields

@@ -2186,15 +2186,42 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("28", "不知道照片有没有加进去", "篇章里没有写不确定的照片")
         }
+        peopleOfChapterWithFriends()
+    }
+
+    /// Who asks and who is in, in the chapter that I started.
+    private func peopleOfChapterWithFriends() {
+        openRead("whole", list: "asks")
+        control("friends.people", timeout: 20)?.click()
+        if find("friends.people.asker", timeout: 20) != nil {
+            settle(0.6)
+            shot("29", "有人想加入")
+        } else {
+            missing("29", "有人想加入", "没有写谁想加入")
+        }
+        control("friends.people.remove", timeout: 10)?.click()
+        if app.sheets.firstMatch.waitForExistence(timeout: 10) {
+            settle(0.6)
+            shot("30", "移出一个人前")
+        } else {
+            missing("30", "移出一个人前", "点了「移出…」没有问")
+        }
+        openRead("whole", more: ["-MomentsFriendPeopleDemo", "gone"], list: "asks")
+        if find("friends.people.card", timeout: 20) != nil {
+            settle(0.6)
+            shot("31", "名单里少了人")
+        } else {
+            missing("31", "名单里少了人", "篇章上面没有这张卡片")
+        }
     }
 
     private func downInChapter(to identifier: String) {
         for _ in 0 ..< 14 where find(identifier, timeout: 0.5) == nil { find("friends.read", timeout: 5)?.scroll(byDeltaX: 0, deltaY: -300) }
     }
 
-    private func openRead(_ state: String, more: [String] = []) {
+    private func openRead(_ state: String, more: [String] = [], list: String = "list") {
         app.terminate()
-        launch(["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state] + more)
+        launch(["-MomentsFriendDemo", list, "-MomentsFriendReadDemo", state] + more)
         find("sidebar.trips")?.click()
         if let shelf = find("trips.shelf", timeout: 20) {
             for _ in 0 ..< 12 where find("friends.card", timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }

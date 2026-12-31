@@ -19,11 +19,14 @@ struct FriendReadingFollowing: ViewModifier {
         content
             .task(id: host.accountID) {
                 host.follow()
+                async let people: Void? = model?.people?.refresh()
                 await model?.refresh()
+                await people
             }
             .onChange(of: scenePhase) { (_: ScenePhase, now: ScenePhase) in
                 guard now == .active, let model, !model.isReading else { return }
                 Task { await model.refresh() }
+                Task { await model.people?.refresh() }
             }
             .onChange(of: model?.isGone == true, initial: true) { (_: Bool, isGone: Bool) in
                 if isGone, let model { host.chapterClosed(model) }
@@ -351,12 +354,16 @@ struct FriendWordsRow: View {
     let nameFont: Font
     /// Only for the person's own words.
     var onEdit: (() -> Void)?
+    /// Only for somebody else's, on the page of whoever started the chapter.
+    var onTakeOut: (() -> Void)?
+    @State private var asksToTakeOut = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            row
+            row.modifier(FriendTakeOutMenu(isOffered: onTakeOut != nil, isAsked: $asksToTakeOut))
             if let onEdit { FriendPencil(action: onEdit) }
         }
+        .friendTakeOutQuestion(name: FriendWords.somebody(words.writer), isAsked: $asksToTakeOut) { onTakeOut?() }
     }
 
     @ViewBuilder

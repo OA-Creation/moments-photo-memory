@@ -13,7 +13,8 @@ import UniformTypeIdentifiers
 /// `-MomentsFriendReadDemo <state>` says how the chapter reads once its card
 /// is opened, and what happens to words that are written there
 /// (`FriendReadingDemo`). `-MomentsFriendKeepWriting` keeps what was written
-/// before the last start.
+/// before the last start. `-MomentsFriendPeopleDemo <state>` says who is in
+/// the chapter that I started, with `asks` (`FriendPeopleDemo`).
 ///
 /// What a pasted link does is told by its last part: `demo-yes` may go in,
 /// `demo-gone` leads nowhere, `demo-offline` isn't reached, `demo-newer` is
@@ -32,7 +33,10 @@ enum FriendChaptersDemo {
         guard arguments.contains("-MomentsUITesting"), let state = value(after: launchArgument, in: arguments).flatMap(State.init) else { return }
         let host = FriendChaptersHost.shared
         let made = Made(state)
-        let reading = FriendReadingDemo(value(after: FriendReadingDemo.launchArgument, in: arguments), zone: made.zone)
+        let reading = FriendReadingDemo(
+            value(after: FriendReadingDemo.launchArgument, in: arguments), zone: made.zone,
+            people: value(after: FriendPeopleDemo.launchArgument, in: arguments)
+        )
         host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools })
         if let link = value(after: linkArgument, in: arguments).flatMap({ FriendChapterLink(pasted: $0) }) { host.open(link) }
     }
@@ -47,9 +51,7 @@ enum FriendChaptersDemo {
         private let state: State
         private var isIn: Bool
         private var requests: [FriendRequestNote] = []
-        let zone = FriendChapterZone(
-            zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_demo", database: .sharedDatabase
-        )!
+        let zone: FriendChapterZone
         private let cover: FriendPhotoID? = FriendPhotoID.newGroup(
             [FriendPhotoTime(captured: Date(timeIntervalSince1970: 1_796_000_000), in: .gmt, addedAt: Date(timeIntervalSince1970: 1_796_000_000))],
             period: String(repeating: "a", count: 32)
@@ -57,6 +59,12 @@ enum FriendChaptersDemo {
 
         init(_ state: State) {
             self.state = state
+            // Mine, and somebody asks.
+            let isMine: Bool = state == .asks
+            zone = FriendChapterZone(
+                zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: isMine ? "_me" : "_demo",
+                database: isMine ? .privateDatabase : .sharedDatabase
+            )!
             isIn = [.list, .asks, .incomplete].contains(state)
             if state == .asked || state == .unknown { note("demo", isConfirmed: state == .asked) }
         }
