@@ -3,16 +3,17 @@ import CoreGraphics
 import MomentsCore
 import SwiftUI
 
-/// One photo with what everybody wrote beside it (approved mock-up m12; the
-/// field and the buttons on the right come with writing, saving and taking
-/// out). The arrow keys go to the next photo; Escape, Space and a double
+/// One photo with what everybody wrote beside it, and the field for one's own
+/// words (approved mock-up m12; saving comes with its own task). The arrow keys go to the next photo; Escape, Space and a double
 /// click close it, as in Photos.
 struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 has no title bar: the photo fills the page
     let model: FriendReadingModel
     let size: CGSize
     let onClose: () -> Void
     @State private var current: String
+    @State private var asksToRemove = false
     @FocusState private var isFocused: Bool
+    @FocusState private var isTyping: Bool
 
     init(model: FriendReadingModel, first: String, size: CGSize, onClose: @escaping () -> Void) {
         self.model = model
@@ -43,9 +44,11 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
         .focusEffectDisabled()
         .focused($isFocused)
         .onAppear { isFocused = true }
-        .onKeyPress(.leftArrow) { page(-1) ? .handled : .ignored }
-        .onKeyPress(.rightArrow) { page(1) ? .handled : .ignored }
+        // In the field these keys write.
+        .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
+        .onKeyPress(.rightArrow) { !isTyping && page(1) ? .handled : .ignored }
         .onKeyPress(.space) {
+            guard !isTyping else { return .ignored }
             onClose()
             return .handled
         }
@@ -53,6 +56,9 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
         .onChange(of: shown == nil, initial: true) { (_: Bool, isGone: Bool) in
             if isGone { onClose() }
         }
+        .friendWriting(model, isOverPhoto: true)
+        // The page may go while the field is over it.
+        .onDisappear { if model.writing?.editor?.isOverPhoto == true { model.writing?.closeEditor() } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.photo")
     }
@@ -90,13 +96,36 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(shown?.words ?? []) { (words: FriendChapterPage.Words) in
-                        FriendWordsRow(words: words, faceSide: 28, nameFont: .caption)
+                        FriendWordsRow(
+                            words: words, faceSide: 28, nameFont: .caption,
+                            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words, isOverPhoto: true) } : nil
+                        )
+                    }
+                    if let writing = model.writing, let id = shown?.photo {
+                        ForEach(writing.unsent(at: id)) { (words: FriendWritingModel.Unsent) in
+                            FriendUnsentRow(words: words, writing: writing, faceSide: 28, nameFont: .caption, isOverPhoto: true)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let writing = model.writing, let shown { actions(writing, shown) }
         }
         .padding(20)
+    }
+
+    @ViewBuilder
+    private func actions(_ writing: FriendWritingModel, _ shown: FriendChapterPage.Photo) -> some View {
+        if writing.mayWrite, let id = shown.photo {
+            FriendWordsInlineField(writing: writing, photo: id, starter: model.page?.starter, isFocused: $isTyping)
+                .id(shown.id)
+        }
+        if shown.addedBy == .me {
+            Button(String(localized: "Remove…")) { asksToRemove = true }
+                .disabled(!writing.mayTakeOut(shown))
+                .accessibilityIdentifier("friends.photo.remove")
+                .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(shown.id, isOverPhoto: true) }
+        }
     }
 }
 

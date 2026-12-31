@@ -5,8 +5,8 @@ import SwiftUI
 /// One chapter with friends on the Mac (approved mock-up m09; what is
 /// missing, gone or offline as on the iPhone): its cover, the words about
 /// all of it, then a grid of photos for each day, each with who added it and
-/// what everybody wrote. Reading only: writing, adding and people come with
-/// their own pages.
+/// what everybody wrote, where this person writes, too. Adding photos and
+/// people come with their own pages.
 struct FriendChapterReadView: View {
     let model: FriendReadingModel
     private let host = FriendChaptersHost.shared
@@ -26,6 +26,8 @@ struct FriendChapterReadView: View {
                     if let note { noteCard(note) }
                     if let page = model.page {
                         ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                        unsent(at: nil)
+                        if model.writing?.mayWrite == true { writeAboutChapter }
                         days(page)
                     } else if model.isReading {
                         WaitingIndicator()
@@ -53,6 +55,7 @@ struct FriendChapterReadView: View {
         .modifier(FriendReadingFollowing(model: model))
         .navigationTitle(model.isForgotten ? String(localized: "Chapters") : model.title)
         .navigationSubtitle("")
+        .friendWriting(model, isOverPhoto: false)
         .sheet(item: $opened) { (photo: FriendOpenedPhoto) in
             FriendPhotoSheet(model: model, first: photo.id, size: Self.sheetSize(in: pageSize)) { opened = nil }
         }
@@ -106,7 +109,7 @@ struct FriendChapterReadView: View {
     }
 
     private func noteCard(_ note: FriendReadingModel.Note) -> some View {
-        let words = FriendWords.note(note)
+        let words = FriendWords.note(note, mayWrite: model.writing?.mayWrite == true)
         return FriendShelfNote(symbol: words.symbol, title: words.title, detail: words.detail) {
             if note.canRetry {
                 FriendShelfAction(String(localized: "Try again", table: "Friends"), id: "friends.read.retry") { await model.refresh() }
@@ -155,6 +158,13 @@ struct FriendChapterReadView: View {
     private func block(_ photo: FriendChapterPage.Photo) -> some View {
         let caption: String = FriendWords.caption(photo)
         return VStack(alignment: .leading, spacing: 8) {
+            if photo.look == .removed, let id = photo.photo, let areThere = model.writing?.removedMeanwhile(id) {
+                FriendShelfNote(
+                    symbol: "info.circle", title: String(localized: "The photo was removed while you were writing", table: "Friends"),
+                    detail: areThere ? String(localized: "Your words are here with the others.", table: "Friends") : nil
+                ) {}
+                    .accessibilityIdentifier("friends.read.removedMeanwhile")
+            }
             tile(photo, caption: caption)
             if !caption.isEmpty {
                 Text(verbatim: caption)
@@ -166,6 +176,7 @@ struct FriendChapterReadView: View {
                     .accessibilityHidden(true)
             }
             ForEach(photo.words) { (words: FriendChapterPage.Words) in wordsRow(words) }
+            if let id = photo.photo { unsent(at: id) }
         }
     }
 
@@ -188,6 +199,25 @@ struct FriendChapterReadView: View {
     }
 
     private func wordsRow(_ words: FriendChapterPage.Words) -> some View {
-        FriendWordsRow(words: words, faceSide: 28, nameFont: .caption)
+        FriendWordsRow(
+            words: words, faceSide: 28, nameFont: .caption,
+            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
+        )
+    }
+
+    @ViewBuilder
+    private func unsent(at photo: FriendPhotoID?) -> some View {
+        if let writing = model.writing {
+            ForEach(writing.unsent(at: photo)) { (words: FriendWritingModel.Unsent) in
+                FriendUnsentRow(words: words, writing: writing, faceSide: 28, nameFont: .caption)
+            }
+        }
+    }
+
+    private var writeAboutChapter: some View {
+        Button { model.writing?.write(at: nil) } label: {
+            Label(FriendWords.writeMore, systemImage: "pencil")
+        }
+        .accessibilityIdentifier("friends.write.chapter")
     }
 }

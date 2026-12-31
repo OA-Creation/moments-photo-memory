@@ -1,0 +1,149 @@
+import MomentsCore
+import SwiftUI
+
+extension View {
+    /// The field for words, and what couldn't be taken out, over the page of
+    /// a chapter or over an open photo.
+    func friendWriting(_ model: FriendReadingModel, isOverPhoto: Bool) -> some View {
+        modifier(FriendWriting(model: model, isOverPhoto: isOverPhoto))
+    }
+}
+
+private struct FriendWriting: ViewModifier {
+    let model: FriendReadingModel
+    let isOverPhoto: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: model.writing?.sheet(isOverPhoto: isOverPhoto) ?? .constant(nil)) { (editor: FriendWordsEditor) in
+                FriendWordsSheet(editor: editor, starter: model.page?.starter) { model.writing?.closeEditor() }
+            }
+            .friendTakeOutTrouble(model.writing, isOverPhoto: isOverPhoto)
+    }
+}
+
+/// What the iPhone's p18, p19, p23 and p38 say, in a sheet of the Mac: new
+/// words, a change of one's own, and both versions when the words were
+/// changed elsewhere meanwhile.
+struct FriendWordsSheet: View {
+    let editor: FriendWordsEditor
+    let starter: FriendChapterPage.Writer?
+    let onClose: () -> Void
+    @State private var asksToDelete = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        PaperSheet(FriendWords.title(editor)) {
+            if case .compare(let inChapter) = editor.stage {
+                ScrollView { FriendWordsCompare(inChapter: inChapter, mine: editor.text, radius: PaperRadius.control, titleFont: .caption) }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 140, radius: PaperRadius.control)
+                    FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption)
+                    if editor.record != nil { delete }
+                }
+            }
+        } footer: {
+            Button(String(localized: "Close")) { editor.closeIfKept(onClose) }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("friends.write.close")
+            buttons
+        }
+        .frame(width: 520, height: 420)
+        .interactiveDismissDisabled(editor.isNotKept)
+        .friendDeleteQuestion(isAsked: $asksToDelete) { editor.deleteFromChapter() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("friends.write.sheet")
+        .onAppear { if editor.stage == .writing { isFocused = true } }
+    }
+
+    private var delete: some View {
+        Button { asksToDelete = true } label: {
+            Text("Delete these words…", tableName: "Friends")
+                .foregroundStyle(Paper.accent)
+        }
+        .buttonStyle(.plain)
+        .disabled(editor.stage != .writing)
+        .accessibilityIdentifier("friends.write.delete")
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        switch editor.stage {
+        case .compare:
+            Button(String(localized: "Keep the one in the chapter", table: "Friends")) { editor.keepTheirs() }
+                .accessibilityIdentifier("friends.compare.keepTheirs")
+            Button(String(localized: "Use what I just wrote", table: "Friends")) { editor.useMine() }
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
+                .accessibilityIdentifier("friends.compare.useMine")
+        case .full(mayTryAgain: false): EmptyView()
+        case .writing, .sending, .full:
+            FriendSendButton(editor: editor)
+        }
+    }
+}
+
+/// "Add to chapter", or "Done" for a change. Return alone is a new line.
+struct FriendSendButton: View {
+    let editor: FriendWordsEditor
+
+    var body: some View {
+        Button(title) { editor.send() }
+            .buttonStyle(.borderedProminent)
+            .tint(Paper.accent)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!editor.maySend)
+            .accessibilityIdentifier("friends.write.send")
+    }
+
+    private var title: String {
+        if case .full = editor.stage { return FriendWords.tryAgain }
+        return editor.record == nil ? FriendWords.add : String(localized: "Done")
+    }
+}
+
+/// The field beside an open photo (approved mock-up m12). It belongs to one
+/// photo; what is typed there waits for the next time it is opened.
+struct FriendWordsInlineField: View {
+    let writing: FriendWritingModel
+    let photo: FriendPhotoID
+    let starter: FriendChapterPage.Writer?
+    var isFocused: FocusState<Bool>.Binding
+    @State private var editor: FriendWordsEditor?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let editor {
+                FriendWordsField(editor: editor, isFocused: isFocused, minHeight: 84, radius: PaperRadius.control)
+                    .frame(maxHeight: 84)
+                    .overlay(alignment: .topLeading) {
+                        if editor.text.isEmpty {
+                            Text(verbatim: FriendWords.writeMore)
+                                .font(PaperType.memory)
+                                .foregroundStyle(Paper.muted)
+                                // Where the system's field starts its text.
+                                .padding(.horizontal, 5)
+                                .padding(10)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption)
+                HStack {
+                    Spacer(minLength: 0)
+                    FriendSendButton(editor: editor)
+                }
+            }
+        }
+        .onAppear { if editor == nil { editor = writing.newWords(at: photo, isOverPhoto: true) } }
+        .onDisappear {
+            editor?.leave()
+            editor = nil
+        }
+        // Added, or shown above as not added: the field is for the next words.
+        .onChange(of: editor?.isDone) { (_: Bool?, isDone: Bool?) in
+            if isDone == true { editor = writing.newWords(at: photo, isOverPhoto: true) }
+        }
+    }
+}
