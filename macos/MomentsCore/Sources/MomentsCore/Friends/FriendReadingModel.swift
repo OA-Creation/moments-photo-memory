@@ -100,6 +100,10 @@ public final class FriendReadingModel {
     public private(set) var attempt = 0
     /// "Add photos…" while its page is open.
     public private(set) var adding: FriendAddFlow?
+    /// "Bring from my chapter…" while its page is open.
+    public private(set) var bringing: FriendBringFlow?
+    /// One of the two is open: they tell themselves what becomes of theirs.
+    var isAdding: Bool { adding != nil || bringing != nil }
     /// The first of the photos that were just added, to show it.
     public private(set) var arrived: FriendPhotoID?
     private var failed: Set<FriendPhotoID> = []
@@ -162,6 +166,9 @@ public final class FriendReadingModel {
         let flow = adding
         adding = nil
         flow?.close()
+        let other = bringing
+        bringing = nil
+        other?.close()
         writing?.close()
         isOpen = false
         isReading = false
@@ -308,7 +315,7 @@ public final class FriendReadingModel {
     /// The person picked this many photos. Their copies are made at once;
     /// nothing is sent before they say so.
     public func startAdding(_ count: Int, tools: FriendAddTools) {
-        guard isOpen, !isGone, adding == nil, count > 0, let writing else { return }
+        guard isOpen, !isGone, !isAdding, count > 0, let writing else { return }
         let flow = FriendAddFlow(count: count, tools: tools, chapter: self, writing: writing)
         adding = flow
         Task { await flow.prepare() }
@@ -320,6 +327,24 @@ public final class FriendReadingModel {
         if flow.page == .notAdded { flow.wasTold() }
         guard adding === flow else { return }
         adding = nil
+        if let first = flow.first { arrived = first }
+        writing?.load()
+    }
+
+    /// "Bring from my chapter…". Nothing is sent before they say so.
+    public func startBringing(_ tools: FriendBringTools) {
+        guard isOpen, !isGone, !isAdding, let writing else { return }
+        let flow = FriendBringFlow(tools: tools, chapter: self, writing: writing)
+        bringing = flow
+        flow.begin()
+    }
+
+    /// The page of `flow` went away, however that came.
+    public func closeBringing(_ flow: FriendBringFlow) {
+        flow.close()
+        if flow.page == .notAdded { flow.wasTold() }
+        guard bringing === flow else { return }
+        bringing = nil
         if let first = flow.first { arrived = first }
         writing?.load()
     }
