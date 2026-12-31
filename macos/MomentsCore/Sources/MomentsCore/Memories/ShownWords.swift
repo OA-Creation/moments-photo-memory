@@ -31,6 +31,8 @@ public struct ShownWords: Equatable, Sendable {
     public mutating func look(at text: String, hasMarkedText: Bool, inputSource: String?, typed: String) -> String? {
         let wasComposing = isComposing
         look(at: text, hasMarkedText: hasMarkedText, inputSource: inputSource)
+        // The binding has it already, so it is no prediction.
+        if hasMarkedText, text == typed { composed = text }
         self.typed = isComposing ? typed : nil
         return wasComposing && !hasMarkedText && text != typed ? text : nil
     }

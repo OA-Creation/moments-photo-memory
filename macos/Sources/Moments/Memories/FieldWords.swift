@@ -51,8 +51,7 @@ final class FieldWords: NSObject {
 
     /// What the field shows now. For a button, before anything else happens.
     func now(_ typed: String) -> String {
-        look()
-        return shown.words(typed)
+        look() ?? shown.words(typed)
     }
 
     /// Empties a field whose letters were still being composed, once its words
@@ -86,26 +85,30 @@ final class FieldWords: NSObject {
     /// change.
     @objc private nonisolated func changed() {
         DispatchQueue.main.async { [weak self] in
-            // A field that is gone took nothing back.
-            guard let self, self.home != nil else { return }
-            self.look()
+            self?.look()
         }
     }
 
-    private func look() {
+    /// - Returns: what the binding was told, if anything.
+    @discardableResult
+    private func look() -> String? {
+        // A field that is gone took nothing back.
+        guard home != nil else { return nil }
         var now = shown
         var told: String?
         if let field = field() {
             told = now.look(
                 at: field.string, hasMarkedText: field.hasMarkedText(), inputSource: inputSource(field), typed: binding?.wrappedValue ?? ""
             )
-        } else if home != nil, let binding {
+        } else if let binding {
             told = now.leave(typed: binding.wrappedValue)
         } else {
             now = ShownWords()
         }
         if now != shown { shown = now }
-        if let told { binding?.wrappedValue = told }
+        guard let told, let binding else { return nil }
+        binding.wrappedValue = told
+        return told
     }
 
     private var home: NSWindow? { testWindow ?? place?.window }

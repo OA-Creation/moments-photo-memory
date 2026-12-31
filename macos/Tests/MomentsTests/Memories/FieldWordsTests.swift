@@ -92,6 +92,8 @@ final class FieldWordsTests: XCTestCase {
         editor.string = "n"
         await nextTurn()
         XCTAssertEqual(shown.words("n"), "ni hao")
+        shown.listen(false)
+        XCTAssertEqual(shown.now("n"), "ni hao", "The focus goes last")
     }
 
     /// A sheet, or another window, over a field that keeps its focus.

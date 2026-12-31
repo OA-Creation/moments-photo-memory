@@ -73,6 +73,15 @@ final class ShownWordsTests: XCTestCase {
         XCTAssertEqual(shown.words("你好"), "你好")
     }
 
+    /// The keyboard was changed before the person came back. What the binding
+    /// has already is no prediction, so it still hears what is taken back.
+    func testLettersTakenBackWithAnotherKeyboardAreGone() {
+        var shown = ShownWords()
+        let layout = "com.apple.keylayout.US"
+        XCTAssertNil(shown.look(at: "ni hao", hasMarkedText: true, inputSource: layout, typed: "ni hao"))
+        XCTAssertEqual(shown.look(at: "n", hasMarkedText: false, inputSource: layout, typed: "ni hao"), "n")
+    }
+
     func testNothingIsLeftWhereNothingWasComposed() {
         var shown = ShownWords()
         XCTAssertNil(shown.leave(typed: "Hello"))
