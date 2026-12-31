@@ -354,6 +354,8 @@ public final class FriendPeopleModel {
         guard let person = card.account else { return nil }
         return switch card.kind {
         case .gone(let photos): try await door.takeOutPhotos(of: FriendGone(account: person, photos: photos), seen: look)
+        // None that this look could tell; one it couldn't read may be theirs.
+        case .photosLeft(0, _) where look.chapter.unavailable.contains { $0.reason == .notRead }: nil
         case .photosLeft: try await door.tidy(after: person, seen: look)
         case .stillIn, .notSettled: nil
         }

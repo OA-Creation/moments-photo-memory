@@ -867,6 +867,32 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(texts(model), [])
     }
 
+    /// The alert lets go of the trouble before its button is heard.
+    func testTryingAgainIsAboutTheWordsThatWereShown() async throws {
+        try await elsewhere(anna, "Old", .newInChapter)
+        let model = await open(starter)
+        let words = try XCTUnwrap(model.page?.opening.first)
+        let cloud = sender(starter).sink
+        cloud.deliveries = [.never]
+        cloud.meanwhile = { self.server.isReachable = false }
+        model.writing?.takeOut(words)
+        await rest(model)
+        cloud.meanwhile = {}
+        server.isReachable = true
+        let trouble = try XCTUnwrap(model.writing?.trouble)
+        XCTAssertTrue(trouble.mayTryAgain)
+        try await elsewhere(anna, "New", .edit(words.id))
+        await model.refresh()
+        XCTAssertEqual(texts(model), ["New"])
+        model.writing?.callOff(trouble)
+        model.writing?.takeOut(trouble.name)
+        await rest(model)
+        XCTAssertEqual(texts(model), ["New"])
+        let there = try await onServer()
+        XCTAssertEqual(there, ["New"])
+        XCTAssertEqual(model.writing?.trouble?.mayTryAgain, false)
+    }
+
     func testAPhotoThatMayStillBeThereIsNotCalledRemoved() async throws {
         let mine = try await addPhoto(by: anna)
         var model = await open()

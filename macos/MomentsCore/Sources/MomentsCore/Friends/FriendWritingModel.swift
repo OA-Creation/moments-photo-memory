@@ -558,10 +558,12 @@ public final class FriendWritingModel: MyWritingPage {
     /// chapter, after the person confirmed it.
     /// Others' words under the photo stay. This tries once: if it doesn't get
     /// there, trying again is the person's new decision.
+    /// For somebody else's words this is only for trying again, which stays
+    /// about what was shown at first.
     public func takeOut(_ name: String) {
         guard trouble?.name != name || trouble?.mayTryAgain == true else { return }
         let last = tried?.name == name ? tried : nil
-        takeOut(name, with: last?.typed, shown: trouble?.name == name ? last?.shown : nil)
+        takeOut(name, with: last?.typed, shown: last?.shown)
     }
 
     /// What somebody else wrote, as it stood there when the starter was asked:
