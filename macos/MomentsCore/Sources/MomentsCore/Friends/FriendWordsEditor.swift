@@ -64,6 +64,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private weak var screen: (any FriendWordsScreen)?
     @ObservationIgnored private var hadScreen = false
+    /// It said once what it shows. If it can't any more, it is going away.
+    @ObservationIgnored private var hasSpoken = false
     /// The field itself said what it showed when a button was pressed.
     @ObservationIgnored private var saidAll = false
     /// It did when it closed. No later word is from the person.
@@ -114,11 +116,13 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     public func attach(_ screen: any FriendWordsScreen) {
         self.screen = screen
         hadScreen = true
+        hasSpoken = false
     }
 
     /// The field shows something else, whether or not its binding says so.
     public func screenChanged() {
         guard !isLeft, !isDone, !isOff, let screen, screen.isOnScreen, let shown = screen.shown else { return }
+        hasSpoken = true
         follow(shown)
     }
 
@@ -126,8 +130,10 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// and also when the field is closed.
     private func textChanged() {
         guard !hasAll, !isOff else { return }
-        let isThere = !isLeft && !isDone && (!hadScreen || screen?.isOnScreen == true)
-        let now = isThere ? screen?.shown ?? text : text
+        var isThere = !isLeft && !isDone && (!hadScreen || screen?.isOnScreen == true)
+        let shown = isThere ? screen?.shown : nil
+        if shown != nil { hasSpoken = true } else if hasSpoken { isThere = false }
+        let now = shown ?? text
         // A field that goes away may give up what it was composing. The
         // person didn't delete that.
         guard isThere || now.count >= words.count else { return }
@@ -150,7 +156,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         if let shown { follow(shown) }
         saidAll = shown != nil
         // The next field that shows these words begins with `text`.
-        if text != words { text = words }
+        showWords()
     }
 
     private func report() {
@@ -232,7 +238,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             if last?.outcome == .added {
                 await self.over()
             } else {
-                self.stage = .full(last?.outcome == .notKnown ? .notThere : .notAdded)
+                self.becomeFull(last?.outcome == .notKnown ? .notThere : .notAdded)
             }
         }.value
     }
@@ -264,8 +270,12 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     public func deleteFromChapter() {
         guard mayDelete, let record else { return }
         takeIn()
+        hasAll = saidAll
         let hasMore = !isUnchanged && !isBlank
-        guard !hasMore || keep() else { return }
+        guard !hasMore || keep() else {
+            hasAll = false
+            return
+        }
         if !hasMore { letGo() }
         model.takeOut(record, with: model.entry(entryID))
         end()
@@ -308,10 +318,18 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         }
     }
 
+    /// The field was off, and its binding may have got something else
+    /// meanwhile. It has to show what is kept, and what goes out next.
+    private func showWords() { if text != words { text = words } }
+
+    private func becomeFull(_ state: FriendWritingModel.Unsent.State) {
+        showWords()
+        stage = .full(state)
+    }
+
     /// The field stays, and says so.
     private func couldNotKeep() {
-        // The field was off, and its binding may have got less meanwhile.
-        if text != words { text = words }
+        showWords()
         stage = .writing
         wasRefused = true
     }
@@ -364,7 +382,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             if record == nil { model.lookFor(photo) }
         case .notThere(let wasNever, let why):
             if why == .storageFull {
-                stage = .full(wasNever ? .notAdded : .notThere)
+                becomeFull(wasNever ? .notAdded : .notThere)
             } else if let now = await changedElsewhere(sent) {
                 compare(with: now)
             } else {
@@ -372,7 +390,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             }
         case .notKnown(_, let why):
             if why == .storageFull {
-                stage = .full(.unanswered)
+                becomeFull(.unanswered)
                 model.load()
             } else {
                 await over()

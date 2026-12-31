@@ -1389,6 +1389,62 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(there, ["nihao!"])
     }
 
+    /// The field is off and shows what the system made of the letters when it
+    /// lost the focus. It has to show what "Try again" sends.
+    func testWithAFullICloudTheFieldShowsWhatIsSent() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: "ni", in: field)
+        server.isStorageFull = true
+        cloud.beforeSend = {
+            screen.letters = "nihaoma"
+            field.text = "nihaoma"
+        }
+        await field.send()?.value
+        await rest(model)
+        cloud.beforeSend = {}
+        guard case .full = field.stage else { return XCTFail("\(field.stage)") }
+        XCTAssertEqual([field.words, field.text], ["nihao", "nihao"])
+        server.isStorageFull = false
+        if field.mayCheck { await field.check() }
+        await rest(model)
+        await field.send()?.value
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["nihao"])
+    }
+
+    func testNothingComesBackAfterDeleting() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        try await write("Hello", in: model, at: photo)
+        writing.edit(try mine(model))
+        let field = try XCTUnwrap(writing.editor), screen = Screen()
+        screen.letters = "Hello"
+        field.attach(screen)
+        field.screenChanged()
+        field.deleteFromChapter()
+        takesBack(screen, "Hello w", in: field)
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, [])
+        XCTAssertEqual(writing.unsent.map(\.text), [])
+        XCTAssertEqual(try everything(), ["Hello"], "The copy")
+    }
+
+    /// The field went a moment before its place did, for example because the
+    /// photo was taken out.
+    func testLettersStayWhenTheFieldCantBeAskedAnyMore() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo), screen = compose("nihao", binding: "ni", in: field)
+        screen.letters = nil
+        field.text = "n"
+        field.text = ""
+        field.leave()
+        model.close()
+        restart()
+        XCTAssertEqual(try everything(), ["nihao"])
+    }
+
     /// Escape: the system takes back what was being composed, as in every
     /// field of the Mac.
     func testWhatEscapeTakesBackIsNotKept() async throws {
