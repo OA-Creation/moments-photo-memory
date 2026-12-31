@@ -113,6 +113,10 @@ public struct FriendInterruptedStart: Equatable, Sendable, Identifiable {
     public let isEmpty: Bool
     public var id: FriendChapterZone { zone }
 
+    public init(zone: FriendChapterZone, isEmpty: Bool) {
+        (self.zone, self.isEmpty) = (zone, isEmpty)
+    }
+
     public static func all(in contents: FriendJournal.Contents) -> [FriendInterruptedStart] {
         let notes = contents.actions.filter { $0.isInPrivateDatabase && ($0.kind == .create || $0.kind == .post) }
         return Dictionary(grouping: notes) { $0.zone }.compactMap { zone, notes in

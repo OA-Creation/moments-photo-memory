@@ -7,7 +7,7 @@ extension FriendChapterWords {
     ///   at the beginning of the chapter. Each has the ID "w-…".
     /// - Parameter others: for bringing: the photos that are somebody else's.
     static func made(
-        photos: [String], texts: [String: String], partners: Set<String> = [], sealed: Set<String> = [], deleted: Set<String> = [],
+        photos: [String], texts: [String: String], partners: Set<String> = [], sealed: Set<String> = [], unsettled: Set<String> = [], deleted: Set<String> = [],
         history: AccountHistory = .yes, others: Set<String>? = nil
     ) -> FriendChapterWords? {
         let rows = texts.keys.sorted().map { (id: String) -> Candidate in
@@ -17,7 +17,7 @@ extension FriendChapterWords {
             row.createdAt = Date(timeIntervalSince1970: 1)
             row.authorAccountID = partners.contains(id) ? "partner" : "me"
             row.authorRaw = partners.contains(id) ? "partner" : "me"
-            (row.isCurrent, row.isSealed, row.state, row.writing) = (true, sealed.contains(id), .clear, .personal)
+            (row.isCurrent, row.isSealed, row.state, row.writing) = (true, sealed.contains(id), unsettled.contains(id) ? .unresolved : .clear, .personal)
             return row
         }
         return FriendChapterWords(
@@ -41,16 +41,25 @@ final class FriendStartChoiceTests: XCTestCase {
         let ids = ["p1", "p2", "video", "partner", "gone"]
         let choice = try choice(ids, videos: ["video"], .made(
             photos: ids,
-            texts: ["p1": "Mine", "p2": "Sealed", "video": "Under a video", "partner": "Not mine", "c": "All", "c-2": "Theirs"],
-            partners: ["partner", "c-2"], sealed: ["p2"], deleted: ["gone"]
+            texts: ["p1": "Mine", "p2": "Sealed", "video": "Under a video", "partner": "Not mine", "c": "All", "c-2": "Theirs", "c-3": "Just typed"],
+            partners: ["partner", "c-2"], sealed: ["p2"], unsettled: ["c-3"], deleted: ["gone"]
         ))
         XCTAssertEqual(choice.photos, ["p1", "p2"])
         XCTAssertEqual(choice.chosenPhotos, ["p1", "p2"])
         XCTAssertEqual(choice.chosenWords.map(\.text), ["All", "Mine"])
         var expected = FriendStartOmissions()
         (expected.partnersPhotos, expected.partnersTexts, expected.sealedTexts) = (1, 2, 1)
-        (expected.videos, expected.otherTexts, expected.otherPhotos) = (1, 1, 1)
+        (expected.videos, expected.otherTexts, expected.otherPhotos, expected.syncingTexts) = (1, 1, 1, 1)
         XCTAssertEqual(choice.omissions, expected)
+    }
+
+    func testPrivateWordsAreNamedAndStayOut() throws {
+        let choice = try choice(["p1"], FriendChapterWords(
+            chapterID: "c", starterID: "me", onlyCurrentAccount: .yes, photos: [.init(id: "p1", dayKey: nil, isOwn: true, recentlyDeleted: false)],
+            notePhotos: [:], candidates: [.init(id: "w", kind: .privateText)]
+        ))
+        XCTAssertEqual(choice.chosenWords, [])
+        XCTAssertEqual(choice.omissions.privateTexts, 1)
     }
 
     func testALibraryThatOthersUsedTicksNothing() throws {

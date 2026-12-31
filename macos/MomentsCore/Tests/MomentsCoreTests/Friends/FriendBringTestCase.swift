@@ -96,7 +96,7 @@ class FriendBringTestCase: XCTestCase {
 
     var tools: FriendBringTools {
         FriendBringTools(
-            mustAsk: { self.mustAsk }, keepAnswer: { self.history = $0 ? .yes : .no },
+            mustAsk: { self.mustAsk ? .otherAccount : nil }, keepAnswer: { self.history = $0 ? .yes : .no },
             chapters: {
                 self.hasChapter ? [
                     .init(id: "c", title: "Hers", items: self.library.map { .init(id: $0.libraryID, isVideo: self.videos.contains($0.libraryID)) }),

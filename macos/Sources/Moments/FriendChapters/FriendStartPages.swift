@@ -56,12 +56,6 @@ struct FriendStartConfirmation: View {
             VStack(alignment: .leading, spacing: 12) {
                 if !flow.hasLanded { name }
                 FriendStartFacts(facts: facts)
-                if flow.left > 0 {
-                    Text("\(flow.left) left.", tableName: "Friends")
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
-                        .accessibilityIdentifier("friends.start.left")
-                }
                 Text("Your own chapter stays as it is. Later changes there don’t change this one.", tableName: "Friends")
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
@@ -116,16 +110,17 @@ struct FriendStartConfirmation: View {
         guard let round = flow.round else { return [] }
         var facts: [FriendStartFacts.Fact] = [
             .init(
-                id: "what", symbol: round.photos.isEmpty ? "text.alignleft" : "photo", title: FriendCounts.sentence(photos: round.photos.count, texts: round.words.count),
-                detail: round.photos.isEmpty ? nil : String(
-                    localized: "A copy is added with the date and time it was taken, but not the place.", table: "Friends"
-                )
+                id: "what", symbol: round.photos.isEmpty ? "text.alignleft" : "photo", title: what(round),
+                detail: round.photos.isEmpty ? nil : [
+                    String(localized: "A copy is added with the date and time it was taken, but not the place.", table: "Friends"), rest,
+                ].compactMap { $0 }.joined(separator: "\n")
             ),
         ]
-        if !flow.choice.failed.isEmpty {
+        let failed: Int = flow.choice.failed.count
+        if failed > 0 {
             facts.append(.init(
-                id: "failed", symbol: "exclamationmark.triangle", title: FriendCounts.photos(flow.choice.failed.count),
-                detail: String(localized: "This photo can’t be loaded now", table: "Friends")
+                id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.notLoaded(failed),
+                detail: String(localized: "\(failed) photos are left out for now, with the words under them. You can add them later.", table: "Friends")
             ))
         }
         if !round.photos.isEmpty {
@@ -143,33 +138,43 @@ struct FriendStartConfirmation: View {
     }
 }
 
+private extension FriendStartConfirmation {
+    /// "60 photos and 4 texts first", while others wait (29-m2).
+    func what(_ round: FriendStartChoice.Round) -> String {
+        guard flow.waiting > 0, !round.photos.isEmpty else { return FriendCounts.sentence(photos: round.photos.count, texts: round.words.count) }
+        let photos: String = FriendCounts.photos(round.photos.count)
+        guard !round.words.isEmpty else { return String(localized: "\(photos) first", table: "Friends") }
+        let texts: String = FriendCounts.texts(round.words.count)
+        return String(localized: "\(photos) and \(texts) first", table: "Friends")
+    }
+
+    /// 60 is `FriendPostLimit.measured.photos`. Fewer go if they are large.
+    var rest: String? {
+        let waiting: Int = flow.waiting
+        guard waiting > 0 else { return nil }
+        return flow.hasLanded
+            ? String(localized: "\(waiting) left.", table: "Friends")
+            : String(localized: "Up to 60 at a time. Once it’s ready, add the other \(waiting) with one more click.", table: "Friends")
+    }
+}
+
 /// What the person gets to know when it didn't work, or when nobody can tell.
 /// Nothing here goes on by itself.
 struct FriendStartTrouble: View {
     let flow: FriendStartFlow
-    @AppStorage(AuthorNames.myNameKey) private var myName = ""
 
     var body: some View {
+        let mayRemove: Bool = flow.mayRemove && !flow.isRemoving
         PaperSheet(title, titleID: "friends.start.trouble") {
             VStack(alignment: .leading, spacing: 10) {
-                if let reason {
-                    PaperStatus(.info, reason.title)
-                        .accessibilityIdentifier("friends.start.reason")
-                    if let detail = reason.detail {
-                        Text(verbatim: detail)
-                            .font(.callout)
-                            .foregroundStyle(Paper.muted)
-                    }
-                }
-                // Not said while it isn't known, or when a round is in it.
-                if flow.page != .notKnown, flow.isNothingThere {
-                    Text("Nothing has been added yet.", tableName: "Friends")
-                        .foregroundStyle(Paper.ink)
-                }
+                if let reason { FriendStartFacts(facts: [reason]) }
+                // Beside three buttons there is no room for it.
+                if mayRemove { nothingAdded }
             }
             .fixedSize(horizontal: false, vertical: true)
         } footer: {
-            if flow.mayRemove, !flow.isRemoving {
+            if !mayRemove { nothingAdded.frame(maxWidth: .infinity, alignment: .leading) }
+            if mayRemove {
                 Button(String(localized: "Remove")) { Task { await flow.remove() } }
                     .disabled(flow.isWorking)
                     .accessibilityIdentifier("friends.start.removeEmpty")
@@ -188,26 +193,47 @@ struct FriendStartTrouble: View {
             .disabled(flow.isWorking)
             .accessibilityIdentifier("friends.start.again")
         }
-        .frame(width: 480)
+        .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Not said while it isn't known, or when a round is in it.
+    @ViewBuilder
+    private var nothingAdded: some View {
+        if flow.page != .notKnown, flow.isNothingThere {
+            Text("Nothing has been added yet.", tableName: "Friends")
+                .foregroundStyle(Paper.muted)
+                .accessibilityIdentifier("friends.start.nothingAdded")
+        }
     }
 
     private var title: String {
         switch flow.page {
         case .notKnown: String(localized: "Not known if it was added", table: "Friends")
         case .unfinished: String(localized: "Not settled yet", table: "Friends")
-        default: String(localized: "Not added", table: "Friends")
+        default:
+            flow.isNothingThere
+                ? String(localized: "It wasn’t created", table: "Friends") : String(localized: "Not added", table: "Friends")
         }
     }
 
-    private var reason: (title: String, detail: String?)? {
+    private var reason: FriendStartFacts.Fact? {
         switch flow.trouble {
         case .storageFull?:
-            let name: String = myName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return nil }
-            return (String(localized: "\(name)’s iCloud is full", table: "Friends"), nil)
+            // Words alone take next to nothing.
+            let bytes: Int = flow.round?.bytes ?? 0
+            let size: String = FriendWords.megabytes(bytes)
+            return .init(
+                id: "reason", symbol: "icloud", title: String(localized: "Your iCloud storage is full", table: "Friends"),
+                detail: bytes == 0
+                    ? String(localized: "Free up some space in System Settings, then try again. Your choices are kept.", table: "Friends")
+                    : String(localized: "This needs about \(size). Free up some space in System Settings, then try again. Your choices are kept.", table: "Friends")
+            )
         case .wait?:
-            return (String(localized: "No connection"), String(localized: "Check your connection and try again.", table: "Settings"))
+            return .init(
+                id: "reason", symbol: "clock", title: String(localized: "No connection"),
+                detail: String(localized: "Check your connection and try again.", table: "Settings")
+            )
         default: return nil
         }
     }
@@ -237,14 +263,21 @@ struct FriendStartOmissionsSheet: View {
     private var facts: [FriendStartFacts.Fact] {
         let photos: Int = omissions.partnersPhotos, texts: Int = omissions.partnersTexts
         var facts: [FriendStartFacts.Fact] = []
-        if photos > 0 || texts > 0 {
-            let both: String = String(
-                localized: "\(FriendCounts.photos(photos)) and \(FriendCounts.texts(texts)) from your partner", table: "Friends"
-            )
+        if photos > 0, texts > 0 {
             facts.append(.init(
-                id: "partner", symbol: "person.2",
-                title: photos > 0 && texts > 0 ? both : FriendCounts.sentence(photos: photos, texts: texts),
-                detail: String(localized: "Your partner can bring them after joining.", table: "Friends")
+                id: "partner", symbol: "person.2", title: String(
+                    localized: "\(FriendCounts.photos(photos)) and \(FriendCounts.texts(texts)) from your partner", table: "Friends"
+                ), detail: String(localized: "Your partner can bring them after joining.", table: "Friends")
+            ))
+        } else if photos > 0 {
+            facts.append(.init(
+                id: "partner", symbol: "person.2", title: String(localized: "\(photos) photos from your partner", table: "Friends"),
+                detail: String(localized: "Your partner can bring \(photos) photos after joining.", table: "Friends")
+            ))
+        } else if texts > 0 {
+            facts.append(.init(
+                id: "partner", symbol: "person.2", title: String(localized: "\(texts) texts from your partner", table: "Friends"),
+                detail: String(localized: "Your partner can bring \(texts) texts after joining.", table: "Friends")
             ))
         }
         if omissions.sealedTexts > 0 {
@@ -257,6 +290,18 @@ struct FriendStartOmissionsSheet: View {
             facts.append(.init(
                 id: "videos", symbol: "video", title: String(localized: "\(omissions.videos) videos", table: "Friends"),
                 detail: String(localized: "Only photos can be added for now.", table: "Friends")
+            ))
+        }
+        if omissions.privateTexts > 0 {
+            facts.append(.init(
+                id: "private", symbol: "eye.slash", title: String(localized: "\(omissions.privateTexts) private texts", table: "Friends"),
+                detail: String(localized: "Private words are never shown to friends.", table: "Friends")
+            ))
+        }
+        if omissions.syncingTexts > 0 {
+            facts.append(.init(
+                id: "syncing", symbol: "clock", title: String(localized: "\(omissions.syncingTexts) texts still syncing", table: "Friends"),
+                detail: String(localized: "Add \(omissions.syncingTexts) texts once they have synced.", table: "Friends")
             ))
         }
         // Named without a reason: there are no approved words for it yet.

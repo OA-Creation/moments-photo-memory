@@ -13,8 +13,8 @@ enum FriendStartDemo {
     enum State: String {
         /// Everything works.
         case plain
-        /// Somebody else used this library.
-        case asks
+        /// Somebody else used this library, or it came from a backup.
+        case asks, restored
         /// The library can't be read.
         case unread
         /// Preparing never ends.
@@ -27,8 +27,12 @@ enum FriendStartDemo {
         case unfinished, unknown
         /// One step holds only two photos.
         case rounds
-        /// A video, which can't go along.
+        /// A video, and a text that iCloud hasn't yet.
         case leftOut
+        /// The first photo can't be loaded.
+        case missing
+        /// Two starts that Moments was closed in: one empty, one not known.
+        case interrupted
     }
 
     private static let video = "friend-start-demo-video"
@@ -40,6 +44,11 @@ enum FriendStartDemo {
               let state = State(rawValue: arguments[index + 1]) else { return }
         FriendStarting.shared.madeUp = { (chapterID: String, container: ModelContainer) -> FriendStartTools in
             Made(state, chapterID: chapterID, container: container).tools
+        }
+        if state == .interrupted {
+            FriendStarting.shared.madeUpInterrupted = [true, false].compactMap { (isEmpty: Bool) -> FriendInterruptedStart? in
+                FriendChapterZone(zoneOwnerName: "_demo").map { FriendInterruptedStart(zone: $0, isEmpty: isEmpty) }
+            }
         }
         if state == .leftOut { FriendStarting.shared.madeUpItems = [.init(id: video, isVideo: true)] }
     }
@@ -58,18 +67,25 @@ enum FriendStartDemo {
             self.container = container
         }
 
+        private var doubt: LibraryAccounts.Doubt? {
+            guard answer == nil else { return nil }
+            return state == .asks ? .otherAccount : state == .restored ? .backup : nil
+        }
+
         private func offer(_ ids: [String]) async -> FriendChapterWords? {
             guard state != .unread else { return nil }
-            let mayBring: Bool = state != .asks || answer == true
+            let mayBring: Bool = doubt == nil && answer != false
             return await FriendWordsOffer(
                 container: container, chapterID: chapterID, photoIDs: ids.filter { $0 != FriendStartDemo.video }, history: { mayBring ? .yes : .no },
-                read: { (keys: Set<SyncRecordKey>) async -> FriendWordsRead? in FriendBringDemo.read(keys, in: self.container) }
+                read: { (keys: Set<SyncRecordKey>) async -> FriendWordsRead? in
+                    FriendBringDemo.read(keys, in: self.container, isWaiting: self.state == .leftOut)
+                }
             ).make()
         }
 
         var tools: FriendStartTools {
             FriendStartTools(
-                mustAsk: { self.state == .asks && self.answer == nil },
+                mustAsk: { self.doubt },
                 keepAnswer: { (allMine: Bool) in self.answer = allMine },
                 offer: { (ids: [String]) async -> FriendChapterWords? in await self.offer(ids) },
                 isStill: { (_: FriendChapterWords) async -> Bool in
@@ -81,7 +97,7 @@ enum FriendStartDemo {
                     if self.state == .slow { try await Task.sleep(for: .seconds(600)) }
                     // 60 photos of 17 MB each don't fit into one step.
                     let size: Int = self.state == .rounds ? 17_000_000 : 412_000
-                    return Dictionary(uniqueKeysWithValues: ids.map { ($0, size) })
+                    return Dictionary(uniqueKeysWithValues: ids.dropFirst(self.state == .missing ? 1 : 0).map { ($0, size) })
                 },
                 lend: { (_: [String], work: ([FriendStep.Photo]) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome in
                     try await work([])

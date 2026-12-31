@@ -349,7 +349,7 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 
 - **What it is:** on the Mac only, a new chapter for friends out of one of the person's own: which photos and words go in, its name, how much it takes, and then the link.
 - **How a user reaches it:** opens one of their own chapters and presses "Share with friends…" at the top right, beside "Share".
-- **How a test drives it:** state `empty` and `-MomentsFriendStartDemo <state>` (`FriendStartDemo.swift`): `plain`, `asks`, `unread`, `slow`, `changed`, `full`, `unfinished`, `unknown` or `rounds`.
+- **How a test drives it:** state `empty` and `-MomentsFriendStartDemo <state>` (`FriendStartDemo.swift`): `plain`, `asks`, `restored`, `unread`, `slow`, `changed`, `full`, `unfinished`, `unknown`, `rounds`, `leftOut` or `missing`; with `interrupted` the list has the two cards of starts that were cut off (`friends.start.unfinished`, `friends.start.unknown`).
   Open `trips.card.journeyA`, press `friends.start`, then `friends.start.next`, `friends.start.create`.
 - **What proves it:** `friends.start.counts` follows the ticks; `friends.start.fact.size` tells the size before anything is made; `friends.start.link` shows only after `friends.start.create`.
   With `unknown` and `unfinished` the page `friends.start.trouble` never claims that something was added, and only a press goes on.

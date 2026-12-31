@@ -46,7 +46,7 @@ final class FriendStartFlowTests: XCTestCase {
 
     private func flow() -> FriendStartFlow {
         let tools = FriendStartTools(
-            mustAsk: { self.mustAsk },
+            mustAsk: { self.mustAsk ? .backup : nil },
             keepAnswer: { self.answers.append($0); self.history = $0 ? .yes : .no },
             offer: { self.offer($0) },
             isStill: { offer in
@@ -152,6 +152,7 @@ final class FriendStartFlowTests: XCTestCase {
             let flow = flow()
             await flow.begin()
             XCTAssertEqual(flow.page, .asking)
+            XCTAssertEqual(flow.doubt, .backup)
             XCTAssertNil(flow.choice.offer)
             flow.answer(allMine: allMine)
             await flow.begin()

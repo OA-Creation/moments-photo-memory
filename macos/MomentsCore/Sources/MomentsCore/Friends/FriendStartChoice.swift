@@ -149,8 +149,12 @@ public struct FriendStartOmissions: Equatable, Sendable {
     public var partnersTexts = 0
     public var sealedTexts = 0
     public var videos = 0
+    /// Nothing in the library is marked so by now: the rule knows the kind.
+    public var privateTexts = 0
+    /// iCloud has them differently, or not yet.
+    public var syncingTexts = 0
     /// The person's own, for a reason of their own: nothing says who wrote
-    /// them, iCloud has them differently, or their photo doesn't go along.
+    /// them, or their photo doesn't go along.
     public var otherTexts = 0
     /// Not known to be the person's own just now, or deleted.
     public var otherPhotos = 0
@@ -176,8 +180,10 @@ public struct FriendStartOmissions: Equatable, Sendable {
             switch omission.reason {
             case .notOwn: partnersTexts += 1
             case .sealed: sealedTexts += 1
+            case .privateText: privateTexts += 1
+            case .unresolved, .unread: syncingTexts += 1
             // No words, or none that stand here now.
-            case .blank, .earlierVersion, .pendingDeletion, .otherChapter, .photoNotChosen, .privateText: break
+            case .blank, .earlierVersion, .pendingDeletion, .otherChapter, .photoNotChosen: break
             default: otherTexts += 1
             }
         }

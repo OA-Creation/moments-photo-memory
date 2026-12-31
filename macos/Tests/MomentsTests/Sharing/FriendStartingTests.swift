@@ -130,7 +130,7 @@ final class FriendStartingTests: XCTestCase {
         var made = 0
         starting.madeUp = { (id: String, container: ModelContainer) -> FriendStartTools in
             FriendStartTools(
-                mustAsk: { false }, keepAnswer: { _ in },
+                mustAsk: { nil }, keepAnswer: { _ in },
                 offer: { (ids: [String]) async -> FriendChapterWords? in
                     FriendChapterWords(
                         chapterID: id, starterID: "me", onlyCurrentAccount: .yes,

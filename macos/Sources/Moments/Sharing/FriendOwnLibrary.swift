@@ -20,7 +20,7 @@ struct FriendOwnLibrary {
     }
 
     /// Whether they have to say first whose words these are.
-    var mustAsk: Bool { LibraryAccounts.mustAsk(root: root, accountID: account, restoredAt: RecentlyDeleted.libraryRestoredAt()) }
+    var mustAsk: LibraryAccounts.Doubt? { LibraryAccounts.mustAsk(root: root, accountID: account, restoredAt: RecentlyDeleted.libraryRestoredAt()) }
 
     func keepAnswer(_ allMine: Bool) throws {
         try LibraryAccounts.keepAnswer(allMine, root: root, accountID: account, restoredAt: RecentlyDeleted.libraryRestoredAt())
@@ -90,7 +90,7 @@ extension FriendBringTools {
     @MainActor
     static func make(
         for model: FriendReadingModel, container: ModelContainer, title: @escaping (FriendOwnChapters.Row) -> String,
-        mustAsk: @escaping () -> Bool, keepAnswer: @escaping (Bool) throws -> Void, words: @escaping (Chapter) -> FriendWordsOffer
+        mustAsk: @escaping () -> LibraryAccounts.Doubt?, keepAnswer: @escaping (Bool) throws -> Void, words: @escaping (Chapter) -> FriendWordsOffer
     ) -> FriendBringTools {
         let copies = FriendStartCopies(container: container)
         return FriendBringTools(

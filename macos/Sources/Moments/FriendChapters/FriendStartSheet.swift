@@ -48,7 +48,7 @@ struct FriendStartPresenting: ViewModifier {
             )) { (flow: FriendStartFlow) in
                 FriendStartSheet(flow: flow, items: starting.items)
             }
-            .friendWhoseWords(isAsked: isAsking, answer: answer)
+            .friendWhoseWords(isAsked: isAsking, doubt: starting.start?.doubt, answer: answer)
             // The Chapters page itself went away, by a link or a notification.
             .onDisappear { starting.start = nil }
     }
@@ -152,7 +152,7 @@ struct FriendStartSheet: View {
                             .accessibilityIdentifier("friends.start.changed")
                     }
                     if !flow.choice.failed.isEmpty {
-                        PaperStatus(.info, String(localized: "This photo can’t be loaded now", table: "Friends"))
+                        PaperStatus(.info, FriendWords.notLoaded(flow.choice.failed.count))
                             .accessibilityIdentifier("friends.start.failed")
                     }
                     if !words.isEmpty {
@@ -262,7 +262,7 @@ struct FriendStartSheet: View {
                 }
                 if hasCopied { PaperStatus(.done, String(localized: "Copied", table: "Settings")) }
                 if !flow.choice.failed.isEmpty {
-                    PaperStatus(.info, String(localized: "This photo can’t be loaded now", table: "Friends"))
+                    PaperStatus(.info, FriendWords.notLoaded(flow.choice.failed.count))
                         .accessibilityIdentifier("friends.start.failed")
                 }
                 if flow.left > 0 { more }
@@ -291,15 +291,14 @@ struct FriendStartSheet: View {
 
     /// More was ticked than one step holds. The rest goes when they say so.
     private var more: some View {
-        HStack(spacing: 10) {
-            Text("\(flow.left) left.", tableName: "Friends")
-                .monospacedDigit()
-                .foregroundStyle(Paper.ink)
-                .accessibilityIdentifier("friends.start.left")
-            Button(String(localized: "Add photos…", table: "Friends")) { Task { await flow.addMore() } }
+        FriendShelfNote(
+            symbol: "photo", title: String(localized: "\(flow.left) photos not added yet", table: "Friends"),
+            detail: String(localized: "Add \(flow.left) photos now, or send the link first.", table: "Friends")
+        ) {
+            FriendShelfAction(String(localized: "Add \(flow.left) photos… (rest)", table: "Friends"), id: "friends.start.more") { await flow.addMore() }
                 .disabled(flow.isWorking)
-                .accessibilityIdentifier("friends.start.more")
         }
+        .accessibilityIdentifier("friends.start.left")
     }
 }
 

@@ -43,6 +43,7 @@ final class FriendBringChoosingTests: FriendBringTestCase {
         let model = try await open()
         let flow = try await start(model)
         XCTAssertEqual(flow.page, .asking)
+        XCTAssertEqual(flow.doubt, .otherAccount)
         await flow.pick("c")
         XCTAssertNil(flow.choice)
         flow.answer(allMine: false)

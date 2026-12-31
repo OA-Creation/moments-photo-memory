@@ -2372,6 +2372,53 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("14", "和朋友共享：不知道有没有加进去", "没有出现说明")
         }
+        startChapterWithTrouble()
+    }
+
+    /// The states of 29-m1 to m5.
+    private func startChapterWithTrouble() {
+        openStart("restored")
+        control("friends.start")?.click()
+        settle(1)
+        shot("40", "和朋友共享：从备份恢复以后先问一声")
+        openStart("rounds")
+        control("friends.start")?.click()
+        control("friends.start.next", timeout: 20)?.click()
+        if find("friends.start.fact.what", timeout: 20) != nil {
+            settle(0.6)
+            shot("41", "和朋友共享：一次加不完")
+        } else {
+            missing("41", "和朋友共享：一次加不完", "点「下一步」没有出现说明")
+        }
+        control("friends.start.create")?.click()
+        if find("friends.start.left", timeout: 20) != nil {
+            settle(0.6)
+            shot("42", "和朋友共享：做好了，还有照片没加")
+        } else {
+            missing("42", "和朋友共享：做好了，还有照片没加", "没有写还有几张")
+        }
+        openStart("full")
+        control("friends.start")?.click()
+        control("friends.start.next", timeout: 20)?.click()
+        control("friends.start.create", timeout: 20)?.click()
+        if find("friends.start.fact.reason", timeout: 20) != nil {
+            settle(0.6)
+            shot("43", "和朋友共享：自己的 iCloud 满了")
+        } else {
+            missing("43", "和朋友共享：自己的 iCloud 满了", "没有出现说明")
+        }
+        openStart("missing")
+        control("friends.start")?.click()
+        control("friends.start.next", timeout: 20)?.click()
+        if find("friends.start.fact.failed", timeout: 20) != nil {
+            settle(0.6)
+            shot("44", "和朋友共享：有照片加载不了")
+        } else {
+            missing("44", "和朋友共享：有照片加载不了", "没有写几张加载不了")
+        }
+        app.terminate()
+        launch(["-MomentsFriendDemo", "empty", "-MomentsFriendStartDemo", "interrupted"])
+        friendShelf("45", "和朋友共享：没做完的两张卡", when: "friends.start.unknown")
     }
 
     private func openStart(_ state: String) {

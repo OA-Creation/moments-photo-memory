@@ -8,7 +8,7 @@ extension FriendWords {
     static var addPhotos: String { String(localized: "Add photos…", table: "Friends") }
     static var notNow: String { String(localized: "Not now", table: "Friends") }
     static var nothingAdded: String { String(localized: "Nothing has been added yet.", table: "Friends") }
-    static var notLoaded: String { String(localized: "This photo can’t be loaded now", table: "Friends") }
+    static func notLoaded(_ count: Int) -> String { String(localized: "\(count) photos can’t be loaded now", table: "Friends") }
 
     /// Of the page while it isn't about the photos that go.
     @MainActor
@@ -239,7 +239,7 @@ struct FriendAddFact: Identifiable {
     }
 
     static func notLoaded(_ count: Int) -> FriendAddFact {
-        FriendAddFact(id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.photos(count), detail: FriendWords.notLoaded)
+        FriendAddFact(id: "failed", symbol: "exclamationmark.triangle", title: FriendWords.notLoaded(count))
     }
 
     /// Nil where there are no words for it.

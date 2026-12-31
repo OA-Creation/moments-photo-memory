@@ -7,7 +7,7 @@ import Observation
 @MainActor
 public struct FriendStartTools {
     /// Whether the person has to say first whose words these are.
-    public var mustAsk: () -> Bool
+    public var mustAsk: () -> LibraryAccounts.Doubt?
     public var keepAnswer: (Bool) throws -> Void
     /// `FriendWordsOffer.make` for these photos; nil if it can't be told now.
     public var offer: ([String]) async -> FriendChapterWords?
@@ -22,7 +22,7 @@ public struct FriendStartTools {
     public var newChapter: () -> (any FriendStartChapter)?
 
     public init(
-        mustAsk: @escaping () -> Bool, keepAnswer: @escaping (Bool) throws -> Void,
+        mustAsk: @escaping () -> LibraryAccounts.Doubt?, keepAnswer: @escaping (Bool) throws -> Void,
         offer: @escaping ([String]) async -> FriendChapterWords?, isStill: @escaping (FriendChapterWords) async -> Bool,
         prepare: @escaping ([String], @escaping @MainActor (Int) -> Void) async throws -> [String: Int],
         lend: @escaping ([String], ([FriendStep.Photo]) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome,
@@ -67,6 +67,8 @@ public final class FriendStartFlow: Identifiable {
     }
 
     public private(set) var page = Page.reading
+    /// Why they are asked whose words these are.
+    public let doubt: LibraryAccounts.Doubt?
     /// The page can close.
     public private(set) var isDone = false
     public var isWorking: Bool { work.isWorking }
@@ -100,7 +102,8 @@ public final class FriendStartFlow: Identifiable {
         self.name = name
         self.tools = tools
         // At once, so that nothing shows before the question.
-        if tools.mustAsk() { page = .asking }
+        doubt = tools.mustAsk()
+        if doubt != nil { page = .asking }
     }
 
     /// While the person chooses; never later.
@@ -115,9 +118,12 @@ public final class FriendStartFlow: Identifiable {
     }
 
     /// Ticked photos that wait for another round, after the one that is shown.
-    public var left: Int {
+    public var left: Int { later.count }
+    /// Of those, the ones that nothing but the size of a round holds up.
+    public var waiting: Int { later.filter { !choice.failed.contains($0) }.count }
+    private var later: [String] {
         let now = Set(round?.photos ?? [])
-        return choice.chosenPhotos.filter { !now.contains($0) }.count
+        return choice.chosenPhotos.filter { !now.contains($0) }
     }
 
     public var mayGoOn: Bool { !isWorking && !choice.isEmpty }

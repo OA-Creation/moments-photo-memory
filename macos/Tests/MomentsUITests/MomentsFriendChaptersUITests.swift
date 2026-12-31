@@ -93,6 +93,12 @@ final class MomentsFriendChaptersUITests: XCTestCase {
     // MARK: Starting a chapter
 
     private func openStart(_ state: String) {
+        launchStart(state)
+        expect("trips.card.journeyA").click()
+        expect("friends.start").click()
+    }
+
+    private func launchStart(_ state: String) {
         app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
@@ -102,8 +108,13 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
         expect("sidebar.trips").click()
-        expect("trips.card.journeyA").click()
-        expect("friends.start").click()
+    }
+
+    /// Words that can be a label or a value.
+    private func expectWords(_ identifier: String, _ words: String, file: StaticString = #filePath, line: UInt = #line) {
+        let found: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)", identifier, words, words)).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: timeout), "Missing \(identifier) with \(words)", file: file, line: line)
     }
 
     /// The first photo.
@@ -155,6 +166,7 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         openStart("leftOut")
         expect("friends.start.omissions").click()
         expect("friends.start.fact.videos")
+        expectWords("friends.start.fact.syncing", "段还没同步好的字")
         expect("friends.start.omissions.close").click()
         expectGone("friends.start.omissions.close")
         expect("friends.start.next")
@@ -172,6 +184,47 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         XCTAssertFalse(expect("friends.start.next").isEnabled)
         expect("friends.start.cancel").click()
         expectGone("friends.start.sheet")
+    }
+
+    /// 29-m1: after a restore, with its own reason.
+    func testWhoseWordsIsAskedAfterARestoreToo() {
+        openStart("restored")
+        let words: XCUIElement = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "从备份恢复", "从备份恢复")).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: timeout), "It doesn't say why it asks")
+        app.buttons["不全是"].firstMatch.click()
+        expectNotTicked()
+        expect("friends.start.cancel").click()
+        expectGone("friends.start.sheet")
+    }
+
+    /// 29-m4: whose iCloud is full, how much it needs, and that nothing is lost.
+    func testAFullICloudSaysWhatToDo() {
+        openStart("full")
+        expect("friends.start.next").click()
+        expect("friends.start.create").click()
+        expectWords("friends.start.fact.reason", "你的 iCloud 空间不够了")
+        expectWords("friends.start.fact.reason", "MB")
+        expectWords("friends.start.nothingAdded", "还没有加进篇章")
+        expect("friends.start.again").click()
+        expect("friends.start.trouble")
+    }
+
+    /// 29-m5: it stays out, with its words, and is counted.
+    func testAPhotoThatCannotBeLoadedIsCounted() {
+        openStart("missing")
+        expect("friends.start.next").click()
+        expectWords("friends.start.fact.failed", "1 张照片现在加载不了")
+        expectWords("friends.start.fact.failed", "照片下面的字也会一起等")
+    }
+
+    /// 29-m3: the two cards of starts that were cut off.
+    func testStartsThatWereCutOffSayWhatIsThere() {
+        launchStart("interrupted")
+        expect("trips.shelf")
+        for _ in 0 ..< 12 where !element("friends.start.unknown").exists { expect("trips.shelf").scroll(byDeltaX: 0, deltaY: -600) }
+        expect("friends.start.unfinished")
+        expect("friends.start.unknown")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "friends.start.remove").count, 1, "Only what is empty can go")
     }
 
     func testCancellingWhilePreparingGoesBack() {
@@ -207,9 +260,11 @@ final class MomentsFriendChaptersUITests: XCTestCase {
     func testMorePhotosWaitForAnotherClick() {
         openStart("rounds")
         expect("friends.start.next").click()
-        expect("friends.start.left")
+        expectWords("friends.start.fact.what", "先加")
+        expectWords("friends.start.fact.what", "一次最多加 60 张")
         expect("friends.start.create").click()
         expect("friends.start.link")
+        expect("friends.start.left")
         expect("friends.start.more").click()
         expect("friends.start.create")
         XCTAssertFalse(element("friends.start.name").exists, "The name can't change any more")

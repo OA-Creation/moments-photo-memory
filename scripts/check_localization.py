@@ -97,12 +97,50 @@ NUMBER_KEYS = {
         ('MomentsShareExtension/ShareExtensionView.swift', 'count'): 1,
     }),
     '%@ left.': (['Friends'], {
-        ('Moments/FriendChapters/FriendStartPages.swift', 'flow.left'): 1,
-        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
+        ('Moments/FriendChapters/FriendStartPages.swift', 'waiting'): 1,
         ('Moments/Sharing/FriendAddViews.swift', 'flow.left'): 1,
         ('Moments/Sharing/FriendBringList.swift', 'flow.left'): 1,
         ('Moments/Sharing/FriendPeopleViews.swift', 'count'): 1,
         ('Moments/Sharing/FriendStayViews.swift', 'count'): 1,
+    }),
+    '%@ photos can’t be loaded now': (['Friends'], {
+        ('Moments/Sharing/FriendAddViews.swift', 'count'): 1,
+    }),
+    '%@ photos are left out for now, with the words under them. You can add them later.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'failed'): 1,
+    }),
+    'Up to 60 at a time. Once it’s ready, add the other %@ with one more click.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'waiting'): 1,
+    }),
+    '%@ photos from your partner': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'photos'): 1,
+    }),
+    '%@ texts from your partner': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'texts'): 1,
+    }),
+    'Your partner can bring %@ photos after joining.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'photos'): 1,
+    }),
+    'Your partner can bring %@ texts after joining.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'texts'): 1,
+    }),
+    '%@ private texts': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.privateTexts'): 1,
+    }),
+    '%@ texts still syncing': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.syncingTexts'): 1,
+    }),
+    'Add %@ texts once they have synced.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'omissions.syncingTexts'): 1,
+    }),
+    '%@ photos not added yet': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
+    }),
+    'Add %@ photos now, or send the link first.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
+    }),
+    'Add %@ photos… (rest)': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
     }),
     '%@ texts (short)': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'count'): 1,

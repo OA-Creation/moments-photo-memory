@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ and %@ first" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zuerst %1$@ und %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ and %@ first"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先加 %1$@照片，%2$@"
+          }
+        }
+      }
+    },
     "%@ and %@ from your partner" : {
       "localizations" : {
         "de" : {
@@ -19,6 +41,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对方的 %1$@和%2$@"
+          }
+        }
+      }
+    },
+    "%@ first" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zuerst %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ first"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先加 %@照片"
           }
         }
       }
@@ -259,6 +303,162 @@
         }
       }
     },
+    "%lld photos are left out for now, with the words under them. You can add them later." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Es bleibt samt seinen Texten erst einmal draußen. Du kannst es später hinzufügen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Sie bleiben samt ihren Texten erst einmal draußen. Du kannst sie später hinzufügen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "It’s left out for now, with the words under it. You can add it later."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "They’re left out for now, with the words under them. You can add them later."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "这次先不加，以后还能加。照片下面的字也会一起等。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld photos can’t be loaded now" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Foto lässt sich gerade nicht laden"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos lassen sich gerade nicht laden"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 photo can’t be loaded now"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos can’t be loaded now"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 张照片现在加载不了"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld photos from your partner" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Foto deines Partners"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos deines Partners"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 photo from your partner"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos from your partner"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "对方的 %lld 张照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld photos look the same" : {
       "localizations" : {
         "de" : {
@@ -304,6 +504,110 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "有 %lld 张看起来是同样的照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld photos not added yet" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Foto fehlt noch"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos fehlen noch"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 photo not added yet"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos not added yet"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "还有 %lld 张照片没加"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld private texts" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 privater Text"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld private Texte"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 private text"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld private texts"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 段只给自己看的字"
                 }
               }
             }
@@ -519,6 +823,110 @@
         }
       }
     },
+    "%lld texts from your partner" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Text deines Partners"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Texte deines Partners"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 text from your partner"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld texts from your partner"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "对方的 %lld 段字"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld texts still syncing" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Text wird noch synchronisiert"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Texte werden noch synchronisiert"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 text still syncing"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld texts still syncing"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 段还没同步好的字"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld videos" : {
       "localizations" : {
         "de" : {
@@ -611,6 +1019,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一位朋友"
+          }
+        }
+      }
+    },
+    "A new chapter isn’t finished" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein neues Kapitel ist nicht fertig"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A new chapter isn’t finished"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一个新篇章没做完"
           }
         }
       }
@@ -726,6 +1156,162 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "加 %lld 张照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Add %lld photos now, or send the link first." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Füge es jetzt hinzu oder verschicke erst den Link."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Füge sie jetzt hinzu oder verschicke erst den Link."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add it now, or send the link first."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add them now, or send the link first."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "可以现在加，也可以先发链接。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Add %lld photos… (rest)" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Hinzufügen …"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Hinzufügen …"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add it…"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add them…"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "接着加…"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Add %lld texts once they have synced." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Füge ihn hinzu, sobald er synchronisiert ist."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Füge sie hinzu, sobald sie synchronisiert sind."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add it once it has synced."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Add them once they have synced."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "等它同步好，再加进来。"
                 }
               }
             }
@@ -1151,6 +1737,28 @@
         }
       }
     },
+    "Check (start)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "看一下"
+          }
+        }
+      }
+    },
     "Check for approval" : {
       "localizations" : {
         "de" : {
@@ -1415,6 +2023,28 @@
         }
       }
     },
+    "Did you write all these words?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hast du alle diese Texte geschrieben?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Did you write all these words?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些字都是你写的吗？"
+          }
+        }
+      }
+    },
     "Do this on your Mac." : {
       "localizations" : {
         "de" : {
@@ -1547,6 +2177,28 @@
         }
       }
     },
+    "Free up some space in System Settings, then try again. Your choices are kept." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schaff in den Systemeinstellungen etwas Platz und versuch es noch einmal. Deine Auswahl bleibt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Free up some space in System Settings, then try again. Your choices are kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先在系统设置里腾出一点空间，再试一次。你选的都还在。"
+          }
+        }
+      }
+    },
     "Friends may still see it." : {
       "localizations" : {
         "de" : {
@@ -1657,6 +2309,28 @@
         }
       }
     },
+    "It has no photos or words yet. Removing it doesn’t change your own chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es enthält noch keine Fotos oder Texte. Wenn du es entfernst, bleibt dein eigenes Kapitel, wie es ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It has no photos or words yet. Removing it doesn’t change your own chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "里面还没有照片和字。移除它，你自己的篇章不会变。"
+          }
+        }
+      }
+    },
     "It isn’t time to open it yet." : {
       "localizations" : {
         "de" : {
@@ -1675,6 +2349,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没到打开的日子。"
+          }
+        }
+      }
+    },
+    "It wasn’t created" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht angelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It wasn’t created"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有做成"
           }
         }
       }
@@ -2039,6 +2735,28 @@
         }
       }
     },
+    "Moments stopped partway. Check to find out. Nothing is added twice." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments wurde mittendrin beendet. „Prüfen“ zeigt es dir, nichts wird doppelt hinzugefügt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments stopped partway. Check to find out. Nothing is added twice."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 中途停下了。看一下就知道，不会重新加一遍。"
+          }
+        }
+      }
+    },
     "Next" : {
       "localizations" : {
         "de" : {
@@ -2387,6 +3105,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不知道有没有加进去"
+          }
+        }
+      }
+    },
+    "Not known if your photos were added" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unklar, ob deine Fotos drin sind"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not known if your photos were added"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还不知道照片加进去没有"
           }
         }
       }
@@ -2849,6 +3589,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "朋友加的照片也算在你这里。"
+          }
+        }
+      }
+    },
+    "Private words are never shown to friends." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Private Texte sehen Freunde nie."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Private words are never shown to friends."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "私密的字从来不会给朋友看。"
           }
         }
       }
@@ -3787,6 +4549,28 @@
         }
       }
     },
+    "These photos and words came from a backup, and a backup can’t tell who wrote what. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Fotos und Texte kommen aus einem Backup. Darin steht nicht, wer was geschrieben hat. Wir fragen, damit keine fremden Texte geteilt werden. Bei „Nicht alle“ kannst du trotzdem Fotos hinzufügen, nur ohne frühere Texte."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These photos and words came from a backup, and a backup can’t tell who wrote what. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里的照片和字是从备份恢复的。备份看不出每段字是谁写的。不想把别人的字加进来，所以先问你一声。选「不全是」，照片照样能加，只是不带以前的字。"
+          }
+        }
+      }
+    },
     "These words were changed elsewhere" : {
       "localizations" : {
         "de" : {
@@ -3937,6 +4721,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个链接打不开了"
+          }
+        }
+      }
+    },
+    "This needs about %@. Free up some space in System Settings, then try again. Your choices are kept." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dafür braucht es etwa %@. Schaff in den Systemeinstellungen etwas Platz und versuch es noch einmal. Deine Auswahl bleibt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This needs about %@. Free up some space in System Settings, then try again. Your choices are kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这次大约要 %@。先在系统设置里腾出一点空间，再试一次。你选的都还在。"
           }
         }
       }
@@ -4143,6 +4949,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写在这些照片下面的"
+          }
+        }
+      }
+    },
+    "Up to 60 at a time. Once it’s ready, add the other %lld with one more click." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Höchstens 60 auf einmal. Das letzte fügst du danach mit einem Klick hinzu."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Höchstens 60 auf einmal. Die übrigen %lld fügst du danach mit einem Klick hinzu."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Up to 60 at a time. Once it’s ready, add the last one with one more click."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Up to 60 at a time. Once it’s ready, add the other %lld with one more click."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "一次最多加 60 张。剩下的 %lld 张，做好以后你再点一下就能加。"
+                }
+              }
+            }
           }
         }
       }
@@ -4521,6 +5379,28 @@
         }
       }
     },
+    "Your iCloud storage is full" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein iCloud-Speicher ist voll"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your iCloud storage is full"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 iCloud 空间不够了"
+          }
+        }
+      }
+    },
     "Your own chapter stays as it is. Later changes there don’t change this one." : {
       "localizations" : {
         "de" : {
@@ -4539,6 +5419,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你自己的篇章不变。以后在自己那边改字、删照片，这里不会跟着变。"
+          }
+        }
+      }
+    },
+    "Your partner can bring %lld photos after joining." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Dein Partner kann es nach dem Beitreten selbst holen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Dein Partner kann sie nach dem Beitreten selbst holen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Your partner can bring it after joining."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Your partner can bring them after joining."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "对方加入以后，可以自己带进来。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your partner can bring %lld texts after joining." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Dein Partner kann ihn nach dem Beitreten selbst holen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Dein Partner kann sie nach dem Beitreten selbst holen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Your partner can bring it after joining."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Your partner can bring them after joining."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "对方加入以后，可以自己带进来。"
+                }
+              }
+            }
           }
         }
       }

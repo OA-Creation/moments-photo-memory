@@ -29,7 +29,7 @@ public struct FriendBringTools {
     }
 
     /// Whether the person has to say first whose words these are.
-    public var mustAsk: () -> Bool
+    public var mustAsk: () -> LibraryAccounts.Doubt?
     public var keepAnswer: (Bool) throws -> Void
     /// The newest first.
     public var chapters: () async -> [Chapter]
@@ -48,7 +48,7 @@ public struct FriendBringTools {
     public var lend: ([String], ([FriendStep.Photo]) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome
 
     public init(
-        mustAsk: @escaping () -> Bool, keepAnswer: @escaping (Bool) throws -> Void, chapters: @escaping () async -> [Chapter],
+        mustAsk: @escaping () -> LibraryAccounts.Doubt?, keepAnswer: @escaping (Bool) throws -> Void, chapters: @escaping () async -> [Chapter],
         offer: @escaping (Chapter) async -> FriendChapterWords?, isStill: @escaping (Chapter, FriendChapterWords) async -> Bool,
         own: @escaping ([String]) -> [FriendPhotoMatcher.Own],
         looks: @escaping ([FriendPhotoID]) async -> [FriendPhotoID: FriendPhotoMatcher.Look],
@@ -122,6 +122,8 @@ public final class FriendBringFlow: Identifiable {
 
     @ObservationIgnored private let tools: FriendBringTools
     @ObservationIgnored private weak var open: FriendReadingModel?
+    /// Why they are asked whose words these are.
+    public let doubt: LibraryAccounts.Doubt?
     @ObservationIgnored private let writing: FriendWritingModel
     private let work = FriendPageWork()
     @ObservationIgnored private var looks: [FriendPhotoID: FriendPhotoMatcher.Look] = [:]
@@ -136,7 +138,8 @@ public final class FriendBringFlow: Identifiable {
         open = chapter
         self.writing = writing
         // At once, so that nothing shows before the question.
-        page = tools.mustAsk() ? .asking : .chapters
+        doubt = tools.mustAsk()
+        page = doubt == nil ? .chapters : .asking
     }
 
     public var starter: FriendChapterPage.Writer { open?.page?.starter ?? .unknown }

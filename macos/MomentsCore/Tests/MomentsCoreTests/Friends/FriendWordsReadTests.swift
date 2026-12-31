@@ -159,24 +159,32 @@ final class FriendWordsReadTests: XCTestCase {
         }
     }
 
-    /// The question is about other people here. After a restore there is none
-    /// to ask, so nothing is offered.
-    func testTheyAreAskedOnceAndOnlyAboutOtherPeople() throws {
+    /// Once for each account that came and for each restore, and it says why.
+    func testTheyAreAskedOnceAndToldWhy() throws {
         try withRoot { root in
-            func mustAsk(_ restoredAt: Date? = nil) -> Bool {
+            func mustAsk(_ restoredAt: Date? = nil) -> LibraryAccounts.Doubt? {
                 LibraryAccounts.mustAsk(root: root, accountID: "_anna", restoredAt: restoredAt)
             }
-            try use("_anna", root)
-            XCTAssertFalse(mustAsk())
-            XCTAssertFalse(mustAsk(Date()))
-            try use("_ben", root)
-            for answer in [true, false] {
-                try LibraryAccounts.keepAnswer(answer, root: root, accountID: "_anna", restoredAt: nil)
-                XCTAssertFalse(mustAsk())
+            func answer(_ isMine: Bool, _ restoredAt: Date?) throws {
+                try LibraryAccounts.keepAnswer(isMine, root: root, accountID: "_anna", restoredAt: restoredAt)
+                XCTAssertNil(mustAsk(restoredAt))
+                XCTAssertEqual(history(root, restoredAt: restoredAt), isMine ? .yes : .no)
             }
-            XCTAssertTrue(mustAsk(Date()), "Another library since")
+            let restored = Date(timeIntervalSinceReferenceDate: 756_000_000.123_456)
+            XCTAssertNil(mustAsk(restored), "Not this account's: the words stay out")
+            try use("_anna", root)
+            XCTAssertNil(mustAsk())
+            XCTAssertEqual(mustAsk(restored), .backup)
+            try answer(true, restored)
+            try answer(false, restored)
+            XCTAssertEqual(mustAsk(restored.addingTimeInterval(1)), .backup, "Another restore")
+            try use("_ben", root)
+            XCTAssertEqual(mustAsk(restored), .otherAccount, "Somebody else came since")
+            try answer(true, nil)
+            try answer(false, nil)
+            XCTAssertEqual(mustAsk(restored), .otherAccount, "Another library since")
             try use("_carl", root)
-            XCTAssertTrue(mustAsk(), "Somebody else came since")
+            XCTAssertEqual(mustAsk(), .otherAccount, "Somebody else came since")
         }
     }
 }

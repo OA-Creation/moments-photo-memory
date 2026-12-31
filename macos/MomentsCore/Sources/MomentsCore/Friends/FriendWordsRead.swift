@@ -137,14 +137,23 @@ public enum LibraryAccounts {
         return restoredAt == nil ? .yes : .unknown
     }
 
-    /// Whether to ask who wrote the words here: another account was used, and
-    /// nobody answered for exactly this yet. A library that was only restored
-    /// from a backup isn't asked about; its words stay out.
-    public static func mustAsk(root: URL, accountID: String, restoredAt: Date?) -> Bool {
-        guard let situation = situation(root, accountID, restoredAt), !situation(true).others.isEmpty else { return false }
-        guard let data = try? Data(contentsOf: file(root)),
-              let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return true }
-        return answer != situation(true) && answer != situation(false)
+    /// Why only the person can say who wrote the words here.
+    public enum Doubt: Equatable, Sendable {
+        /// Somebody else may have written here, with an account of their own.
+        case otherAccount
+        /// The library came from a backup, which doesn't say who wrote what.
+        case backup
+    }
+
+    /// Whether to ask who wrote the words here. Nil if there is no doubt, if
+    /// they answered for exactly this, or if it can't be told now: then the
+    /// words stay out (``history(root:accountID:restoredAt:)``).
+    public static func mustAsk(root: URL, accountID: String, restoredAt: Date?) -> Doubt? {
+        guard let situation = situation(root, accountID, restoredAt) else { return nil }
+        let doubt: Doubt? = !situation(true).others.isEmpty ? .otherAccount : restoredAt == nil ? nil : .backup
+        guard doubt != nil, let data = try? Data(contentsOf: file(root)),
+              let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return doubt }
+        return answer == situation(true) || answer == situation(false) ? nil : doubt
     }
 
     /// What the person said about it, asked once with nothing chosen before.

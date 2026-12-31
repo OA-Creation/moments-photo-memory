@@ -50,11 +50,13 @@ extension FriendWords {
 }
 
 extension View {
-    /// Whose words these are, asked once (m16), before anything of the
-    /// library shows.
-    func friendWhoseWords(isAsked: Bool, answer: @escaping (Bool) -> Void) -> some View {
+    /// Whose words these are, asked once (m16; 29-m1 after a backup), before
+    /// anything of the library shows.
+    func friendWhoseWords(isAsked: Bool, doubt: LibraryAccounts.Doubt?, answer: @escaping (Bool) -> Void) -> some View {
         alert(
-            String(localized: "Did you write all the words here?", table: "Friends"),
+            doubt == .backup
+                ? String(localized: "Did you write all these words?", table: "Friends")
+                : String(localized: "Did you write all the words here?", table: "Friends"),
             isPresented: Binding<Bool>(get: { isAsked }, set: { (_: Bool) in })
         ) {
             // The careful answer is the one that Return and Escape give.
@@ -62,7 +64,9 @@ extension View {
             Button(String(localized: "Not all", table: "Friends"), role: .cancel) { answer(false) }
                 .keyboardShortcut(.defaultAction)
         } message: {
-            Text("Someone else may have used Moments on this device with their own iCloud account. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words.", tableName: "Friends")
+            doubt == .backup
+                ? Text("These photos and words came from a backup, and a backup can’t tell who wrote what. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words.", tableName: "Friends")
+                : Text("Someone else may have used Moments on this device with their own iCloud account. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words.", tableName: "Friends")
         }
     }
 }
@@ -98,7 +102,7 @@ struct FriendBringing<Page: View>: ViewModifier {
                     if flow == nil, let shown, shown.page != .asking { model.closeBringing(shown) }
                 }
             )) { (flow: FriendBringFlow) in page(flow) }
-            .friendWhoseWords(isAsked: isAsking) { (allMine: Bool) in shown?.answer(allMine: allMine) }
+            .friendWhoseWords(isAsked: isAsking, doubt: shown?.doubt) { (allMine: Bool) in shown?.answer(allMine: allMine) }
             .onChange(of: isAsked) { (_: Bool, asked: Bool) in
                 guard asked else { return }
                 isAsked = false

@@ -35,6 +35,9 @@ final class FriendStarting {
     /// Beside the chapter's own photos, only for UI tests.
     @ObservationIgnored var madeUpItems: [FriendStartChoice.Item] = []
 
+    /// Starts whose end isn't known, only for UI tests.
+    @ObservationIgnored var madeUpInterrupted: [FriendInterruptedStart]?
+
     @ObservationIgnored private let host: FriendChaptersHost
     @ObservationIgnored private var chapters: [FriendChapterZone: Chapter] = [:]
 
@@ -118,6 +121,10 @@ final class FriendStarting {
     // MARK: Starts whose end isn't known
 
     func showInterrupted() {
+        if let madeUpInterrupted {
+            interrupted = madeUpInterrupted
+            return
+        }
         guard let account = host.signedIn else {
             interrupted = []
             mayMissSome = false

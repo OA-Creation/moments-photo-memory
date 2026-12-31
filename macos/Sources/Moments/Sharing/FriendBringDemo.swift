@@ -13,8 +13,8 @@ import SwiftData
 final class FriendBringDemo {
     enum State: String {
         case plain
-        /// Somebody else used this library.
-        case asks
+        /// Somebody else used this library, or it came from a backup.
+        case asks, restored
         /// The library can't be read, until "Try again".
         case unread
         /// The second photo takes ten seconds.
@@ -38,6 +38,11 @@ final class FriendBringDemo {
     private var reads = 0
     private var copies: [String: ChapterPictureCopies.Copy] = [:]
 
+    private var doubt: LibraryAccounts.Doubt? {
+        guard answer == nil else { return nil }
+        return state == .asks ? .otherAccount : state == .restored ? .backup : nil
+    }
+
     private init(_ state: State, _ container: ModelContainer) {
         self.state = state
         self.container = container
@@ -53,7 +58,8 @@ final class FriendBringDemo {
     }
 
     /// iCloud has everything as this library has it.
-    static func read(_ keys: Set<SyncRecordKey>, in container: ModelContainer) -> FriendWordsRead {
+    /// - Parameter isWaiting: one text still has to go up.
+    static func read(_ keys: Set<SyncRecordKey>, in container: ModelContainer, isWaiting: Bool = false) -> FriendWordsRead {
         let context = ModelContext(container)
         var texts: [SyncRecordKey: String] = [:]
         for memory in (try? context.fetch(FetchDescriptor<Memory>())) ?? [] { texts[SyncRecordKey(.memory, memory.id)] = memory.text }
@@ -62,11 +68,17 @@ final class FriendBringDemo {
             texts[SyncRecordKey(.collectionMemory, text.id)] = text.text
         }
         let records: [SyncRecordKey: FriendWordsRead.Answer] = Dictionary(uniqueKeysWithValues: keys.map { ($0, FriendWordsRead.Answer.same) })
-        return FriendWordsRead(zones: [.init(isOwn: true, isComplete: true, records: records, texts: texts)], isSharing: false)
+        // Best one that nothing else rests on.
+        let known: [SyncRecordKey] = keys.filter { texts[$0] != nil }
+            .sorted { ($0.type == .memory ? 1 : 0, $0.id) < ($1.type == .memory ? 1 : 0, $1.id) }
+        let waiting: Set<SyncRecordKey> = Set(isWaiting ? Array(known.prefix(1)) : [])
+        return FriendWordsRead(
+            zones: [.init(isOwn: true, isComplete: true, records: records, texts: texts, waitingSaves: waiting)], isSharing: false
+        )
     }
 
     private func words(_ chapter: FriendBringTools.Chapter) -> FriendWordsOffer {
-        let mayBring: Bool = state != .asks || answer == true
+        let mayBring: Bool = doubt == nil && answer != false
         return FriendWordsOffer(
             container: container, chapterID: chapter.id, photoIDs: state == .nothing ? [] : chapter.items.map(\.id), isBringing: true,
             history: { mayBring ? .yes : .no },
@@ -80,7 +92,7 @@ final class FriendBringDemo {
     private func tools(for model: FriendReadingModel) -> FriendBringTools {
         var tools = FriendBringTools.make(
             for: model, container: container, title: { (chapter: FriendOwnChapters.Row) -> String in chapter.name },
-            mustAsk: { self.state == .asks && self.answer == nil }, keepAnswer: { (allMine: Bool) in self.answer = allMine },
+            mustAsk: { self.doubt }, keepAnswer: { (allMine: Bool) in self.answer = allMine },
             words: { (chapter: FriendBringTools.Chapter) -> FriendWordsOffer in self.words(chapter) }
         )
         let still = tools.isStill, own = tools.own
