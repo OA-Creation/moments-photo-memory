@@ -81,7 +81,7 @@ private struct FriendNoteAtTop: ViewModifier {
 }
 
 extension FriendReadingModel.Note {
-    /// Seen today and offline: p36 has no button. Opening the page again, or
+    /// Seen before and offline: p36 has no button. Opening the page again, or
     /// coming back to the app, reads again.
     var canRetry: Bool {
         if case .offlineSince = self { return false }
@@ -159,11 +159,14 @@ extension FriendWords {
         case .missing: return ("info.circle", missing, nil)
         case .newerVersion: return ("info.circle", String(localized: "Update Moments to keep syncing"), nil)
         case .offlineSince(let date):
-            let time: String = date.formatted(date: .omitted, time: .shortened)
             let detail: String? = mayWrite
                 ? String(localized: "You can write now and add it by hand once you’re online.", table: "Friends") : nil
+            guard Calendar.current.isDateInToday(date) else {
+                let day: String = date.formatted(.dateTime.month(.abbreviated).day())
+                return ("clock", String(localized: "Offline. This is how it looked on \(day)", table: "Friends"), detail)
+            }
+            let time: String = date.formatted(date: .omitted, time: .shortened)
             return ("clock", String(localized: "Offline. This is how it looked today at \(time)", table: "Friends"), detail)
-        // Not seen today: no time is claimed.
         case .offline: return ("info.circle", String(localized: "No connection"), missing)
         }
     }
@@ -376,11 +379,9 @@ struct FriendWordsRow: View {
             FriendFace(person: FriendShelfCard.Person(name: name, isMe: isMe), side: faceSide)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                if let name {
-                    Text(verbatim: name)
-                        .font(nameFont)
-                        .foregroundStyle(isMe ? Paper.accent : Paper.muted)
-                }
+                Text(verbatim: FriendWords.friend(name))
+                    .font(nameFont)
+                    .foregroundStyle(isMe ? Paper.accent : Paper.muted)
                 Text(verbatim: words.text)
                     .font(PaperType.memory)
                     .foregroundStyle(Paper.ink)

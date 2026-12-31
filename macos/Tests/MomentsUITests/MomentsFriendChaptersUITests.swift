@@ -65,7 +65,19 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         XCTAssertTrue(element("friends.join.sheet").waitForNonExistence(timeout: timeout), "The page stayed open")
         // The shelf builds only what is near the window.
         for _ in 0 ..< 12 where !element("friends.asked").exists { expect("trips.shelf").scroll(byDeltaX: 0, deltaY: -600) }
-        expect("friends.asked")
+        expect("friends.asked.check").click()
+        let looked: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "现在还没有看到同意", "现在还没有看到同意")).firstMatch
+        XCTAssertTrue(looked.waitForExistence(timeout: timeout), "The click gets no answer")
+    }
+
+    /// 28-m4: macOS 15 can't ask, and says so instead of a button.
+    func testAnOlderMacSaysWhereToJoin() {
+        open("oldSystem")
+        expect("trips.shelf")
+        for _ in 0 ..< 12 where !element("friends.join.needsNewerSystem").exists { expect("trips.shelf").scroll(byDeltaX: 0, deltaY: -600) }
+        expect("friends.join.needsNewerSystem")
+        XCTAssertFalse(element("friends.join").exists)
     }
 
     /// A link from outside opens the page; nobody goes in without a yes.

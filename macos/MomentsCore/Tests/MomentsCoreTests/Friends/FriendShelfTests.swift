@@ -168,6 +168,36 @@ final class FriendShelfTests: XCTestCase {
         XCTAssertFalse(model.isWhole)
     }
 
+    /// "No approval seen yet" is said only by a whole read that was asked for.
+    func testNoApprovalIsOnlySaidAfterAWholeRead() async throws {
+        let note = FriendRequestNote(id: "a", askedAt: Date(timeIntervalSince1970: 1000), isConfirmed: true)
+        try notes.save(note)
+        let model = FriendChaptersModel()
+        var answer: Result<FriendShelfRead, FriendReadFailure> = .success(FriendShelfRead(cards: [], isWhole: true))
+        model.use(tools(read: { _ in try answer.get() }))
+        await model.refresh()
+        XCTAssertFalse(model.isUnapproved(note), "Nobody asked")
+        for failed in [.failure(.wait(seconds: 1)), .success(FriendShelfRead(cards: [], isWhole: false))] as [Result<FriendShelfRead, FriendReadFailure>] {
+            answer = failed
+            await model.check(note)
+            XCTAssertFalse(model.isUnapproved(note), "\(failed)")
+        }
+        answer = .success(FriendShelfRead(cards: [], isWhole: true))
+        await model.check(note)
+        XCTAssertTrue(model.isUnapproved(note))
+        await model.refresh()
+        XCTAssertTrue(model.isUnapproved(note), "Still true after another look")
+        // The same link, asked again.
+        XCTAssertFalse(model.isUnapproved(FriendRequestNote(id: "a", askedAt: Date(timeIntervalSince1970: 2000), isConfirmed: true)))
+        answer = .failure(.wait(seconds: 1))
+        await model.refresh()
+        XCTAssertFalse(model.isUnapproved(note), "The last read saw nothing")
+        answer = .success(FriendShelfRead(cards: [], isWhole: true))
+        await model.check(note)
+        model.use(tools())
+        XCTAssertFalse(model.isUnapproved(note), "Of another account")
+    }
+
     func testNothingOfTheLastAccountArrives() async {
         let model = FriendChaptersModel()
         model.use(tools(read: { [card] _ in

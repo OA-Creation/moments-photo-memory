@@ -57,7 +57,7 @@ struct FriendPhotoPage: View {
             Spacer(minLength: 0)
         }
         .overlay {
-            if let name = shown?.addedBy.flatMap(FriendWords.name) {
+            if let name = shown?.addedBy.map({ FriendWords.friend(FriendWords.name($0)) }) {
                 Text(verbatim: name)
                     .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)

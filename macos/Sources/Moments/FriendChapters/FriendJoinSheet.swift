@@ -59,14 +59,14 @@ private struct FriendChaptersJoining: ViewModifier {
 }
 
 /// "Join with a link" (approved mock-up m07), and for whoever may go in
-/// already what that means, in the words of the iPhone's page.
+/// already what that means, in the words of the iPhone's page (28-m10).
 struct FriendJoinSheet: View {
     @Bindable var flow: FriendJoinFlow
     @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         let asksToGoIn: Bool = flow.page == .beforeGoingIn
-        PaperSheet(String(localized: "Join with a link", table: "Friends")) {
+        PaperSheet(asksToGoIn ? String(localized: "Join this chapter?", table: "Friends") : String(localized: "Join with a link", table: "Friends")) {
             VStack(alignment: .leading, spacing: 12) {
                 if asksToGoIn { beforeGoingIn } else { paste }
                 if let notice = flow.notice {

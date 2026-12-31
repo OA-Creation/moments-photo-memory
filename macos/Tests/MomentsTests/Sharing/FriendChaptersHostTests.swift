@@ -403,4 +403,18 @@ final class FriendChaptersHostTests: XCTestCase {
         XCTAssertTrue(FriendWords.day(named.days[0]).contains("29"))
         XCTAssertNil(FriendWords.starter(named))
     }
+
+    func testLeavingSaysNothingOfPhotosWithoutAny() {
+        XCTAssertTrue(FriendWords.leaving(photos: 3, keepsWords: true).contains("3"))
+        let none: String = FriendWords.leaving(photos: 0, keepsWords: true)
+        XCTAssertFalse(none.contains("0"), none)
+    }
+
+    func testWhatWasSeenOnAnEarlierDayIsNotCalledToday() {
+        let now = Date()
+        let today: String = FriendWords.note(.offlineSince(now)).title
+        let earlier: String = FriendWords.note(.offlineSince(now.addingTimeInterval(-3 * 86_400))).title
+        XCTAssertTrue(today.contains(":"), today)
+        XCTAssertFalse(earlier.contains(":"), "It says a time of another day: \(earlier)")
+    }
 }

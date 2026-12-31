@@ -50,11 +50,8 @@ final class FriendPeopleUITests: PhoneUITestCase {
         XCTAssertFalse(saying("friends.people.person", "李梅").exists)
     }
 
-    /// p42 and an answer that never comes.
+    /// An answer that never comes.
     func testNothingIsSaidThatIsNotKnown() {
-        openPeople("expected")
-        any("friends.people.approve").tap()
-        XCTAssertTrue(saying("friends.people.person", "还没进来").waitForExistence(timeout: timeout), "It does not say that she has yet to come")
         openPeople("unanswered")
         any("friends.people.approve").tap()
         XCTAssertTrue(any("friends.people.goOn").waitForExistence(timeout: timeout), "It does not say that it is not known")

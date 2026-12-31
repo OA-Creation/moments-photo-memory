@@ -149,7 +149,11 @@ final class FriendChaptersHost {
     func openReading(_ card: FriendShelfCard) {
         guard isShown, let readingTools else { return }
         closedTitle = nil
-        let opened = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone])
+        var now: () -> Date = Date.init
+        #if DEBUG
+        now = demoNow ?? now
+        #endif
+        let opened = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone], now: now)
         reading = opened
         openPage = opened
         way = FriendClosedPage()
@@ -212,6 +216,8 @@ final class FriendChaptersHost {
     #if DEBUG
     /// Somebody else signed in, for a UI test. Nothing is read for them.
     var demoAccountID: String?
+    /// When a chapter of a UI test is read.
+    @ObservationIgnored var demoNow: (() -> Date)?
     #endif
 
     func follow() {

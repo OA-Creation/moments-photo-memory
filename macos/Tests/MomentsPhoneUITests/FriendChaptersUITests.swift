@@ -11,6 +11,20 @@ final class FriendChaptersUITests: PhoneUITestCase {
         if link == nil { XCTAssertTrue(openTab("tab.chapters"), "No Chapters tab") }
     }
 
+    private func says(_ words: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    /// 28-p3, 28-p4: a link that is one, and leads nowhere or to a newer app.
+    func testLinksThatDontOpen() {
+        for (link, title) in [("demo-gone", "这个链接打不开了"), ("demo-newer", "先更新 Moments，再加入")] {
+            open("empty", link: link, language: "zh-Hans")
+            expect("friends.join.notice", "It does not say why")
+            XCTAssertTrue(says(title).waitForExistence(timeout: timeout), "Missing: \(title)")
+            XCTAssertNil(find("friends.join.before", timeout: 1))
+        }
+    }
+
     private func type(_ text: String) {
         let field: XCUIElement = expect("friends.join.field", "No field for the link")
         field.tap()
@@ -46,14 +60,18 @@ final class FriendChaptersUITests: PhoneUITestCase {
         expect("friends.asked", "The request is not on the list")
         XCTAssertTrue(app.staticTexts["12月29日申请了加入一个篇章"].waitForExistence(timeout: timeout))
         XCTAssertNil(find("friends.join.sheet", timeout: 1), "The page stayed open")
+        XCTAssertFalse(says("现在还没有看到同意").exists, "Nobody has looked yet")
+        expect("friends.asked.check", "No way to look").tap()
+        XCTAssertTrue(says("现在还没有看到同意").waitForExistence(timeout: timeout), "The tap gets no answer")
         expect("friends.asked.hide", "No way to hide it").tap()
         XCTAssertTrue(app.staticTexts["12月29日申请了加入一个篇章"].waitForNonExistence(timeout: timeout))
     }
 
-    /// p04: a link from outside opens the page; nobody goes in without a yes.
+    /// 28-p1: a link from outside opens the page; nobody goes in without a yes.
     func testALinkFromOutsideAsksBeforeGoingIn() {
         open("empty", link: "demo-yes")
         expect("friends.join.before", "It does not say what going in means")
+        XCTAssertTrue(app.staticTexts["Join this chapter?"].exists, "It does not ask")
         XCTAssertNil(find("friends.card", timeout: 1), "In without a yes")
         expect("friends.join.goIn", "No button to go in").tap()
         expect("friends.card", "The chapter is not on the list")
@@ -141,7 +159,7 @@ final class FriendChaptersUITests: PhoneUITestCase {
         reach(app.descendants(matching: .any).matching(identifier: "friends.read.notLoaded").firstMatch, "The photo that was not read has no place")
     }
 
-    /// p36: as it was seen before, and when. Never seen: no time is made up.
+    /// p36, 28-p6: as it was seen before, and when. Never seen: no time is made up.
     func testOffline() {
         read("offline")
         expect("friends.read.range", "The first read failed")
@@ -150,6 +168,12 @@ final class FriendChaptersUITests: PhoneUITestCase {
         expect("friends.read.note", "It does not say that this is an earlier state")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "没联网。这是今天")).firstMatch.exists)
         expect("friends.read.range", "What was seen before is gone")
+        read("offlineSince")
+        expect("friends.read.range", "The first read failed")
+        expect("friends.read.back", "No way back").tap()
+        expect("friends.card", "No list").tap()
+        XCTAssertTrue(app.staticTexts["没联网。这是 12月27日 看到的样子"].waitForExistence(timeout: timeout), "It does not say which day")
+        XCTAssertNil(find("friends.read.retry", timeout: 1))
         read("never")
         XCTAssertTrue(app.staticTexts["没有网络"].waitForExistence(timeout: timeout))
         XCTAssertNil(find("friends.read.range", timeout: 1), "It says how much there is without having read it")
@@ -182,12 +206,12 @@ final class FriendChaptersUITests: PhoneUITestCase {
         XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "It says so twice")
     }
 
-    /// Without a name there is only the time, and a newer app is said where
-    /// it matters.
+    /// 28-p8: no name is made up; and a newer app is said where it matters.
     func testNoNameAndANewerApp() {
         read("nameless")
         expect("friends.read.range", "It was not read")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "开始的")).firstMatch.exists)
+        reach(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "friends.read.words", "一位朋友")).firstMatch, "Words without a writer")
         read("newer")
         expect("friends.read.note", "It does not say that a newer app is needed")
         XCTAssertNil(find("friends.read.retry", timeout: 1), "Trying again does not help")

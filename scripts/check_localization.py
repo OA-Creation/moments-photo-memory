@@ -113,7 +113,7 @@ NUMBER_KEYS = {
     'Keep the %@ photos you added before?': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'photos'): 1,
     }),
-    'The %@ photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here.': (['Friends'], {
+    'The %@ photos you added are removed too. Your words stay, and so does what others wrote. After leaving you can’t change or delete words here.': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'photos'): 1,
     }),
     'The %@ photos you added are removed too. After leaving you can’t change or delete words here.': (['Friends'], {

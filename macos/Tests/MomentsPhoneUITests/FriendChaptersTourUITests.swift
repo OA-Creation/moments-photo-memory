@@ -34,6 +34,7 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         }
         relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "empty", "-MomentsFriendDemoLink", "https://www.icloud.com/share/demo-yes"])
         shot("09", "加入之前", when: "friends.join.before", else: "打开已同意的链接后没有出现说明")
+        joining()
         // Under the own chapters, as in the approved mock-up.
         relaunch(more: ["-MomentsFriendDemo", "list"])
         if openTab("tab.chapters"), find("friends.section") != nil {
@@ -44,6 +45,21 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         }
         reading()
         finish()
+    }
+
+    /// What was not drawn at first (proposals 28).
+    private func joining() {
+        chapters("asked")
+        find("friends.asked.check")?.tap()
+        shot("36", "看过了，还没有同意", when: "friends.asked", else: "点了没有回答")
+        openLink("demo-gone")
+        shot("55", "链接打不开了", when: "friends.join.notice", else: "没有写为什么")
+        openLink("demo-newer")
+        shot("56", "先更新才能加入", when: "friends.join.notice", else: "没有写为什么")
+    }
+
+    private func openLink(_ link: String) {
+        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "empty", "-MomentsFriendDemoLink", "https://www.icloud.com/share/" + link])
     }
 
     /// One chapter, page after page.
@@ -64,6 +80,13 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         if find("friends.read.range") != nil { find("friends.read.back")?.tap() }
         find("friends.card")?.tap()
         shot("16", "没联网", when: "friends.read.note", else: "没有写没联网")
+        read("offlineSince")
+        if find("friends.read.range") != nil { find("friends.read.back")?.tap() }
+        find("friends.card")?.tap()
+        shot("57", "没联网，上次看是前几天", when: "friends.read.note", else: "没有写没联网")
+        read("nameless")
+        down(to: "friends.read.words", "一位朋友", "A friend")
+        shot("58", "读不到名字的朋友", when: "friends.read.words", else: "照片下面没有字")
         read("closed")
         if app.alerts.firstMatch.waitForExistence(timeout: 20) {
             shot("17", "篇章打不开了")
@@ -159,10 +182,6 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         } else {
             missing("35", "移出一个人前", "点了「移出…」没有问")
         }
-        openPeople("expected")
-        find("friends.people.approve")?.tap()
-        _ = app.descendants(matching: .any).matching(identifier: "friends.people.asker").firstMatch.waitForNonExistence(timeout: 10)
-        shot("36", "同意了还没进来", when: "friends.people.person", else: "没有写还没进来")
         openPeople("unanswered")
         find("friends.people.approve")?.tap()
         shot("37", "不知道同意到了没有", when: "friends.people.goOn", else: "没有写还没弄清楚")

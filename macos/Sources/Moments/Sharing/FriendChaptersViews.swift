@@ -43,13 +43,27 @@ enum FriendWords {
         return String(localized: "You asked to join a chapter on \(day)", table: "Friends")
     }
 
+    /// - Parameter isUnapproved: they looked, and no yes was there.
+    static func afterAsking(isUnapproved: Bool) -> String {
+        isUnapproved
+            ? String(localized: "No approval seen yet. Moments can’t tell if it was declined. Ask the person who sent the link.", table: "Friends")
+            : String(localized: "Moments can’t tell if it was declined. Ask the person who sent the link.", table: "Friends")
+    }
+
     static func notice(_ notice: FriendChaptersModel.JoinNotice) -> (title: String, detail: String?) {
         let copyAgain = String(localized: "Ask your friend to copy it from Moments again.", table: "Friends")
         switch notice {
         case .notALink: return (String(localized: "This isn’t a chapter link", table: "Friends"), copyAgain)
         // Stopped, closed or mistyped: iCloud says the same for all.
-        case .leadsNowhere: return (copyAgain, nil)
-        case .newerVersion: return (String(localized: "Update Moments to keep syncing"), nil)
+        case .leadsNowhere:
+            return (String(localized: "This link doesn’t open", table: "Friends"), String(
+                localized: "Sharing may have stopped, or part of the link is missing. Ask your friend to copy it from Moments again.", table: "Friends"
+            ))
+        case .newerVersion:
+            return (
+                String(localized: "Update Moments first, then join", table: "Friends"),
+                String(localized: "This chapter comes from a newer version of Moments.", table: "Friends")
+            )
         case .offline: return (String(localized: "No connection"), String(localized: "Check your connection and try again.", table: "Settings"))
         case .failed: return (String(localized: "Try again in a moment."), nil)
         }
@@ -98,8 +112,8 @@ struct FriendCoverPicture: View {
     }
 }
 
-/// Small faces of whoever is in: the first letter of a name, me last. A
-/// name iCloud doesn't tell leaves its face without a letter.
+/// Small faces of whoever is in: the first letter of a name, me last. Where
+/// iCloud doesn't tell the name, a small figure.
 struct FriendFaces: View {
     let people: [FriendShelfCard.Person]
     let side: CGFloat
@@ -129,10 +143,19 @@ struct FriendFace: View {
     let side: CGFloat
 
     var body: some View {
-        Text(verbatim: letter)
-            .font(.caption.weight(.semibold))
-            .minimumScaleFactor(0.5)
-            .lineLimit(1)
+        Group {
+            if letter.isEmpty {
+                Image(systemName: "person")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(side * 0.28)
+            } else {
+                Text(verbatim: letter)
+                    .font(.caption.weight(.semibold))
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+            }
+        }
             .foregroundStyle(person.isMe ? Paper.accent : Paper.muted)
             .frame(width: side, height: side)
             .background(Paper.line, in: Circle())

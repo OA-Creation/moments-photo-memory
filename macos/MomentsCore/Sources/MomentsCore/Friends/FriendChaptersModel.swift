@@ -70,6 +70,10 @@ public final class FriendChaptersModel {
 
     public private(set) var cards: [FriendShelfCard] = []
     public private(set) var requests: [FriendRequestNote] = []
+    /// The person asked whether these were approved, and the last read, a
+    /// whole one, didn't show it.
+    private var unapproved: [FriendRequestNote] = []
+    @ObservationIgnored private var checked: [FriendRequestNote] = []
     /// False also before the first read: then nothing may be called empty.
     public private(set) var isWhole = false
     /// The last read ended without telling everything.
@@ -102,8 +106,19 @@ public final class FriendChaptersModel {
         isJoining = false
         notice = nil
         requests = []
+        unapproved = []
+        checked = []
         readRequests()
     }
+
+    /// "Check for approval". Whether nothing was seen is said only after a
+    /// whole read; a request that was approved is gone by then.
+    public func check(_ request: FriendRequestNote) async {
+        checked.append(request)
+        await refresh()
+    }
+
+    public func isUnapproved(_ request: FriendRequestNote) -> Bool { unapproved.contains(request) }
 
     /// The newest read wins.
     public func refresh() async {
@@ -120,6 +135,8 @@ public final class FriendChaptersModel {
         isWhole = read?.isWhole == true
         mayMissSome = !isWhole
         readRequests()
+        unapproved = isWhole ? unapproved + checked : []
+        checked = []
     }
 
     public func picture(of card: FriendShelfCard) async -> URL? {

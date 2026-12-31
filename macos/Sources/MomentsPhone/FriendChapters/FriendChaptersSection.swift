@@ -156,9 +156,9 @@ private struct FriendRequestCard: View {
             FriendNoteCard(
                 symbol: "clock",
                 title: Text(verbatim: FriendWords.asked(request)),
-                message: Text("Moments can’t tell if it was declined. Ask the person who sent the link.", tableName: "Friends")
+                message: Text(verbatim: FriendWords.afterAsking(isUnapproved: host.model.isUnapproved(request)))
             ) {
-                FriendNoteAction(Text("Check for approval", tableName: "Friends"), id: "friends.asked.check") { await host.model.refresh() }
+                FriendNoteAction(Text("Check for approval", tableName: "Friends"), id: "friends.asked.check") { await host.model.check(request) }
                 FriendNoteAction(Text("Ask again", tableName: "Friends"), id: "friends.asked.again") { host.openJoin() }
                 FriendNoteAction(Text("Hide this", tableName: "Friends"), id: "friends.asked.hide") { host.model.hide(request) }
             }

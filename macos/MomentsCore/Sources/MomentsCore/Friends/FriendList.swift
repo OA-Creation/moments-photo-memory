@@ -17,7 +17,7 @@ public struct FriendList: Equatable, Sendable {
         func person(_ account: String?, _ name: String?, _ id: String, isStarter: Bool) -> FriendPeopleModel.Person {
             FriendPeopleModel.Person(
                 id: id, name: name, photos: account.map { (account: String) in reading.photos.count { $0.writer == account } },
-                isMe: account == me, isStarter: isStarter, isExpected: false, member: nil
+                isMe: account == me, isStarter: isStarter, member: nil
             )
         }
         let others = members.filter { $0.isIn && $0.account != reading.starter }.map {

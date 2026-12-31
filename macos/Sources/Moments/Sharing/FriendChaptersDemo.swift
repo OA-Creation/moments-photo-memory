@@ -26,6 +26,8 @@ import UniformTypeIdentifiers
 enum FriendChaptersDemo {
     enum State: String {
         case empty, list, asks, asked, unknown, incomplete
+        /// A Mac with macOS 15: nobody can ask to join there.
+        case oldSystem
     }
 
     static let launchArgument = "-MomentsFriendDemo"
@@ -43,6 +45,10 @@ enum FriendChaptersDemo {
             people: value(after: FriendPeopleDemo.launchArgument, in: arguments),
             words: value(after: FriendMyWordsDemo.launchArgument, in: arguments), end: end
         )
+        if value(after: FriendReadingDemo.launchArgument, in: arguments) == FriendReadingDemo.State.offlineSince.rawValue {
+            // The day of the approved mock-up, so that screenshots compare.
+            host.demoNow = { () -> Date in day(27) }
+        }
         host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools }, words: reading.myWords)
         if let link = value(after: linkArgument, in: arguments).flatMap({ FriendChapterLink(pasted: $0) }) { host.open(link) }
     }
@@ -78,7 +84,7 @@ enum FriendChaptersDemo {
 
         var tools: FriendChaptersTools {
             FriendChaptersTools(
-                canAsk: true,
+                canAsk: state != .oldSystem,
                 read: { (_: [FriendShelfCard]) async throws -> FriendShelfRead in
                     FriendShelfRead(cards: self.isIn && self.end?.isOver != true ? [self.card] : [], isWhole: self.state != .incomplete)
                 },
@@ -126,8 +132,7 @@ enum FriendChaptersDemo {
         @discardableResult
         private func note(_ id: String, isConfirmed: Bool) -> FriendRequestNote {
             // The day of the approved mock-up, so that screenshots compare.
-            let day: Date = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 12)) ?? .now
-            let note = FriendRequestNote(id: id, askedAt: day, isConfirmed: isConfirmed)
+            let note = FriendRequestNote(id: id, askedAt: FriendChaptersDemo.day(29), isConfirmed: isConfirmed)
             requests.removeAll { $0.id == id }
             requests.insert(note, at: 0)
             return note
@@ -136,6 +141,11 @@ enum FriendChaptersDemo {
         private func say(_ chinese: String, _ other: String) -> String {
             FriendChaptersDemo.say(chinese, other)
         }
+    }
+
+    /// Of December, as in the mock-ups.
+    private static func day(_ day: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) ?? .now
     }
 
     static func say(_ chinese: String, _ other: String) -> String {

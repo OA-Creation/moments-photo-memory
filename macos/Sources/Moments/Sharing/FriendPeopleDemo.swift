@@ -10,8 +10,6 @@ final class FriendPeopleDemo: FriendDoorCloud {
     enum State: String {
         /// Lena asks, Jonas is in.
         case asks
-        /// Once let in, Lena has yet to come.
-        case expected
         /// The answer to Lena never arrives.
         case unanswered
         /// Jonas left without the app.
@@ -39,7 +37,7 @@ final class FriendPeopleDemo: FriendDoorCloud {
     init(_ state: String?, cloud: FriendWritingDemo, zone _: FriendChapterZone) {
         self.state = state.flatMap(State.init) ?? .asks
         self.cloud = cloud
-        if [.asks, .expected, .unanswered].contains(self.state) {
+        if [.asks, .unanswered].contains(self.state) {
             askers = [FriendAsker(id: 0, account: "_lena", name: FriendChaptersDemo.say("李梅", "Lena"), contact: "lena@example.com")]
         }
         if ![.gone, .back, .halfway].contains(self.state) { members = [Self.jonas] }
@@ -63,7 +61,7 @@ final class FriendPeopleDemo: FriendDoorCloud {
     func approval(of asker: FriendAsker, in share: Int, saving writer: FriendSave?) async throws -> Request {
         Request(quoted: share, change: { (demo: FriendPeopleDemo) in
             demo.askers.removeAll { $0.id == asker.id }
-            demo.members.append(FriendMember(id: demo.members.count, account: asker.account, name: asker.name, isIn: demo.state != .expected))
+            demo.members.append(FriendMember(id: demo.members.count, account: asker.account, name: asker.name, isIn: true))
         }, saves: [writer].compactMap { $0 })
     }
 

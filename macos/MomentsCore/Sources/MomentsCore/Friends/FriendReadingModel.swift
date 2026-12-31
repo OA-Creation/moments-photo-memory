@@ -68,9 +68,9 @@ public final class FriendReadingModel {
     public enum Note: Equatable, Sendable {
         case missing
         case newerVersion
-        /// This is how it looked today at that time.
+        /// This is how it looked then.
         case offlineSince(Date)
-        /// Not read today: no time is said.
+        /// Never read: no time is said.
         case offline
     }
 
@@ -125,7 +125,6 @@ public final class FriendReadingModel {
 
     @ObservationIgnored private let tools: FriendReadingTools
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private var isOpen = true
     @ObservationIgnored private var newest = 0
     @ObservationIgnored private var naming: Task<[String: String], Never>?
@@ -135,11 +134,10 @@ public final class FriendReadingModel {
     /// - Parameter earlier: what this page showed when it was last open.
     public init(
         card: FriendShelfCard, tools: FriendReadingTools, earlier: FriendSeenChapter? = nil,
-        calendar: Calendar = .current, now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init
     ) {
         self.card = card
         self.tools = tools
-        self.calendar = calendar
         self.now = now
         seen = earlier
         writing = tools.sender.map(FriendWritingModel.init)
@@ -227,7 +225,7 @@ public final class FriendReadingModel {
                 forget()
                 return
             case .wait:
-                if let at = seen?.seenAt, calendar.isDate(at, inSameDayAs: now()) { trouble = .offlineSince(at) } else { trouble = .offline }
+                trouble = seen.map { .offlineSince($0.seenAt) } ?? .offline
             case .wrongAccount, .tokenExpired, .stuck, .nothingThere, .other, nil:
                 trouble = .missing
             }

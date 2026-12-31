@@ -33,7 +33,7 @@ extension FriendWords {
 
     /// p26 names one photo, and that the words stay. The others say only what
     /// is true for them, in the same words.
-    private static func leaving(photos: Int, keepsWords: Bool) -> String {
+    static func leaving(photos: Int, keepsWords: Bool) -> String {
         switch (photos > 0, keepsWords) {
         case (true, true) where photos == 1:
             String(
@@ -42,12 +42,13 @@ extension FriendWords {
             )
         case (true, true):
             String(
-                localized: "The \(photos) photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here.",
+                localized: "The \(photos) photos you added are removed too. Your words stay, and so does what others wrote. After leaving you can’t change or delete words here.",
                 table: "Friends"
             )
         case (true, false):
             String(localized: "The \(photos) photos you added are removed too. After leaving you can’t change or delete words here.", table: "Friends")
-        case (false, true): String(localized: "Your words stay. After leaving you can’t change or delete words here.", table: "Friends")
+        case (false, true):
+            String(localized: "Your words stay, and so does what others wrote. After leaving you can’t change or delete words here.", table: "Friends")
         case (false, false): String(localized: "After leaving you can’t change or delete words here.", table: "Friends")
         }
     }

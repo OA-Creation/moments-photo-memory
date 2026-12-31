@@ -22,9 +22,8 @@ private struct FriendChaptersJoining: ViewModifier {
 }
 
 /// "Join with a link" (approved mock-ups p02, p06), and for whoever may go
-/// in already what that means (p04, without its headline "%@ approved you":
-/// a yes lets the person in by itself, so whoever comes here has mostly left
-/// before, and the link doesn't tell which of the two it is).
+/// in already what that means (28-p1). A yes lets the person in by itself, so
+/// whoever comes here has mostly left before.
 struct FriendJoinSheet: View {
     @Bindable var flow: FriendJoinFlow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -129,6 +128,12 @@ struct FriendJoinSheet: View {
                 .foregroundStyle(Paper.accent)
                 .padding(.vertical, 20)
                 .accessibilityHidden(true)
+            Text("Join this chapter?", tableName: "Friends")
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("friends.join.title")
             Group {
                 Text("You’ll see the photos and what everyone wrote. You can write, add photos and save them too.", tableName: "Friends")
                 Text("Everyone in it sees what you write, the photos you add and your iCloud name.", tableName: "Friends")

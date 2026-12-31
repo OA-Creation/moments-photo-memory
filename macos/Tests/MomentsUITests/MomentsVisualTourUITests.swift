@@ -2059,6 +2059,18 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("06", "加入之前", "打开已同意的链接后没有出现说明")
         }
+        app.terminate()
+        launch(["-MomentsFriendDemo", "oldSystem"])
+        find("sidebar.trips")?.click()
+        if let shelf = find("trips.shelf", timeout: 20) {
+            for _ in 0 ..< 12 where find("friends.join.needsNewerSystem", timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }
+        }
+        if find("friends.join.needsNewerSystem") != nil {
+            settle(0.6)
+            shot("39", "macOS 15 不能用链接加入")
+        } else {
+            missing("39", "macOS 15 不能用链接加入", "没有写要 macOS 26")
+        }
         startChapterWithFriends()
         readChapterWithFriends()
         finish()

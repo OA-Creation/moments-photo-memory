@@ -73,7 +73,7 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
     private func side(_ shown: FriendChapterPage.Photo?) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let name = shown?.addedBy.flatMap(FriendWords.name) {
+                if let name = shown?.addedBy.map({ FriendWords.friend(FriendWords.name($0)) }) {
                     Text(verbatim: name)
                         .font(PaperType.title)
                         .foregroundStyle(Paper.ink)

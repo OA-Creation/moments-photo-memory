@@ -17,11 +17,6 @@ final class FriendReadingModelTests: XCTestCase {
     private var meanwhile: () async -> Void = {}
     private var clock = Date(timeIntervalSince1970: 1_796_000_000)
 
-    private var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        return calendar
-    }
 
     private var card: FriendShelfCard {
         FriendShelfCard(zone: zone, title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false)
@@ -34,7 +29,7 @@ final class FriendReadingModelTests: XCTestCase {
             picture: { _ in await self.meanwhile(); return self.file },
             keepOnly: { self.kept.append($0) },
             close: { self.closed += 1 }
-        ), earlier: earlier, calendar: utc, now: { self.clock })
+        ), earlier: earlier, now: { self.clock })
     }
 
     /// They may come after the chapter.
@@ -70,7 +65,7 @@ final class FriendReadingModelTests: XCTestCase {
         XCTAssertEqual(kept.map(\.count), [1])
     }
 
-    func testOfflineTodaySaysWhenAndLaterSaysNoTime() async {
+    func testOfflineSaysWhenItWasSeen() async {
         let model = model()
         answer = .failure(FriendReadFailure.wait(seconds: 3))
         await model.refresh()
@@ -86,7 +81,7 @@ final class FriendReadingModelTests: XCTestCase {
         XCTAssertEqual(model.page?.photoCount, 1)
         clock += 86_400
         await model.refresh()
-        XCTAssertEqual(model.note, .offline)
+        XCTAssertEqual(model.note, .offlineSince(seenAt), "The page says which day")
         XCTAssertEqual(model.page?.photoCount, 1)
         XCTAssertEqual(kept.count, 1, "Nothing goes without a whole read")
     }

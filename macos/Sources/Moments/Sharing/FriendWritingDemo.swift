@@ -50,7 +50,7 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
     func page(after _: Int?, withPictures _: Bool, check: () throws -> Void) async throws -> FriendReadPage<Int> {
         reads += 1
         if end.isOver { throw FriendReadFailure.notThere }
-        if state == .never || state == .offline && reads > 1 { throw FriendReadFailure.wait(seconds: 1) }
+        if state == .never || [.offline, .offlineSince].contains(state) && reads > 1 { throw FriendReadFailure.wait(seconds: 1) }
         if state == .closed || state == .closedLater && reads > 1 { throw FriendReadFailure.notThere }
         if let back, back > Date() { throw FriendReadFailure.wait(seconds: 1) }
         // Another device of this person changed their words after the page came.

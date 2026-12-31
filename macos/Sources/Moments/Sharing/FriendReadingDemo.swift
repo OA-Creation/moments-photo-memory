@@ -14,6 +14,8 @@ final class FriendReadingDemo {
         /// The first read is whole, every later one finds no network. So
         /// words are surely not sent.
         case offline
+        /// As `offline`, and the first read was days ago.
+        case offlineSince
         /// Never read, and no network.
         case never
         /// Closed under its reader.

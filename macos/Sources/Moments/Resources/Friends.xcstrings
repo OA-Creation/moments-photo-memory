@@ -23,28 +23,6 @@
         }
       }
     },
-    "%@ approved you" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ hat dich zugelassen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ approved you"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@同意你加入了"
-          }
-        }
-      }
-    },
     "%@ has been removed. Some photos are still here." : {
       "localizations" : {
         "de" : {
@@ -615,6 +593,28 @@
         }
       }
     },
+    "A friend" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Person"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A friend"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一位朋友"
+          }
+        }
+      }
+    },
     "About %@ of your iCloud storage" : {
       "localizations" : {
         "de" : {
@@ -971,28 +971,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同意"
-          }
-        }
-      }
-    },
-    "Approved" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zugelassen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approved"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已经同意的人"
           }
         }
       }
@@ -1723,6 +1701,28 @@
         }
       }
     },
+    "Join this chapter?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesem Kapitel beitreten?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Join this chapter?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入这个篇章？"
+          }
+        }
+      }
+    },
     "Join with a link" : {
       "localizations" : {
         "de" : {
@@ -1763,6 +1763,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用链接加入…"
+          }
+        }
+      }
+    },
+    "Joining with a link needs macOS 26. You can also join on your iPhone." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit einem Link beitreten geht ab macOS 26. Oder auf deinem iPhone."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joining with a link needs macOS 26. You can also join on your iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用链接加入，需要 macOS 26。用 iPhone 也能加入。"
           }
         }
       }
@@ -2039,6 +2061,28 @@
         }
       }
     },
+    "No approval seen yet. Moments can’t tell if it was declined. Ask the person who sent the link." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine Zustimmung zu sehen. Moments kann nicht erkennen, ob abgelehnt wurde. Frag die Person, die den Link geschickt hat."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No approval seen yet. Moments can’t tell if it was declined. Ask the person who sent the link."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在还没有看到同意。Moments 看不出对方有没有拒绝。可以问问发链接的人。"
+          }
+        }
+      }
+    },
     "No words" : {
       "localizations" : {
         "de" : {
@@ -2259,28 +2303,6 @@
         }
       }
     },
-    "Not here yet. Ask %@ to open the link again." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Noch nicht dabei. Bitte %@, den Link noch einmal zu öffnen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not here yet. Ask %@ to open the link again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没进来。请%@再打开一次链接。"
-          }
-        }
-      }
-    },
     "Not in the chapter yet, only here" : {
       "localizations" : {
         "de" : {
@@ -2497,6 +2519,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有加进篇章。"
+          }
+        }
+      }
+    },
+    "Offline. This is how it looked on %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline. So sah es am %@ aus"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline. This is how it looked on %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网。这是 %@ 看到的样子"
           }
         }
       }
@@ -3191,6 +3235,28 @@
         }
       }
     },
+    "Sharing may have stopped, or part of the link is missing. Ask your friend to copy it from Moments again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vielleicht wurde das Teilen beendet, oder ein Teil des Links fehlt. Bitte deinen Freund, ihn in Moments noch einmal zu kopieren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing may have stopped, or part of the link is missing. Ask your friend to copy it from Moments again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享可能停止了，或者链接没有复制完整。请朋友从 Moments 里再复制一次。"
+          }
+        }
+      }
+    },
     "Sharing may have stopped, or you are no longer in this chapter. What you wrote on this device is still here." : {
       "localizations" : {
         "de" : {
@@ -3559,7 +3625,7 @@
         }
       }
     },
-    "The %lld photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here." : {
+    "The %lld photos you added are removed too. Your words stay, and so does what others wrote. After leaving you can’t change or delete words here." : {
       "localizations" : {
         "de" : {
           "variations" : {
@@ -3567,13 +3633,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Auch dein Foto wird entfernt. Deine Texte bleiben, auch was andere darunter geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
+                  "value" : "Auch dein Foto wird entfernt. Deine Texte bleiben, auch was andere geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Auch deine %lld Fotos werden entfernt. Deine Texte bleiben, auch was andere darunter geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
+                  "value" : "Auch deine %lld Fotos werden entfernt. Deine Texte bleiben, auch was andere geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
                 }
               }
             }
@@ -3585,13 +3651,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "The photo you added is removed too. Your words stay, and so does what others wrote under it. After leaving you can’t change or delete words here."
+                  "value" : "The photo you added is removed too. Your words stay, and so does what others wrote. After leaving you can’t change or delete words here."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "The %lld photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here."
+                  "value" : "The %lld photos you added are removed too. Your words stay, and so does what others wrote. After leaving you can’t change or delete words here."
                 }
               }
             }
@@ -3787,6 +3853,28 @@
         }
       }
     },
+    "This chapter comes from a newer version of Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Kapitel stammt aus einer neueren Version von Moments."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This chapter comes from a newer version of Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个篇章来自更新版的 Moments。"
+          }
+        }
+      }
+    },
     "This copy is yours. It stays even if the photo is removed from the chapter." : {
       "localizations" : {
         "de" : {
@@ -3827,6 +3915,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这不是篇章链接"
+          }
+        }
+      }
+    },
+    "This link doesn’t open" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Link lässt sich nicht öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This link doesn’t open"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个链接打不开了"
           }
         }
       }
@@ -4033,6 +4143,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写在这些照片下面的"
+          }
+        }
+      }
+    },
+    "Update Moments first, then join" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erst Moments aktualisieren, dann beitreten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Moments first, then join"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先更新 Moments，再加入"
           }
         }
       }
@@ -4477,24 +4609,24 @@
         }
       }
     },
-    "Your words stay. After leaving you can’t change or delete words here." : {
+    "Your words stay, and so does what others wrote. After leaving you can’t change or delete words here." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Deine Texte bleiben. Danach kannst du hier nichts mehr ändern oder löschen."
+            "value" : "Deine Texte bleiben, auch was andere geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your words stay. After leaving you can’t change or delete words here."
+            "value" : "Your words stay, and so does what others wrote. After leaving you can’t change or delete words here."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你写的字会留下。退出以后，你就不能再改或删这里的字了。"
+            "value" : "你写的字会留下，照片下面别人写的也会。退出以后，你就不能再改或删这里的字了。"
           }
         }
       }

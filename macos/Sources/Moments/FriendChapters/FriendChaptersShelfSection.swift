@@ -15,6 +15,14 @@ struct FriendChaptersShelfSection: View {
                 .foregroundStyle(Paper.ink)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("friends.section")
+            // The Mac can still read, write and start one.
+            if !model.canAsk {
+                Text("Joining with a link needs macOS 26. You can also join on your iPhone.", tableName: "Friends")
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("friends.join.needsNewerSystem")
+            }
             if model.mayMissSome || FriendStarting.shared.mayMissSome {
                 FriendShelfNote(
                     symbol: "info.circle", title: String(localized: "Not everything loaded. Some may be missing.", table: "Friends")
@@ -86,9 +94,9 @@ struct FriendChaptersShelfSection: View {
         if request.isConfirmed {
             FriendShelfNote(
                 symbol: "clock", title: FriendWords.asked(request),
-                detail: String(localized: "Moments can’t tell if it was declined. Ask the person who sent the link.", table: "Friends")
+                detail: FriendWords.afterAsking(isUnapproved: host.model.isUnapproved(request))
             ) {
-                FriendShelfAction(String(localized: "Check for approval", table: "Friends"), id: "friends.asked.check") { await host.model.refresh() }
+                FriendShelfAction(String(localized: "Check for approval", table: "Friends"), id: "friends.asked.check") { await host.model.check(request) }
                 again
                 FriendShelfAction(String(localized: "Hide this", table: "Friends"), id: "friends.asked.hide") { host.model.hide(request) }
             }

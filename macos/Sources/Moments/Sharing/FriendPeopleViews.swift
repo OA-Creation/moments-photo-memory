@@ -13,11 +13,13 @@ extension FriendWords {
 
     static func somebody(_ writer: FriendChapterPage.Writer) -> String { somebody(name(writer)) }
 
+    /// Beside a face, for whoever is or was in and iCloud doesn't name.
+    static func friend(_ name: String?) -> String { name ?? String(localized: "A friend", table: "Friends") }
+
     /// A name, or "this person", may stand first.
     private static func sentence(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
     static func detail(_ person: FriendPeopleModel.Person) -> String? {
-        if person.isExpected { return String(localized: "Not here yet. Ask \(somebody(person.name)) to open the link again.", table: "Friends") }
         guard let photos = person.photos else { return nil }
         return person.isStarter
             ? String(localized: "Started this chapter · added \(photos)", table: "Friends")
@@ -168,13 +170,9 @@ struct FriendPeopleList<Group: ViewModifier>: View {
                         .padding(.horizontal, 12)
                 }
             }
-            let expected: [FriendPeopleModel.Person] = people.people.filter(\.isExpected)
-            if !expected.isEmpty {
-                section(Text("Approved", tableName: "Friends")) { rows(expected) }
-            }
             section(Text("People in this chapter", tableName: "Friends")) {
                 if people.hasLooked {
-                    rows(people.people.filter { !$0.isExpected })
+                    rows(people.people)
                 } else if let list {
                     rows(list)
                 } else if people.isWorking {
@@ -227,7 +225,7 @@ struct FriendPersonRows: View {
                 if person.id != shown.first?.id { Rectangle().fill(Paper.rule).frame(height: 1) }
                 HStack(spacing: 12) {
                     FriendPersonLabel(
-                        name: person.isMe ? String(localized: "Me") : person.name, detail: FriendWords.detail(person), isMe: person.isMe,
+                        name: person.isMe ? String(localized: "Me") : person.name, unnamed: FriendWords.friend(nil), detail: FriendWords.detail(person), isMe: person.isMe,
                         nameFont: nameFont, detailFont: detailFont
                     )
                     .accessibilityIdentifier("friends.people.person")
@@ -257,6 +255,7 @@ struct FriendPersonRows: View {
 /// A face, a name and one line under it.
 private struct FriendPersonLabel: View {
     let name: String?
+    let unnamed: String
     let detail: String?
     let isMe: Bool
     let nameFont: Font
@@ -267,7 +266,7 @@ private struct FriendPersonLabel: View {
             FriendFace(person: FriendShelfCard.Person(name: name, isMe: isMe), side: 36)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: FriendWords.somebody(name))
+                Text(verbatim: name ?? unnamed)
                     .font(nameFont)
                     .foregroundStyle(Paper.ink)
                 if let detail {
@@ -294,7 +293,7 @@ private struct FriendAskerRow: View {
     var body: some View {
         VStack(spacing: 10) {
             FriendPersonLabel(
-                name: asker.name ?? asker.contact, detail: asker.name == nil ? nil : asker.contact, isMe: false,
+                name: asker.name ?? asker.contact, unnamed: FriendWords.somebody(nil), detail: asker.name == nil ? nil : asker.contact, isMe: false,
                 nameFont: nameFont, detailFont: detailFont
             )
             .accessibilityIdentifier("friends.people.asker")

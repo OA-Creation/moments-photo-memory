@@ -22,10 +22,8 @@ public final class FriendPeopleModel {
         /// The person who started the chapter, and looks at it.
         public let isMe: Bool
         public let isStarter: Bool
-        /// Let in just now, and iCloud says that they have yet to come.
-        public let isExpected: Bool
         let member: FriendMember?
-        public var mayBeRemoved: Bool { member != nil && !isExpected }
+        public var mayBeRemoved: Bool { member != nil }
     }
 
     /// Something about one person that is not settled.
@@ -80,7 +78,7 @@ public final class FriendPeopleModel {
     /// The list was seen since the chapter was opened.
     public private(set) var hasLooked = false
     /// How many are in, once that was seen.
-    public var count: Int? { hasLooked ? people.count { !$0.isExpected } : nil }
+    public var count: Int? { hasLooked ? people.count : nil }
     /// To send to others, who then ask. Nil until iCloud told it.
     public private(set) var link: URL?
     public var isWorking: Bool { work.isWorking }
@@ -100,7 +98,6 @@ public final class FriendPeopleModel {
     var look: FriendPeopleLook?
     /// What iCloud called them while the app runs: whoever left has no name.
     @ObservationIgnored private var names: [String: String] = [:]
-    @ObservationIgnored private var expected: Set<String> = []
     /// The question that had its yes. It counts once.
     @ObservationIgnored var accepted: UUID?
     /// "Keep for now", until the app ends.
@@ -200,13 +197,11 @@ public final class FriendPeopleModel {
         for asker in look.askers { keep(asker.name, of: asker.account) }
         for member in look.members { keep(member.name, of: member.account) }
         func photos(_ person: String) -> Int { look.chapter.photos.count { $0.writer == person } }
-        people = [Person(id: account, name: names[account], photos: photos(account), isMe: true, isStarter: true, isExpected: false, member: nil)]
-        for member in look.members where member.account != account {
-            let isExpected = !member.isIn && member.account.map(expected.contains) == true
-            guard member.isIn || isExpected else { continue }
+        people = [Person(id: account, name: names[account], photos: photos(account), isMe: true, isStarter: true, member: nil)]
+        for member in look.members where member.isIn && member.account != account {
             people.append(Person(
                 id: member.account ?? "#\(member.id)", name: member.name ?? member.account.flatMap { names[$0] },
-                photos: member.account.map(photos), isMe: false, isStarter: false, isExpected: isExpected, member: member
+                photos: member.account.map(photos), isMe: false, isStarter: false, member: member
             ))
         }
         load()
@@ -276,9 +271,7 @@ public final class FriendPeopleModel {
                     outcome = try await self.door.refuse(asker, seen: look)
                 }
                 switch outcome {
-                case .done:
-                    isDone = true
-                    if isYes, let person = asker.account { self.expected.insert(person) }
+                case .done: isDone = true
                 case .notDone: why = .failed
                 case .notKnown(let trouble):
                     // An approval of somebody iCloud names has its note.
