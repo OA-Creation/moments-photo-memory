@@ -93,6 +93,10 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     var canTakeRequests = true
     /// iCloud doesn't say who somebody is.
     var hidesAccounts = false
+    /// People on the list who aren't in, as iCloud shows whoever left.
+    var namelessOutside = 0
+    /// iCloud doesn't change the share's version.
+    var fixedVersion: String?
     /// What reached iCloud's door, in order.
     var steps: [String] = []
 
@@ -137,13 +141,13 @@ extension FriendTestCloud: FriendDoorCloud {
         guard server.isReachable else { throw FriendSendTrouble.wait(seconds: 0) }
         guard let share = server.contents[Server.shareName] else { throw FriendSendTrouble.noAccess }
         return FriendPeople(
-            share: share, version: "\(share.tag)",
+            share: share, version: fixedVersion ?? "\(share.tag)",
             askers: Server.names(share.record.fields["askers"]).sorted().enumerated().map {
                 FriendAsker(id: $0, account: hidesAccounts ? nil : $1, name: "Name of \($1)", contact: nil)
             },
             members: Server.names(share.record.fields["members"]).sorted().enumerated().map {
                 FriendMember(id: $0, account: hidesAccounts ? nil : $1, name: nil, isIn: true)
-            }
+            } + (0..<namelessOutside).map { FriendMember(id: 100 + $0, account: nil, name: nil, isIn: false) }
         )
     }
 

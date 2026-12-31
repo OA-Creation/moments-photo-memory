@@ -289,4 +289,36 @@ final class FriendDoorTests: XCTestCase {
             XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("Name of"))
         }
     }
+
+    /// They were removed, asked again, and iCloud didn't name them at the yes.
+    func testAMemberWhoWasRemovedBeforeGetsANewStay() async throws {
+        let old = FriendWriting(state: .closed(.removed), period: FriendRecordName.newRandom(), isUsed: true)
+        put(anna, old)
+        cloud.hidesAccounts = true
+        _ = try await approve(anna)
+        cloud.hidesAccounts = false
+        let door = door(), view = try await door.look()
+        let outcome = try await door.admitMembers(seen: view)
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(writing(anna)?.state, .open)
+        XCTAssertNotEqual(writing(anna)?.period, old.period)
+    }
+
+    /// The list is read first: they are in it, and removed a moment later.
+    func testARemovalWhileLookingIsNotAYes() async throws {
+        put(ben, .admitted())
+        server.add(ben)
+        var isFirst = true
+        cloud.beforePage = { [server, ben, unowned self] in
+            guard isFirst else { return }
+            isFirst = false
+            server!.remove(ben)
+            self.put(ben, FriendWriting(state: .closed(.removed), period: FriendRecordName.newRandom(), isUsed: true))
+        }
+        let door = door(), view = try await door.look()
+        XCTAssertEqual(view.chapter.reading.writers[ben]?.state, .closed(.removed))
+        let outcome = try await door.admitMembers(seen: view)
+        XCTAssertEqual(outcome, .notDone(why: .conflict))
+        XCTAssertEqual(writing(ben)?.state, .closed(.removed))
+    }
 }

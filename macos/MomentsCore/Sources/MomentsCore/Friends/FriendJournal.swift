@@ -12,6 +12,12 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         /// Sets up a new chapter. `settled` means here that iCloud confirmed
         /// its zone.
         case create
+        /// This device went in with a link that needed no new yes, so the
+        /// person may have left before. Kept until they said what to do with
+        /// their photos from then; it sends nothing.
+        case enter
+        /// Ends the stay from before, like `leave`, and begins a new one.
+        case comeBack
     }
 
     public enum Phase: Equatable, Sendable, Codable {
@@ -111,9 +117,9 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     func mayBecome(_ next: Phase) -> Bool {
         switch (phase, next) {
         case (.unanswered, .settled): kind == .post || kind == .approve || kind == .create
-        case (.unanswered, .clearing): kind == .leave || kind == .remove
+        case (.unanswered, .clearing): kind == .leave || kind == .remove || kind == .comeBack
         case (.clearing(let old), .clearing(let new)): Set(new).isSubset(of: old)
-        case (.clearing([]), .ending): kind == .leave || kind == .remove
+        case (.clearing([]), .ending): kind == .leave || kind == .remove || kind == .comeBack
         default: false
         }
     }
@@ -122,7 +128,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// What changes a writer's record needs the old one, or nobody could
     /// settle it after a crash.
     var mayBegin: Bool {
-        if [.post, .leave, .remove].contains(kind), writer == nil { return false }
+        if [.post, .leave, .remove, .comeBack].contains(kind), writer == nil { return false }
         return switch phase {
         case .clearing(let targets): kind == .takeOut && !targets.isEmpty
         case .unanswered: kind != .takeOut
@@ -142,7 +148,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         if kind == .create { return new.kind != .stop }
         guard person == new.person, period == new.period else { return false }
         switch new.kind {
-        case .post: return kind == .post || kind == .leave || kind == .remove
+        case .post: return [.post, .leave, .remove, .comeBack].contains(kind)
         case .takeOut: return false
         default: return kind == new.kind
         }
