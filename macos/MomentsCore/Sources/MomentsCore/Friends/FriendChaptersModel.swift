@@ -81,7 +81,8 @@ public final class FriendChaptersModel {
     /// Nobody is signed in, or sharing isn't ready: no list at all.
     public var isReady: Bool { tools != nil }
 
-    @ObservationIgnored private var tools: FriendChaptersTools?
+    /// Observed: the pages show nothing until it is there.
+    private var tools: FriendChaptersTools?
     /// Goes up with the account, so that nothing of the last one arrives.
     @ObservationIgnored private var era = 0
     @ObservationIgnored private var newestRead = 0

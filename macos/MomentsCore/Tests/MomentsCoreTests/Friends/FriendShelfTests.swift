@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import MomentsCore
 
@@ -177,6 +178,16 @@ final class FriendShelfTests: XCTestCase {
         XCTAssertEqual(model.cards, [])
         XCTAssertFalse(model.isReady)
         XCTAssertFalse(model.isReading)
+    }
+
+    /// The pages show nothing until the model is ready: they have to hear of it.
+    func testThePagesHearThatSomebodyIsSignedIn() {
+        let model = FriendChaptersModel()
+        nonisolated(unsafe) var heard = 0
+        withObservationTracking { _ = model.isReady } onChange: { heard += 1 }
+        model.use(tools())
+        XCTAssertEqual(heard, 1)
+        XCTAssertTrue(model.isReady)
     }
 
     func testWhatIsNotALinkIsNeverSent() async {
