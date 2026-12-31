@@ -21,6 +21,15 @@ enum PhoneRoute: Hashable {
     /// recent photos inside `WritingPage`. `opensForWriting` opens directly
     /// in typing mode (used when restoring a quick-sent local photo via 5 s undo).
     case recentLocalPhoto(String, opensForWriting: Bool = false)
+    /// A chapter with friends, which `FriendChaptersHost.reading` holds.
+    case friendChapter(FriendChapterZone)
+}
+
+extension PhoneRoute {
+    var isFriendChapter: Bool {
+        if case .friendChapter = self { return true }
+        return false
+    }
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native
@@ -55,7 +64,14 @@ final class PhoneRouter {
             }
         }
     }
-    var chaptersPath: [PhoneRoute] = []
+    var chaptersPath: [PhoneRoute] = [] {
+        didSet {
+            // However the page goes away, nothing more is read for it.
+            if FriendChaptersHost.shared.reading != nil, !chaptersPath.contains(where: \.isFriendChapter) {
+                FriendChaptersHost.shared.reading = nil
+            }
+        }
+    }
     var momentsPath: [PhoneRoute] = []
     /// Public request payload to present the Year Recap PDF sheet from any iPhone page
     /// (such as `PhoneYearRecapView`) without coupling to `ChaptersPage.swift`.
