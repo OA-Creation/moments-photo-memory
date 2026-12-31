@@ -200,6 +200,7 @@ struct MomentsApp: App {
         #if DEBUG
         if !UnitTestHostDelegate.isUnitTestHost { FriendChaptersHost.shared.attach(to: sharing) }
         FriendChaptersDemo.startIfAsked()
+        FriendStartDemo.startIfAsked()
         #else
         FriendChaptersHost.shared.attach(to: sharing)
         #endif
