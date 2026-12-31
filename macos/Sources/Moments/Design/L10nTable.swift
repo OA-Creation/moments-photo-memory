@@ -16,6 +16,7 @@ import Foundation
 ///
 /// Use `L10nTable` for dynamic `Bundle` lookups and tests that enumerate feature tables.
 enum L10nTable: String, CaseIterable, Sendable {
+    case friends = "Friends"
     case mainWindow = "MainWindow"
     case recent = "Recent"
     case review = "Review"
