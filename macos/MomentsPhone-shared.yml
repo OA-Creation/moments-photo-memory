@@ -151,6 +151,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendLinkCloudKit.swift
       - path: Sources/Moments/Sharing/FriendPhotoLooks.swift
       - path: Sources/Moments/Sharing/FriendReadingCloudKit.swift
+      - path: Sources/Moments/Sharing/FriendReadingDemo.swift
       - path: Sources/Moments/Sharing/FriendReadingViews.swift
       - path: Sources/Moments/Sharing/FriendSavedPictures.swift
       - path: Sources/Moments/Sharing/FriendShelfCloudKit.swift

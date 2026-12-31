@@ -110,4 +110,125 @@ final class FriendChaptersHostTests: XCTestCase {
         XCTAssertEqual(sent, 0)
         XCTAssertFalse(host.model.isJoining)
     }
+
+    // MARK: One open chapter
+
+    private func zone(_ digit: String) throws -> FriendChapterZone {
+        try XCTUnwrap(FriendChapterZone(
+            zoneName: "moments-friends-v1-0123456\(digit)-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_bea", database: .sharedDatabase
+        ))
+    }
+
+    private func card(_ zone: FriendChapterZone) -> FriendShelfCard {
+        FriendShelfCard(zone: zone, title: "Kyoto", photos: 0, cover: nil, people: [], isMine: false, someoneAsks: false)
+    }
+
+    private func chapter(_ zone: FriendChapterZone) -> FriendChapterReading {
+        let heading = FriendStoredRecord(
+            type: "Trip", name: "chapter1", creator: "_bea", modifier: "_bea", created: Date(), fields: ["name": .string("Autumn")]
+        )
+        return FriendChapterReading(records: [heading], zoneName: zone.zoneName, me: "_anna", starter: "_bea")
+    }
+
+    /// A host with one chapter; `answer` is what the next read of it says.
+    private func host(answer: @escaping () throws -> FriendChapterReading, closed: @escaping () -> Void = {}) -> FriendChaptersHost {
+        let host = FriendChaptersHost()
+        host.use(
+            FriendChaptersTools(
+                canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { [] }, forget: { _ in },
+                open: { _ in .canAsk }, accept: { _ in .outdated }, ask: { _ in throw FriendNotAsked.leadsNowhere }, picture: { _, _ in nil }
+            ),
+            reading: { (_: FriendChapterZone) -> FriendReadingTools in
+                FriendReadingTools(read: { try answer() }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: closed)
+            }
+        )
+        return host
+    }
+
+    func testAPageThatGoesAwayIsClosedAndComesBackAsItWasSeen() async throws {
+        let zone = try zone("7")
+        let seen: FriendChapterReading = chapter(zone)
+        var isOnline = true, closed = 0
+        let host = host(
+            answer: {
+                guard isOnline else { throw FriendReadFailure.wait(seconds: 1) }
+                return seen
+            },
+            closed: { closed += 1 }
+        )
+        host.openReading(card(zone))
+        let first = try XCTUnwrap(host.reading)
+        await first.refresh()
+        XCTAssertEqual(first.title, "Autumn")
+        host.reading = nil
+        XCTAssertEqual(closed, 1)
+        XCTAssertNotNil(first.page, "It is still drawn while it goes away")
+        isOnline = false
+        host.openReading(card(zone))
+        let again = try XCTUnwrap(host.reading)
+        XCTAssertEqual(again.title, "Autumn")
+        await again.refresh()
+        guard case .offlineSince? = again.note else { return XCTFail("\(String(describing: again.note))") }
+    }
+
+    func testNothingOfAChapterStaysWhenTheAccountChanges() async throws {
+        let zone = try zone("7")
+        let seen: FriendChapterReading = chapter(zone)
+        let host = host(answer: { seen })
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        await page.refresh()
+        host.use(nil, reading: nil)
+        XCTAssertNil(host.reading)
+        XCTAssertTrue(page.isForgotten)
+        XCTAssertNil(page.page)
+        host.openReading(card(zone))
+        XCTAssertNil(host.reading, "Nobody is signed in")
+    }
+
+    func testAChapterThatClosedLeavesItsPageAndSaysSoOnce() async throws {
+        let zone = try zone("7")
+        let host = host(answer: { throw FriendReadFailure.notThere })
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        await page.refresh()
+        XCTAssertTrue(page.isGone)
+        host.leaveClosed(page)
+        XCTAssertNil(host.reading)
+        XCTAssertEqual(host.closedTitle, "Kyoto")
+        host.closedTitle = nil
+        host.leaveClosed(page)
+        XCTAssertNil(host.closedTitle)
+    }
+
+    func testPicturesStayOnlyForThisAccountsListedChapters() throws {
+        let photo = photos(1)[0], one = try zone("7"), two = try zone("8")
+        let anna = FriendPictureFiles(caches: caches, account: "_anna"), bea = FriendPictureFiles(caches: caches, account: "_bea")
+        let annas = try write(anna.pictures(of: one), photo)
+        let kept = try write(bea.pictures(of: one), photo), left = try write(bea.pictures(of: two), photo)
+        XCTAssertNotEqual(kept, left)
+        bea.removeOtherAccounts()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: annas.path))
+        bea.keepOnly([one])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left.path))
+        bea.pictures(of: one).keepPhotos([])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path), "Taken out of the chapter")
+        for part in [one.zoneName, "_bea"] { XCTAssertFalse(kept.path.contains(part)) }
+    }
+
+    /// The clock time at the place, whatever the device's own time zone.
+    func testTheTimeUnderAPhotoIsTheOneAtThePlace() throws {
+        let photo = try XCTUnwrap(FriendPhotoID(name: "photo1_\(String(repeating: "a", count: 32))_\(String(repeating: "b", count: 32))_1_20261129T142000"))
+        let record = FriendStoredRecord(type: "PreviewAsset", name: photo.name, creator: "_jo", modifier: "_jo", created: Date(), fields: [:])
+        let reading = FriendChapterReading(records: [record], zoneName: try zone("7").zoneName, me: "_anna", starter: "_bea")
+        let unknown = FriendChapterPage(reading, names: [:])
+        let caption: String = FriendWords.caption(try XCTUnwrap(unknown.days.first?.photos.first))
+        XCTAssertTrue(caption.contains("20"), caption)
+        XCTAssertFalse(caption.contains("·"), "No name is made up: \(caption)")
+        let named = FriendChapterPage(reading, names: ["_jo": "Jo"])
+        XCTAssertTrue(FriendWords.caption(try XCTUnwrap(named.days.first?.photos.first)).contains("Jo"))
+        XCTAssertTrue(FriendWords.day(named.days[0]).contains("29"))
+        XCTAssertNil(FriendWords.starter(named))
+    }
 }
