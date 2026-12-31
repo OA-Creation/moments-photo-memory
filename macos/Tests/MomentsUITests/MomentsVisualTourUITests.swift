@@ -2252,6 +2252,33 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("35", "我写过的字", "没有打开")
         }
+        bringToChapterWithFriends()
+    }
+
+    /// Words and photos from a chapter of one's own.
+    private func bringToChapterWithFriends() {
+        openRead("whole", more: ["-MomentsFriendBringDemo", "plain"])
+        control("friends.bring", timeout: 20)?.click()
+        if find("friends.bring.chapter", timeout: 20) != nil {
+            settle(0.6)
+            shot("36", "从我的篇章里带：选篇章")
+        } else {
+            missing("36", "从我的篇章里带：选篇章", "没有列出自己的篇章")
+        }
+        control("friends.bring.chapter", timeout: 5)?.click()
+        if find("friends.bring.choose", timeout: 20) != nil {
+            settle(1)
+            shot("37", "从我的篇章里带：看一遍")
+        } else {
+            missing("37", "从我的篇章里带：看一遍", "选了篇章没有出现字和照片")
+        }
+        control("friends.bring.place", timeout: 5)?.click()
+        if find("friends.bring.candidate", timeout: 20) != nil {
+            settle(1)
+            shot("38", "从我的篇章里带：换一张照片")
+        } else {
+            missing("38", "从我的篇章里带：换一张照片", "没有篇章里的照片可选")
+        }
     }
 
     private func downInChapter(to identifier: String) {

@@ -16,6 +16,7 @@ struct FriendChapterReadView: View {
     @State private var opened: FriendOpenedPhoto?
     @State private var pageSize: CGSize = .zero
     @State private var wantsPhotos = false
+    @State private var wantsToBring = false
 
     init(model: FriendReadingModel) { self.model = model }
 
@@ -28,6 +29,7 @@ struct FriendChapterReadView: View {
                 }
         }
         .friendAdding(model, isAsked: $wantsPhotos)
+        .friendBringing(model, isAsked: $wantsToBring)
     }
 
     private var content: some View {
@@ -47,6 +49,7 @@ struct FriendChapterReadView: View {
                             HStack(spacing: 10) {
                                 writeAboutChapter
                                 addPhotos
+                                bring
                             }
                         }
                         days(page)
@@ -281,5 +284,13 @@ struct FriendChapterReadView: View {
         }
         .disabled(model.writing?.mayAddPhotos != true)
         .accessibilityIdentifier("friends.add")
+    }
+
+    private var bring: some View {
+        Button { wantsToBring = true } label: {
+            Label(FriendWords.bring, systemImage: "book.closed")
+        }
+        .disabled(model.writing?.mayAddPhotos != true)
+        .accessibilityIdentifier("friends.bring")
     }
 }
