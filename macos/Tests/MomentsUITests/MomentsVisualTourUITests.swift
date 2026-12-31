@@ -2224,7 +2224,9 @@ final class MomentsVisualTourUITests: XCTestCase {
         if app.sheets.firstMatch.waitForExistence(timeout: 10) {
             settle(0.6)
             shot("32", "停止共享前")
-            app.sheets.buttons.element(boundBy: 1).click()
+            // By its name: in German the buttons stand in another order.
+            let stop: String = ["zh-Hans": "停止共享", "de": "Nicht mehr teilen"][language] ?? "Stop sharing"
+            app.sheets.buttons[stop].firstMatch.click()
         } else {
             missing("32", "停止共享前", "点了「停止共享…」没有问")
         }
