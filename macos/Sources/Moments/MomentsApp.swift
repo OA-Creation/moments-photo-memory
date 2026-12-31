@@ -993,7 +993,8 @@ private struct MainWindowMenuCommands: Commands {
             isViewerOpen: viewerCommands.isOpen,
             page: selection.page,
             isMapOpen: selection.mapScope != nil,
-            openTripID: selection.openTripID,
+            // The search field is the shelf's, not an open chapter's.
+            openTripID: selection.openTripID ?? FriendChaptersHost.shared.reading?.card.zone.zoneName,
             isShowingFirstLaunch: isShowingFirstLaunch,
             hasLibraryItems: itemCount > 0
         )

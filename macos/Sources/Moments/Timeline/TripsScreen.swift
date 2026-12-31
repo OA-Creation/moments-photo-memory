@@ -659,6 +659,8 @@ struct TripsScreen: View {
         // A ZStack, so the closing page and the returning shelf overlap
         // while one gives way to the other.
         let currentOpenTrip: TimelineTrip? = openTrip
+        // A chapter with friends lies over the shelf, never over an own one.
+        let friendReading: FriendReadingModel? = selection.openTripID == nil ? FriendChaptersHost.shared.reading : nil
         ZStack {
             if items.isEmpty {
                 if FriendChaptersHost.shared.isShown {
@@ -674,6 +676,8 @@ struct TripsScreen: View {
                         .padding(.bottom, 32)
                     }
                     .background(Paper.canvas)
+                    .allowsHitTesting(friendReading == nil)
+                    .accessibilityHidden(friendReading != nil)
                 } else {
                     noPhotosYet
                         // On paper, as every other page; the bare state is white.
@@ -764,8 +768,8 @@ struct TripsScreen: View {
                         transaction.animation = nil
                     }
                 }
-                .allowsHitTesting(isShelfVisible)
-                .accessibilityHidden(!isShelfVisible)
+                .allowsHitTesting(isShelfVisible && friendReading == nil)
+                .accessibilityHidden(!isShelfVisible || friendReading != nil)
 
                 // The card's paper and photo opening into the page, and back.
                 ChapterFlightLayer()
@@ -818,21 +822,29 @@ struct TripsScreen: View {
                             }
                         )
                     }
-                    TripShelfChrome(
-                        mode: $chaptersMode,
-                        selectedRecapYear: $selectedRecapYear,
-                        recapYears: recapYears,
-                        chapterCount: chapters.filter { !$0.isUnsorted }.count,
-                        onNew: { isCreatingTrip = true },
-                        onOrganizeWithAI: showsManualAIControls ? {
-                            Task { await organizeAllChaptersManually() }
-                        } : nil,
-                        isOrganizingWithAI: isOrganizingChaptersManually || judge.isRunning
-                    )
+                    if friendReading == nil {
+                        TripShelfChrome(
+                            mode: $chaptersMode,
+                            selectedRecapYear: $selectedRecapYear,
+                            recapYears: recapYears,
+                            chapterCount: chapters.filter { !$0.isUnsorted }.count,
+                            onNew: { isCreatingTrip = true },
+                            onOrganizeWithAI: showsManualAIControls ? {
+                                Task { await organizeAllChaptersManually() }
+                            } : nil,
+                            isOrganizingWithAI: isOrganizingChaptersManually || judge.isRunning
+                        )
+                    }
                 }
             }
+            if let friendReading {
+                FriendChapterReadView(model: friendReading)
+                    .id(ObjectIdentifier(friendReading))
+                    .transition(.opacity)
+                    .zIndex(2)
+            }
         }
-        .friendChaptersJoining(showsButton: items.isEmpty || (currentOpenTrip == nil && chaptersMode == .shelf))
+        .friendChaptersJoining(showsButton: friendReading == nil && (items.isEmpty || (currentOpenTrip == nil && chaptersMode == .shelf)))
         // One filter publisher shared across the shelf and open chapter so
         // opening/closing a chapter never tears down and re-runs SwiftData `@Query`s.
         .background {

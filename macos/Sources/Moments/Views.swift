@@ -334,6 +334,10 @@ struct ContentView: View {
     /// person's or place's photos for all of them returns to where all of
     /// them were left; a chapter closes onto the shelf as it opened.
     private func goBack() {
+        if shared.isReadingWithFriends {
+            withAnimation(Motion.animation(Motion.close, reduceMotion: reduceMotion)) { FriendChaptersHost.shared.reading = nil }
+            return
+        }
         mapZoom.cancel()
         guard shared.viewerRequest == nil, let target = shared.backTarget else {
             shared.goBack()
@@ -430,7 +434,7 @@ private struct WindowBackToolbarContent: ToolbarContent {
     @Environment(SelectionModel.self) private var shared
 
     var body: some ToolbarContent {
-        if shared.backTarget != nil {
+        if shared.backTarget != nil || shared.isReadingWithFriends {
             ToolbarItem(placement: .navigation) {
                 Button(action: action) {
                     Label(String(localized: "Back"), systemImage: "chevron.left")
