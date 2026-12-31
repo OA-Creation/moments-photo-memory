@@ -5,8 +5,8 @@ import SwiftUI
 /// One chapter with friends (approved mock-ups p09, p10, p48, and p11, p20,
 /// p36 for what is missing, gone or offline): its cover, the words about all
 /// of it, then the photos by day and time, each with who added it and what
-/// everybody wrote. Reading only: writing, adding and people come with their
-/// own pages.
+/// everybody wrote, where this person writes, too (p18 to p23, p33, p34,
+/// p38, p44). Adding photos and people come with their own pages.
 struct FriendChapterReadPage: View {
     /// Stays while the page goes away, after the host let go of it.
     @State private var model: FriendReadingModel?
@@ -54,6 +54,8 @@ private struct FriendChapterReadContent: View {
                         if let note { noteCard(note) }
                         if let page = model.page {
                             ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                            unsent(at: nil)
+                            if model.writing?.mayWrite == true { writeAboutChapter }
                         } else if model.isReading {
                             WaitingIndicator()
                                 .frame(maxWidth: .infinity, minHeight: 200)
@@ -73,6 +75,7 @@ private struct FriendChapterReadContent: View {
         }
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
+        .friendWriting(model, isOverPhoto: false)
         .fullScreenCover(item: $opened) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
@@ -163,7 +166,7 @@ private struct FriendChapterReadContent: View {
     }
 
     private func noteCard(_ note: FriendReadingModel.Note) -> some View {
-        let words = FriendWords.note(note)
+        let words = FriendWords.note(note, mayWrite: model.writing?.mayWrite == true)
         return FriendNoteCard(symbol: words.symbol, title: Text(verbatim: words.title), message: words.detail.map { Text(verbatim: $0) }) {
             if note.canRetry {
                 FriendNoteAction(Text("Try again", tableName: "Friends"), id: "friends.read.retry") { await model.refresh() }
@@ -180,7 +183,7 @@ private struct FriendChapterReadContent: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(page.days) { (day: FriendChapterPage.Day) in
                 heading(day)
-                ForEach(day.rows(inPairs: !dynamicTypeSize.isAccessibilitySize)) { (row: FriendChapterPage.Row) in
+                ForEach(day.rows(inPairs: !dynamicTypeSize.isAccessibilitySize, alone: model.writing?.photosWithUnsent ?? [])) { (row: FriendChapterPage.Row) in
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(row.photos) { (photo: FriendChapterPage.Photo) in block(photo, isAlone: row.photos.count == 1) }
                     }
@@ -210,7 +213,15 @@ private struct FriendChapterReadContent: View {
 
     private func block(_ photo: FriendChapterPage.Photo, isAlone: Bool) -> some View {
         let caption: String = FriendWords.caption(photo)
+        let hasUnsent: Bool = photo.photo.map { model.writing?.photosWithUnsent.contains($0) == true } ?? false
         return VStack(alignment: .leading, spacing: 8) {
+            if photo.look == .removed, let id = photo.photo, let areThere = model.writing?.removedMeanwhile(id) {
+                FriendNoteCard(
+                    symbol: "info.circle", title: Text("The photo was removed while you were writing", tableName: "Friends"),
+                    message: areThere ? Text("Your words are here with the others.", tableName: "Friends") : nil
+                ) {}
+                    .accessibilityIdentifier("friends.read.removedMeanwhile")
+            }
             tile(photo, isAlone: isAlone, caption: caption)
             if !caption.isEmpty {
                 Text(verbatim: caption)
@@ -221,9 +232,11 @@ private struct FriendChapterReadContent: View {
                     // The photo itself says it to VoiceOver.
                     .accessibilityHidden(true)
             }
-            if !photo.words.isEmpty {
+            if !photo.words.isEmpty || hasUnsent {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(photo.words) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                    if hasUnsent { unsent(at: photo.photo) }
+                    if photo.look == .picture, let id = photo.photo, model.writing?.mayWrite == true { writeUnder(id) }
                 }
                 .padding(.top, 4)
             }
@@ -253,7 +266,51 @@ private struct FriendChapterReadContent: View {
         }
     }
 
+    // MARK: Words
+
+    private static let faceSide: CGFloat = 32
+
     private func wordsRow(_ words: FriendChapterPage.Words) -> some View {
-        FriendWordsRow(words: words, faceSide: 32, nameFont: .footnote)
+        FriendWordsRow(
+            words: words, faceSide: Self.faceSide, nameFont: .footnote,
+            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
+        )
+    }
+
+    @ViewBuilder
+    private func unsent(at photo: FriendPhotoID?) -> some View {
+        if let writing = model.writing {
+            ForEach(writing.unsent(at: photo)) { (words: FriendWritingModel.Unsent) in
+                FriendUnsentRow(words: words, writing: writing, faceSide: Self.faceSide, nameFont: .footnote)
+            }
+        }
+    }
+
+    private var writeAboutChapter: some View {
+        Button { model.writing?.write(at: nil) } label: {
+            Label(FriendWords.writeMore, systemImage: "pencil")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Paper.accent)
+                .padding(.horizontal, 16)
+                .frame(minHeight: PhoneMetrics.control)
+                .background(Paper.well, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("friends.write.chapter")
+    }
+
+    private func writeUnder(_ photo: FriendPhotoID) -> some View {
+        Button { model.writing?.write(at: photo) } label: {
+            Label(FriendWords.writeMore, systemImage: "pencil")
+                .font(.subheadline)
+                .foregroundStyle(Paper.accent)
+                .frame(minHeight: PhoneMetrics.control)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Under the words, not the faces.
+        .padding(.leading, Self.faceSide + 14)
+        .accessibilityIdentifier("friends.write.photo")
     }
 }

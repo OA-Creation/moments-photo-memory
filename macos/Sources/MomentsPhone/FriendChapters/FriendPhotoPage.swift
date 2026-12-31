@@ -4,8 +4,8 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
-/// One photo with what everybody wrote under it (approved mock-up p30; its
-/// two buttons come with writing and saving). Opens out of its place on the
+/// One photo with what everybody wrote under it (approved mock-ups p30, p21;
+/// saving comes with its own task). Opens out of its place on the
 /// page and closes back into it, also by pulling down; swipes to the next.
 struct FriendPhotoPage: View {
     let model: FriendReadingModel
@@ -41,6 +41,9 @@ struct FriendPhotoPage: View {
         .onChange(of: shown == nil, initial: true) { (_: Bool, isGone: Bool) in
             if isGone { opened = nil }
         }
+        .friendWriting(model, isOverPhoto: true)
+        // The page may go while the field is over it.
+        .onDisappear { if model.writing?.editor?.isOverPhoto == true { model.writing?.closeEditor() } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.photo")
     }
@@ -75,6 +78,7 @@ private struct FriendPhotoWithWords: View {
     @Environment(\.displayScale) private var displayScale
     @State private var image: CGImage?
     @State private var size: CGSize = .zero
+    @State private var asksToRemove = false
 
     private struct Attempt: Hashable {
         let side: Int
@@ -99,9 +103,19 @@ private struct FriendPhotoWithWords: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isImage)
                 .accessibilityLabel(Text(verbatim: label))
+                if let writing = model.writing { buttons(writing) }
                 ForEach(photo.words) { (words: FriendChapterPage.Words) in
-                    FriendWordsRow(words: words, faceSide: 32, nameFont: .footnote)
-                        .padding(.horizontal, PhoneMetrics.screenInset)
+                    FriendWordsRow(
+                        words: words, faceSide: 32, nameFont: .footnote,
+                        onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words, isOverPhoto: true) } : nil
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
+                if let writing = model.writing, let id = photo.photo {
+                    ForEach(writing.unsent(at: id)) { (words: FriendWritingModel.Unsent) in
+                        FriendUnsentRow(words: words, writing: writing, faceSide: 32, nameFont: .footnote, isOverPhoto: true)
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                    }
                 }
             }
             .padding(.top, 12)
@@ -118,6 +132,37 @@ private struct FriendPhotoWithWords: View {
             image = await FriendReadingImages.shared.load(id, for: model, side: side) ?? image
         }
         .onDisappear { image = nil }
+    }
+
+    private func buttons(_ writing: FriendWritingModel) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            if writing.mayWrite, let id = photo.photo {
+                button(FriendWords.write, symbol: "pencil", id: "friends.photo.write") { writing.write(at: id, isOverPhoto: true) }
+            }
+            if photo.addedBy == .me {
+                button(String(localized: "Remove"), symbol: "trash", id: "friends.photo.remove") { asksToRemove = true }
+                    .disabled(!writing.mayTakeOut(photo))
+            }
+        }
+        .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(photo.id, isOverPhoto: true) }
+    }
+
+    private func button(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.callout)
+                Text(verbatim: title)
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(Paper.accent)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private var label: String {
