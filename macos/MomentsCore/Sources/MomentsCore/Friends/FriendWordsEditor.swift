@@ -146,10 +146,11 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     }
 
     private func follow(_ now: String) {
-        guard now != words else { return }
-        words = now
+        let isNew = now != words
+        if isNew { words = now }
+        // Also if only the binding got something else.
         showWords()
-        report()
+        if isNew { report() }
     }
 
     /// A button is pressed, or the field goes: what it shows at this moment is

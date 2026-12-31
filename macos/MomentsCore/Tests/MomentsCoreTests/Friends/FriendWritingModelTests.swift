@@ -1495,6 +1495,28 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(try everything(), ["nih"])
     }
 
+    /// The binding is written after the field changed, with something else than
+    /// it shows: neither letters nor a deletion may be undone by that.
+    func testALateBindingIsNotPutIntoTheField() async throws {
+        for (shown, late) in [("nihao", "ni"), ("nihao", ""), ("ni", "nihao")] {
+            let model = await open(), writing = try XCTUnwrap(model.writing)
+            let field = writing.newWords(at: photo), screen = compose("nihao", binding: "ni", in: field)
+            screen.letters = shown
+            field.screenChanged()
+            field.text = late
+            XCTAssertEqual(field.text, shown)
+            field.keep()
+            drawsAgain(screen, field)
+            screen.isOnScreen = false
+            field.leave(stopsSending: false)
+            XCTAssertEqual(try everything(), [shown], "The binding said \"\(late)\"")
+            let next = writing.newWords(at: photo)
+            next.text = ""
+            next.leave()
+            model.close()
+        }
+    }
+
     /// Escape: the system takes back what was being composed, as in every
     /// field of the Mac.
     func testWhatEscapeTakesBackIsNotKept() async throws {
