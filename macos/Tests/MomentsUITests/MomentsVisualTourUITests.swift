@@ -2094,6 +2094,62 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("18", "朋友的篇章打不开了", "篇章关了以后没有说明")
         }
+        writeInChapterWithFriends()
+    }
+
+    /// Writing in it, and taking out one's own photo.
+    private func writeInChapterWithFriends() {
+        openRead("whole")
+        control("friends.write.chapter", timeout: 20)?.click()
+        if let field = find("friends.write.field", timeout: 10) {
+            field.typeText("Red wherever we walked.")
+            settle(0.6)
+            shot("19", "在朋友的篇章里写几句")
+        } else {
+            missing("19", "在朋友的篇章里写几句", "点了「写几句…」没有出现格子")
+        }
+        openRead("changed")
+        downInChapter(to: "friends.words.edit")
+        control("friends.words.edit", timeout: 5)?.click()
+        find("friends.write.field", timeout: 10)?.typeText(" Really.")
+        settle(0.6)
+        shot("20", "改自己的字")
+        control("friends.write.send", timeout: 5)?.click()
+        if find("friends.compare.useMine", timeout: 10) != nil {
+            settle(0.6)
+            shot("21", "同一段字在别处改过")
+        } else {
+            missing("21", "同一段字在别处改过", "没有让人选用哪个")
+        }
+        openRead("offline")
+        control("friends.write.chapter", timeout: 20)?.click()
+        find("friends.write.field", timeout: 10)?.typeText("Red wherever we walked.")
+        control("friends.write.send", timeout: 5)?.click()
+        if find("friends.unsent.again", timeout: 10) != nil {
+            settle(0.6)
+            shot("22", "字没有加进去")
+        } else {
+            missing("22", "字没有加进去", "没有写没加进去")
+        }
+        openRead("whole")
+        let mine: XCUIElement = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR label CONTAINS %@)", "friends.read.photo", "15:20", "3:20")
+        ).firstMatch
+        for _ in 0 ..< 14 where !mine.exists { find("friends.read", timeout: 5)?.scroll(byDeltaX: 0, deltaY: -300) }
+        if mine.exists { mine.click() }
+        if let remove = control("friends.photo.remove", timeout: 10) {
+            settle(0.6)
+            shot("23", "自己加的照片")
+            remove.click()
+            settle(0.6)
+            shot("24", "移除照片前")
+        } else {
+            missing("23", "自己加的照片", "自己的照片右边没有「移除…」")
+        }
+    }
+
+    private func downInChapter(to identifier: String) {
+        for _ in 0 ..< 14 where find(identifier, timeout: 0.5) == nil { find("friends.read", timeout: 5)?.scroll(byDeltaX: 0, deltaY: -300) }
     }
 
     private func openRead(_ state: String) {

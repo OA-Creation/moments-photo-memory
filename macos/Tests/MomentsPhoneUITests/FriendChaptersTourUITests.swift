@@ -74,6 +74,65 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         down(to: "friends.read.photo", "")
         find("friends.read.photo")?.tap()
         shot("18", "看一张照片", when: "friends.photo.close", else: "点了照片没有打开")
+        writing()
+    }
+
+    /// Writing, changing and taking out, with everything that can come between.
+    private func writing() {
+        read("whole")
+        write("friends.write.chapter", "Red wherever we walked.")
+        shot("19", "写几句", when: "friends.write.field", else: "点了「写几句…」没有出现格子")
+        read("whole")
+        down(to: "friends.words.edit", "")
+        find("friends.words.edit")?.tap()
+        shot("20", "改自己的字", when: "friends.write.delete", else: "点了铅笔没有出现「删除这段字…」")
+        find("friends.write.delete", timeout: 5)?.tap()
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+            shot("21", "删自己的字前")
+        } else {
+            missing("21", "删自己的字前", "点了「删除这段字…」没有问")
+        }
+        read("lost")
+        write("friends.write.chapter", "Red wherever we walked.")
+        find("friends.write.send", timeout: 5)?.tap()
+        shot("22", "不知道字有没有加进去", when: "friends.unsent.check", else: "没有写不知道")
+        read("offline")
+        write("friends.write.chapter", "Red wherever we walked.")
+        find("friends.write.send", timeout: 5)?.tap()
+        shot("23", "字没有加进去", when: "friends.unsent.again", else: "没有写没加进去")
+        read("changed")
+        down(to: "friends.words.edit", "")
+        find("friends.words.edit")?.tap()
+        find("friends.write.field")?.typeText(" Really.")
+        find("friends.write.send", timeout: 5)?.tap()
+        shot("24", "同一段字在别处改过", when: "friends.compare.useMine", else: "没有让人选用哪个")
+        read("gone")
+        down(to: "friends.write.photo", "")
+        write("friends.write.photo", "The tea was so good.")
+        find("friends.write.send", timeout: 5)?.tap()
+        shot("25", "写的时候照片被移除", when: "friends.read.removedMeanwhile", else: "没有写照片被移除了")
+        read("full")
+        write("friends.write.chapter", "Red wherever we walked.")
+        find("friends.write.send", timeout: 5)?.tap()
+        _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 3)
+        shot("26", "开始的人 iCloud 满了", when: "friends.write.footnote", else: "没有写空间满了")
+        read("whole")
+        down(to: "friends.read.photo", "15:20", "3:20")
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR label CONTAINS %@)", "friends.read.photo", "15:20", "3:20")).firstMatch.tap()
+        find("friends.photo.remove")?.tap()
+        if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+            shot("27", "移除照片前")
+        } else {
+            missing("27", "移除照片前", "点了「移除」没有问")
+        }
+    }
+
+    private func write(_ button: String, _ words: String) {
+        let entry: XCUIElement = app.descendants(matching: .any).matching(identifier: button).firstMatch
+        for _ in 0 ..< 6 where !(entry.exists && entry.isHittable) { app.swipeUp(velocity: .slow) }
+        guard entry.exists else { return }
+        entry.tap()
+        find("friends.write.field")?.typeText(words)
     }
 
     private func read(_ state: String) {
@@ -83,10 +142,10 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         _ = find("friends.read.back")
     }
 
-    private func down(to identifier: String, _ words: String) {
+    private func down(to identifier: String, _ words: String, _ orWords: String? = nil) {
         let predicate = words.isEmpty
             ? NSPredicate(format: "identifier == %@", identifier)
-            : NSPredicate(format: "identifier == %@ AND label CONTAINS %@", identifier, words)
+            : NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR label CONTAINS %@)", identifier, words, orWords ?? words)
         let element: XCUIElement = app.descendants(matching: .any).matching(predicate).firstMatch
         for _ in 0 ..< 14 where !(element.exists && element.isHittable) { app.swipeUp() }
     }

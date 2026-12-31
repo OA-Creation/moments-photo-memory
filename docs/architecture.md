@@ -205,7 +205,7 @@ passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
 (`DemoChapters.swift` the iPhone's shared chapters, for its demo states);
 `macos/Sources/Moments/Sharing/FriendChaptersDemo.swift` makes up chapters with friends, without iCloud
 and with the switch left off (`-MomentsFriendDemo`, `-MomentsFriendDemoLink`), `FriendReadingDemo.swift` beside it
-what one of them holds (`-MomentsFriendReadDemo`), and
+what one of them holds (`-MomentsFriendReadDemo`), `FriendWritingDemo.swift` what becomes of words written there, and
 `macos/Sources/Moments/FriendChapters/FriendStartDemo.swift` starting one on the Mac (`-MomentsFriendStartDemo`);
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
 and `MainThreadSampler.swift` measure (Mac only: on the iPhone,
@@ -228,7 +228,7 @@ Everything here runs on made-up chapters in a Debug build (`macos/Sources/Moment
 Launch with `-MomentsUITesting -MomentsFriendDemo <state>`, where the state is `empty`, `list`, `asks`, `asked`, `unknown` or `incomplete`.
 `-MomentsFriendDemoLink https://www.icloud.com/share/<token>` also opens a link, as if it had been tapped in a message.
 The token `demo-yes` is a link whose owner has said yes, `demo-gone` leads nowhere, `demo-offline` has no connection, `demo-newer` needs a newer app, `demo-lost` is sent without an answer, and any other token may be asked with.
-The tests are `FriendChaptersUITests` (iPhone) and `MomentsFriendChaptersUITests` (Mac); the pictures are tour group 13 on the iPhone and 21 on the Mac.
+The tests are `FriendChaptersUITests` and `FriendWritingUITests` (iPhone), `MomentsFriendChaptersUITests` and `MomentsFriendWritingUITests` (Mac); the pictures are tour group 13 on the iPhone and 21 on the Mac.
 What the pages must look like is in `docs/design/approved/iphone-friend-chapters.md` and `docs/design/approved/mac-friend-chapters.md`.
 
 "Who reads and sends" names the object that does it, all in `macos/MomentsCore/Sources/MomentsCore/Friends`, and after the arrow the file in `macos/Sources/Moments/Sharing` that asks iCloud for it.
@@ -253,8 +253,22 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
   `missing`: `friends.read.note` says that some may be missing and `friends.read.notLoaded` stands for the photo, never "removed".
   `offline`: open, go back, open again: the chapter as it was seen, with the time; `never` was not seen and names no time.
   `account`: the page goes and nothing of the chapter stays. `closed`: the page goes and the list says why once. `nameless`: only the time under a photo. `newer`: the note asks for an update, without another try.
-- **Who reads and sends:** `FriendReadingModel` reads the chapter with `FriendChapterReader`, and the names and pictures → `FriendReadingCloudKit.swift`; it sends nothing. `FriendChapterPage` puts what was read in order.
+- **Who reads and sends:** `FriendReadingModel` reads the chapter with `FriendChapterReader`, and the names and pictures → `FriendReadingCloudKit.swift`; what is written there goes through its `FriendWritingModel` (next part). `FriendChapterPage` puts what was read in order.
   Pictures are kept in the caches folder per account and chapter (`FriendPictureFiles`), decoded at the size they are shown, and removed with the photo, the chapter or the account.
+
+### Writing, changing and taking out
+
+- **What it is:** the person's own words about the chapter or under a photo, changing and deleting them, and taking out photos they added themselves. Others' words under such a photo stay.
+- **How a user reaches it:** "Write something…" below the opening words or below a photo that has words; an open photo has its own button (iPhone) or field (Mac). A pencil stands beside one's own words, "Remove" under or beside one's own open photo.
+- **How a test drives it:** as for reading, with `whole`, `offline` (words are surely not sent), `lost` (they arrive, the answer doesn't, and nothing is reached for twelve seconds), `changed` (one's own words changed on another device), `gone` (the photo is taken out meanwhile) or `full`.
+  Press `friends.write.chapter`, `friends.write.photo`, `friends.photo.write` or `friends.words.edit`, type into `friends.write.field`, press `friends.write.send`; `friends.write.delete` and `friends.photo.remove` ask first.
+  `-MomentsFriendKeepWriting` keeps the drafts of the last start; without it each start is empty.
+- **What proves it:** the words are among `friends.read.words` once, and no `friends.unsent` is left. After closing or quitting while typing, the field holds the same text.
+  `offline`: `friends.unsent.status` says that they weren't added, and only `friends.unsent.again` sends them. `lost`: it says that this isn't known, and `friends.unsent.check` only looks.
+  `changed`: `friends.compare.chapter` and `friends.compare.mine` stand side by side until the person chooses. `gone`: `friends.read.removedMeanwhile` stands above "Photo removed", with the words below.
+- **Who reads and sends:** `FriendWritingModel` (what isn't in the chapter, taking out) and `FriendWordsEditor` (one field) work through the chapter's one `FriendSender`, which `FriendChaptersHost` keeps for the whole app → `FriendChapterCloudSink.swift`.
+  Every text is in `MyWriting` on this device before it is sent; what may have gone out is in `FriendJournal` and is settled with `finish`, never sent again.
+- **Where it is:** the parts both apps show are in `FriendWritingViews.swift`, the sheets in `FriendWriteSheet.swift` (iPhone) and `FriendWordsSheet.swift` (Mac).
 
 ### Asking to join
 
@@ -297,11 +311,11 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 Nothing on a screen reaches these. Each gets its own part here together with its page.
 
 - **Letting someone in or refusing:** `FriendDoor` → `FriendDoorCloudKit.swift`.
-- **Adding photos and writing:** `FriendSender` → `FriendChapterCloudSink.swift`, with `FriendStepPictures.swift` for the files.
+- **Adding photos:** `FriendSender` → `FriendChapterCloudSink.swift`, with `FriendStepPictures.swift` for the files.
 - **Bringing one's own words and photos:** `FriendBringing` with `FriendPhotoMatcher` → `FriendPhotoLooks.swift` (on the device only), sent by `FriendSender`.
-- **Taking out photos or words:** `FriendSender` (`FriendTakeOut.swift`) → `FriendChapterCloudSink.swift`.
+- **Taking out others' words, as the starter:** `FriendSender` (`FriendTakeOut.swift`) → `FriendChapterCloudSink.swift`.
 - **Leaving, removing someone, coming back:** `FriendDeparture` (`FriendReturn.swift`) → `FriendChapterCloudSink.swift`, `FriendChapterCloudHost.swift` and `FriendDoorCloudKit.swift`.
-- **One's own words on this device:** `MyWriting`; it asks iCloud nothing.
+- **The list of what one wrote:** `MyWriting` on this device; it asks iCloud nothing.
 
 ## Directories of the app
 
@@ -318,7 +332,7 @@ Nothing on a screen reaches these. Each gets its own part here together with its
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Film` | Chapter films: this Mac's link to the film relay (the device key in the Keychain), the Settings section (including default director model when the relay offers several), packing a chapter, starting and following runs with per-run model choice, and the chapter page's film button, progress line, panels (characters, style, script, restyle, player with version/model switching) and poster |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
-| `macos/Sources/Moments/FriendChapters` | Chapters with friends on the Mac, behind `FriendChapterFlag` (off): their part of the Chapters page, the page for joining by a link, one open chapter (`FriendChapterReadView.swift`) with its photos (`FriendPhotoSheet.swift`) and the pages for starting one (`FriendStarting.swift`); state and words come from `FriendChaptersHost.swift` and `FriendChaptersViews.swift` in `macos/Sources/Moments/Sharing` |
+| `macos/Sources/Moments/FriendChapters` | Chapters with friends on the Mac, behind `FriendChapterFlag` (off): their part of the Chapters page, the page for joining by a link, one open chapter (`FriendChapterReadView.swift`) with its photos (`FriendPhotoSheet.swift`), the field for words (`FriendWordsSheet.swift`) and the pages for starting one (`FriendStarting.swift`); state and words come from `FriendChaptersHost.swift` and `FriendChaptersViews.swift` in `macos/Sources/Moments/Sharing` |
 | `macos/Sources/Moments/Import` | Folder import (one folder at a time, the rest waiting their turn) and its status rows, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
 | `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
 | `macos/Sources/Moments/Library` | The Library page (grid, filters, search, selection, keyboard), the large viewer, the shared photo lists (`LibraryStore`), the read-only photo replica, thumbnails and decoding, deletion and Recently Deleted, comments under memories and their unsent words, kept on this Mac (`CommentDrafts.swift`) |
