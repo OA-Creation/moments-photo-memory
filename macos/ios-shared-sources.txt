@@ -199,6 +199,7 @@ Sharing/FriendChaptersDemo.swift
 Sharing/FriendChaptersHost.swift
 Sharing/FriendChaptersViews.swift
 Sharing/FriendDoorCloudKit.swift
+Sharing/FriendEndDemo.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendPhotoLooks.swift
 Sharing/FriendPeopleDemo.swift
@@ -208,6 +209,7 @@ Sharing/FriendReadingDemo.swift
 Sharing/FriendReadingViews.swift
 Sharing/FriendSavedPictures.swift
 Sharing/FriendShelfCloudKit.swift
+Sharing/FriendStayViews.swift
 Sharing/FriendStepPictures.swift
 Sharing/FriendWordsOffer.swift
 Sharing/FriendWritingDemo.swift

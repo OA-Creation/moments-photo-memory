@@ -80,7 +80,13 @@ public final class FriendReadingModel {
     public let stay: FriendStayModel?
     public let stop: FriendStopModel?
     /// Who is in, for whoever can't see `people`. Nil until it was loaded.
-    public private(set) var list: [FriendPeopleModel.Person]?
+    public var list: [FriendPeopleModel.Person]? {
+        guard let told, let reading, let me = writing?.account else { return nil }
+        return told.people(in: reading, me: me)
+    }
+    private var told: FriendList?
+    /// The last try to load it got no answer.
+    public private(set) var listFailed = false
     public private(set) var seen: FriendSeenChapter?
     public private(set) var isReading = false
     /// Stopped, or this person is no longer in it. iCloud says the same for
@@ -147,6 +153,7 @@ public final class FriendReadingModel {
         if forgetting {
             isForgotten = true
             seen = nil
+            told = nil
             failed = []
         }
         guard isOpen else { return }
@@ -220,6 +227,7 @@ public final class FriendReadingModel {
 
     private func forget() {
         seen = nil
+        told = nil
         trouble = nil
         failed = []
         tools.keepOnly([])
@@ -233,10 +241,23 @@ public final class FriendReadingModel {
         forget()
     }
 
-    /// Each time the list of people opens.
+    /// The people as this person may see them, when the page or its list
+    /// opens, and when the app comes back.
+    public func loadPeople() async {
+        guard let people else { return await loadList() }
+        await people.refresh()
+        if people.needsNewerSystem { await loadList() }
+    }
+
+    /// Who is in, as the share tells everybody.
     public func loadList() async {
-        guard isOpen, !isGone, let list = await tools.list(), isOpen, let reading, let me = writing?.account else { return }
-        self.list = list.people(in: reading, me: me)
+        guard isOpen, !isGone else { return }
+        listFailed = false
+        let answer = await tools.list()
+        guard isOpen, !isGone else { return }
+        listFailed = answer == nil
+        // What was told before stays.
+        if let answer { told = answer }
     }
 
     /// A name that was told once stays.

@@ -51,13 +51,17 @@ final class FriendReadingDemo {
     private var lost: FriendPhotoID?
     /// Only in the chapter that I started.
     private var people: FriendPeopleModel?
+    private var stay: FriendStayModel?
+    private var stop: FriendStopModel?
 
-    /// - Parameter people: what `FriendPeopleDemo` shows, in a chapter of mine.
-    init(_ state: String?, zone: FriendChapterZone, people: String? = nil) {
+    /// - Parameters:
+    ///   - people: what `FriendPeopleDemo` shows, in a chapter of mine.
+    ///   - end: how leaving or stopping it goes.
+    init(_ state: String?, zone: FriendChapterZone, people: String? = nil, end: FriendEndDemo) {
         let state: State = state.flatMap(State.init) ?? .whole
         self.state = state
         self.zone = zone
-        let cloud = FriendWritingDemo(state)
+        let cloud = FriendWritingDemo(state, end: end)
         self.cloud = cloud
         reader = FriendChapterReader(zone: zone, account: "_me", source: cloud)
         let folder: URL = FriendWritingDemo.folder()
@@ -68,7 +72,14 @@ final class FriendReadingDemo {
             source: cloud, sink: cloud
         )
         fill()
-        if isMine { fillPeople(FriendPeopleDemo(people, cloud: cloud, zone: zone)) }
+        if isMine {
+            fillPeople(FriendPeopleDemo(people, cloud: cloud, zone: zone))
+            #if os(macOS)
+            stop = FriendStopModel(zone: zone, door: FriendEndDemo.Stop(end, reader), writing: sender.writing)
+            #endif
+        } else {
+            stay = end.stay(in: zone, journal: journal, cloud: cloud, words: sender)
+        }
         cloud.fill(records)
     }
 
@@ -81,9 +92,8 @@ final class FriendReadingDemo {
     }
 
     private func fillPeople(_ demo: FriendPeopleDemo) {
-        let period = String(repeating: "a", count: 32)
         add("Trip", FriendRecordName.writer(account: "_jonas", zoneName: zone.zoneName), by: "_demo",
-            ["name": .string("1 \(demo.jonas) \(period) used \(random("jonas"))")])
+            ["name": .string(stayed(demo.jonas, "jonas"))])
         let door = FriendStarterCloudDoor(zone: zone, account: "_me", journal: journal, source: cloud, cloud: demo, sink: cloud)
         people = FriendPeopleModel(zone: zone, account: "_me", door: FriendPeopleDemo.Door(door, demo), writing: sender.writing) { () async -> URL? in
             URL(string: "https://www.icloud.com/share/demo")
@@ -99,7 +109,9 @@ final class FriendReadingDemo {
                         FriendChaptersHost.shared.demoAccountID = "_somebodyElse"
                     }
                 }
-                return try await self.reader.read().reading
+                let chapter = try await self.reader.read()
+                self.stay?.saw(chapter)
+                return chapter.reading
             },
             names: { () async -> [String: String] in
                 self.state == .nameless ? [:] : [
@@ -113,7 +125,16 @@ final class FriendReadingDemo {
             keepOnly: { (_: Set<FriendPhotoID>) in },
             close: {},
             sender: sender,
-            people: people
+            people: people,
+            stay: stay,
+            stop: stop,
+            list: { () async -> FriendList? in
+                guard self.state != .never, self.state != .offline else { return nil }
+                return FriendList(starter: FriendChaptersDemo.say("小满", "Mia"), members: [
+                    FriendMember(id: 0, account: "_jonas", name: FriendChaptersDemo.say("阿哲", "Jonas"), isIn: true),
+                    FriendMember(id: 1, account: "_me", name: nil, isIn: true),
+                ])
+            }
         )
     }
 
@@ -121,7 +142,7 @@ final class FriendReadingDemo {
         func say(_ chinese: String, _ other: String) -> String { FriendChaptersDemo.say(chinese, other) }
         add("Trip", "chapter1", by: "_demo", ["name": .string(say("京都的秋天", "Autumn in Kyoto"))])
         add("Trip", FriendRecordName.writer(account: "_me", zoneName: zone.zoneName), by: "_demo",
-            ["name": .string(FriendWriting.admitted().stored)])
+            ["name": .string(isMine ? FriendWriting.admitted().stored : stayed("open", "me"))])
         write(say("第一次在秋天来，走到哪里都是红的。", "First time here in autumn. Red wherever we walked."), by: "_demo")
         for minute in 0 ..< 3 { photo("20261127T1\(minute)1500", by: "_demo") }
         photo("20261128T093000", by: "_jonas")
@@ -157,6 +178,11 @@ final class FriendReadingDemo {
             for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
         case .whole, .offline, .never, .closed, .closedLater, .account, .nameless, .full, .lost, .changed, .gone: break
         }
+    }
+
+    /// What the chapter keeps of somebody's stay, of which its photos are.
+    private func stayed(_ state: String, _ person: String) -> String {
+        "1 \(state) \(String(repeating: "a", count: 32)) used \(random(person))"
     }
 
     private func id(_ time: String) -> FriendPhotoID {

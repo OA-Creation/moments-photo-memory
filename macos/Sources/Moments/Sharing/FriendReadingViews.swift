@@ -19,14 +19,14 @@ struct FriendReadingFollowing: ViewModifier {
         content
             .task(id: host.accountID) {
                 host.follow()
-                async let people: Void? = model?.people?.refresh()
+                async let people: Void? = model?.loadPeople()
                 await model?.refresh()
                 await people
             }
             .onChange(of: scenePhase) { (_: ScenePhase, now: ScenePhase) in
                 guard now == .active, let model, !model.isReading else { return }
                 Task { await model.refresh() }
-                Task { await model.people?.refresh() }
+                Task { await model.loadPeople() }
             }
             .onChange(of: model?.isGone == true, initial: true) { (_: Bool, isGone: Bool) in
                 if isGone, let model { host.chapterClosed(model) }

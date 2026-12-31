@@ -19,7 +19,12 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
     /// Nothing is reached before then.
     private var back: Date?
 
-    init(_ state: FriendReadingDemo.State) { self.state = state }
+    private let end: FriendEndDemo
+
+    init(_ state: FriendReadingDemo.State, end: FriendEndDemo) {
+        self.state = state
+        self.end = end
+    }
 
     func fill(_ records: [FriendStoredRecord]) {
         self.records = records
@@ -42,6 +47,7 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
 
     func page(after _: Int?, withPictures _: Bool, check: () throws -> Void) async throws -> FriendReadPage<Int> {
         reads += 1
+        if end.isOver { throw FriendReadFailure.notThere }
         if state == .never || state == .offline && reads > 1 { throw FriendReadFailure.wait(seconds: 1) }
         if state == .closed || state == .closedLater && reads > 1 { throw FriendReadFailure.notThere }
         if let back, back > Date() { throw FriendReadFailure.wait(seconds: 1) }
@@ -65,6 +71,10 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
         // Long enough to see that something is on its way.
         try? await Task.sleep(for: .milliseconds(300))
         let names: [String] = request.saves.map(\.name) + request.deletes
+        // The way out, in a request of its own.
+        if names == [FriendRecordName.share] {
+            return end.leave() ? FriendAnswer(records: [names[0]: .saved], whole: nil) : FriendAnswer(records: [:], whole: .wait(seconds: 1))
+        }
         if state == .full, request.saves.contains(where: { $0.type != "Trip" }) {
             let refused = names.map { (name: String) in (name, FriendAnswer.Record.refused(.storageFull)) }
             return FriendAnswer(records: Dictionary(uniqueKeysWithValues: refused), whole: nil)

@@ -813,6 +813,28 @@
         }
       }
     },
+    "After leaving you can’t change or delete words here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Danach kannst du hier nichts mehr ändern oder löschen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After leaving you can’t change or delete words here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出以后，你就不能再改或删这里的字了。"
+          }
+        }
+      }
+    },
     "All mine" : {
       "localizations" : {
         "de" : {
@@ -3433,6 +3455,110 @@
         }
       }
     },
+    "The %lld photos you added are removed too. After leaving you can’t change or delete words here." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Auch dein Foto wird entfernt. Danach kannst du hier nichts mehr ändern oder löschen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Auch deine %lld Fotos werden entfernt. Danach kannst du hier nichts mehr ändern oder löschen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The photo you added is removed too. After leaving you can’t change or delete words here."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The %lld photos you added are removed too. After leaving you can’t change or delete words here."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "你加的 %lld 张照片会一起移除。退出以后，你就不能再改或删这里的字了。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "The %lld photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Auch dein Foto wird entfernt. Deine Texte bleiben, auch was andere darunter geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Auch deine %lld Fotos werden entfernt. Deine Texte bleiben, auch was andere darunter geschrieben haben. Danach kannst du hier nichts mehr ändern oder löschen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The photo you added is removed too. Your words stay, and so does what others wrote under it. After leaving you can’t change or delete words here."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The %lld photos you added are removed too. Your words stay, and so does what others wrote under them. After leaving you can’t change or delete words here."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "你加的 %lld 张照片会一起移除。你写的字会留下，照片下面别人写的也会。退出以后，你就不能再改或删这里的字了。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "The name friends see" : {
       "localizations" : {
         "de" : {
@@ -4273,6 +4399,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的字和大家的一起留在这里。"
+          }
+        }
+      }
+    },
+    "Your words stay. After leaving you can’t change or delete words here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Texte bleiben. Danach kannst du hier nichts mehr ändern oder löschen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your words stay. After leaving you can’t change or delete words here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你写的字会留下。退出以后，你就不能再改或删这里的字了。"
           }
         }
       }

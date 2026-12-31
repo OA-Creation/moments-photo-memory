@@ -209,6 +209,10 @@ public final class FriendStayModel {
         }
     }
 
+    /// The page or its list went away with the question whether to leave. The
+    /// other one is asked again by the next read.
+    public func hideLeaving() { if case .leave? = question?.kind { question = nil } }
+
     /// The question went away without an answer, or right before one is heard.
     public func hide(_ asked: Question) { if question == asked { question = nil } }
 
@@ -340,7 +344,7 @@ public final class FriendStayModel {
             guard self.words.writing.deletion(in: zone) == nil else { return self.notice = .failed }
             self.notice = nil
             self.words.writing.setDeletion(MyWritingDeletion(name: FriendRecordName.heading), in: zone)
-            var why: FriendPeopleModel.Notice?
+            var why: FriendPeopleModel.Notice?, isOpenEnd = false
             do {
                 let outcome = try await step(try await self.door.look())
                 switch outcome {
@@ -348,7 +352,7 @@ public final class FriendStayModel {
                 case .back: break
                 // A new question says it.
                 case .changed: why = self.question == nil ? .failed : nil
-                case .notKnown(_, let trouble): why = FriendPeopleModel.notice(trouble)
+                case .notKnown(_, let trouble): (why, isOpenEnd) = (FriendPeopleModel.notice(trouble), true)
                 case .stillIn, .tidied: why = .failed
                 case .outdated: break
                 }
@@ -360,7 +364,8 @@ public final class FriendStayModel {
                 self.words.writing.tellPages(gone: asked.photos.subtracting(now.reading.names))
             }
             if let asksAgain { self.question = asksAgain }
-            self.notice = why
+            // The card says that already.
+            self.notice = isOpenEnd && self.card != nil ? nil : why
             for page in self.pages.compactMap(\.model) { await page.refresh() }
         }
     }

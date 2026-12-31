@@ -10,6 +10,8 @@ final class FriendStayModelTests: FriendPeopleTestCase {
     private var notes: FriendJournal!
     private var stay: FriendStayModel!
     private var page: FriendReadingModel!
+    /// What the share says of its people. Nil: it can't be had.
+    private var told: FriendList?
 
     override func setUp() async throws {
         try await super.setUp()
@@ -39,7 +41,7 @@ final class FriendStayModelTests: FriendPeopleTestCase {
                     let chapter = try await FriendChapterReader(zone: zone, account: anna, source: guest!).read()
                     stay!.saw(chapter)
                     return chapter.reading
-                }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender, stay: stay
+                }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender, stay: stay, list: { [weak self] in self?.told }
             )
         )
         await page.refresh()
@@ -233,6 +235,33 @@ final class FriendStayModelTests: FriendPeopleTestCase {
         XCTAssertEqual(stay.notice, .failed)
         XCTAssertEqual(server.members, [anna])
         XCTAssertNotNil(mine.deletion(in: zone.zoneName))
+    }
+
+    /// p25: the starter first, she last, and only who is in.
+    func testTheListOfAGuest() async throws {
+        try await post(anna, photos: 2)
+        try await openPage()
+        await page.loadPeople()
+        XCTAssertNil(page.list)
+        XCTAssertTrue(page.listFailed)
+        told = FriendList(starter: "Mia", members: [
+            FriendMember(id: 0, account: anna, name: nil, isIn: true), FriendMember(id: 1, account: "_ben", name: "Ben", isIn: true),
+            FriendMember(id: 2, account: nil, name: nil, isIn: true), FriendMember(id: 3, account: "_out", name: "Out", isIn: false),
+        ])
+        await page.loadPeople()
+        let list = try XCTUnwrap(page.list)
+        XCTAssertEqual(list.map(\.name), ["Mia", "Ben", nil, nil])
+        XCTAssertEqual(list.map(\.photos), [0, 0, nil, 2])
+        XCTAssertEqual(list.map(\.isStarter), [true, false, false, false])
+        XCTAssertEqual(list.map(\.isMe), [false, false, false, true])
+        // Without an answer what was told stays, and the photos are counted anew.
+        try await post(anna, photos: 1)
+        told = nil
+        await page.refresh()
+        await page.loadPeople()
+        XCTAssertEqual(page.list?.last?.photos, 3)
+        XCTAssertTrue(page.listFailed)
+        XCTAssertTrue(list.allSatisfy { !$0.mayBeRemoved })
     }
 
     // MARK: Coming back

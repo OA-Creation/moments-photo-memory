@@ -19,7 +19,7 @@ extension FriendWords {
     static func detail(_ person: FriendPeopleModel.Person) -> String? {
         if person.isExpected { return String(localized: "Not here yet. Ask \(somebody(person.name)) to open the link again.", table: "Friends") }
         guard let photos = person.photos else { return nil }
-        return person.isMe
+        return person.isStarter
             ? String(localized: "Started this chapter · added \(photos)", table: "Friends")
             : String(localized: "added \(photos)", table: "Friends")
     }
@@ -149,6 +149,8 @@ struct FriendTakeOutMenu: ViewModifier {
 /// own page.
 struct FriendPeopleList<Group: ViewModifier>: View {
     let people: FriendPeopleModel
+    /// Where the system is too old to tell who asks: only who is in.
+    var list: [FriendPeopleModel.Person]? = nil
     /// How each app draws a group of rows.
     let group: Group
     let nameFont: Font
@@ -173,6 +175,8 @@ struct FriendPeopleList<Group: ViewModifier>: View {
             section(Text("People in this chapter", tableName: "Friends")) {
                 if people.hasLooked {
                     rows(people.people.filter { !$0.isExpected })
+                } else if let list {
+                    rows(list)
                 } else if people.isWorking {
                     WaitingIndicator()
                         .frame(maxWidth: .infinity, minHeight: 80)
@@ -192,6 +196,10 @@ struct FriendPeopleList<Group: ViewModifier>: View {
         .task { await people.loadLink() }
     }
 
+    private func rows(_ shown: [FriendPeopleModel.Person]) -> some View {
+        FriendPersonRows(shown: shown, people: people, nameFont: nameFont, detailFont: detailFont).modifier(group)
+    }
+
     private func section(_ title: Text, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             title
@@ -202,8 +210,17 @@ struct FriendPeopleList<Group: ViewModifier>: View {
             content()
         }
     }
+}
 
-    private func rows(_ shown: [FriendPeopleModel.Person]) -> some View {
+/// Who is in, one row each, with "Remove…" where this person may.
+struct FriendPersonRows: View {
+    let shown: [FriendPeopleModel.Person]
+    /// Nil for a guest, who can put out nobody.
+    let people: FriendPeopleModel?
+    let nameFont: Font
+    let detailFont: Font
+
+    var body: some View {
         VStack(spacing: 0) {
             ForEach(shown) { (person: FriendPeopleModel.Person) in
                 if person.id != shown.first?.id { Rectangle().fill(Paper.rule).frame(height: 1) }
@@ -213,7 +230,7 @@ struct FriendPeopleList<Group: ViewModifier>: View {
                         nameFont: nameFont, detailFont: detailFont
                     )
                     .accessibilityIdentifier("friends.people.person")
-                    if person.mayBeRemoved {
+                    if let people, person.mayBeRemoved {
                         Button { people.askToRemove(person) } label: {
                             Text(verbatim: FriendWords.remove)
                                 .font(nameFont)
@@ -233,7 +250,6 @@ struct FriendPeopleList<Group: ViewModifier>: View {
             }
         }
         .padding(.horizontal, 16)
-        .modifier(group)
     }
 }
 
@@ -332,6 +348,7 @@ struct FriendPeopleRow: View {
     let symbol: String
     let title: String
     var detail: String?
+    var color: Color = Paper.ink
     let nameFont: Font
     let detailFont: Font
 
@@ -344,7 +361,7 @@ struct FriendPeopleRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title)
                     .font(nameFont)
-                    .foregroundStyle(Paper.ink)
+                    .foregroundStyle(color)
                 if let detail {
                     Text(verbatim: detail)
                         .font(detailFont)

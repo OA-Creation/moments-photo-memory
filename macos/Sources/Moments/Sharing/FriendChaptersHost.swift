@@ -59,6 +59,11 @@ final class FriendChaptersHost {
     @ObservationIgnored private var senders: [FriendChapterZone: Sender] = [:]
     /// The same for the people of a chapter that this person started.
     @ObservationIgnored private var people: [FriendChapterZone: FriendPeopleModel] = [:]
+    /// And for this person's own stay in a chapter of somebody else.
+    @ObservationIgnored private var stays: [FriendChapterZone: FriendStayModel] = [:]
+    @ObservationIgnored private var stops: [FriendChapterZone: FriendStopModel] = [:]
+    /// Only the Mac can stop a chapter: `FriendStarting` sets it there.
+    @ObservationIgnored var stopDoor: (FriendChapterZone) -> (any FriendStopDoor)? = { (_: FriendChapterZone) in nil }
     @ObservationIgnored private(set) var signedIn: Account?
     /// Somebody else, or nobody, is signed in now.
     @ObservationIgnored var accountChanged: () -> Void = {}
@@ -119,7 +124,8 @@ final class FriendChaptersHost {
             reading = nil
             Task { await model.refresh() }
         case .tell:
-            closedTitle = openPage?.card.title
+            // Whoever left or stopped it here knows why.
+            closedTitle = openPage?.isEndedHere == true ? nil : openPage?.card.title
             openPage = nil
         }
     }
@@ -160,6 +166,10 @@ final class FriendChaptersHost {
         senders = [:]
         for model in people.values { model.close() }
         people = [:]
+        for model in stays.values { model.close() }
+        stays = [:]
+        for model in stops.values { model.close() }
+        stops = [:]
         account = accountID
         notes = nil
         signedIn = nil
@@ -181,7 +191,8 @@ final class FriendChaptersHost {
             reading: { [weak self] (zone: FriendChapterZone) -> FriendReadingTools in
                 cloud.readingTools(
                     for: zone, account: now.id, files: pictures, sender: self?.sender(of: zone, for: account),
-                    people: self?.people(of: zone, for: account)
+                    people: self?.people(of: zone, for: account), stay: self?.stay(in: zone, for: account),
+                    stop: self?.stop(of: zone, for: account)
                 )
             }
         )
@@ -218,6 +229,29 @@ final class FriendChaptersHost {
             try? await shelf.share(of: zone).link?.url
         }
         people[zone] = model
+        return model
+    }
+
+    /// Nil in a chapter that this person started.
+    private func stay(in zone: FriendChapterZone, for account: Account) -> FriendStayModel? {
+        guard zone.database == .sharedDatabase, let sender = sender(of: zone, for: account) else { return nil }
+        if let known = stays[zone] { return known }
+        let door = FriendDeparture(
+            zone: zone, account: account.id, journal: account.journal,
+            source: FriendShelfCloudKit(container: account.container).source(of: zone),
+            sink: FriendChapterCloudSink(container: account.container, zone: zone, account: account.id) { (_: SyncAssetRef) -> URL? in nil }
+        )
+        let model = FriendStayModel(door: door, words: sender)
+        stays[zone] = model
+        return model
+    }
+
+    private func stop(of zone: FriendChapterZone, for account: Account) -> FriendStopModel? {
+        guard zone.database == .privateDatabase, let signedIn, signedIn.journal === account.journal else { return nil }
+        if let known = stops[zone] { return known }
+        guard let door = stopDoor(zone) else { return nil }
+        let model = FriendStopModel(zone: zone, door: door, writing: account.writing)
+        stops[zone] = model
         return model
     }
 

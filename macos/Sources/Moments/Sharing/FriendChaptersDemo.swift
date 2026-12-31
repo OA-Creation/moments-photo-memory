@@ -15,6 +15,8 @@ import UniformTypeIdentifiers
 /// (`FriendReadingDemo`). `-MomentsFriendKeepWriting` keeps what was written
 /// before the last start. `-MomentsFriendPeopleDemo <state>` says who is in
 /// the chapter that I started, with `asks` (`FriendPeopleDemo`).
+/// `-MomentsFriendEndDemo <state>` says how leaving or stopping it goes
+/// (`FriendEndDemo`).
 ///
 /// What a pasted link does is told by its last part: `demo-yes` may go in,
 /// `demo-gone` leads nowhere, `demo-offline` isn't reached, `demo-newer` is
@@ -33,9 +35,11 @@ enum FriendChaptersDemo {
         guard arguments.contains("-MomentsUITesting"), let state = value(after: launchArgument, in: arguments).flatMap(State.init) else { return }
         let host = FriendChaptersHost.shared
         let made = Made(state)
+        let end = FriendEndDemo(value(after: FriendEndDemo.launchArgument, in: arguments))
+        made.end = end
         let reading = FriendReadingDemo(
             value(after: FriendReadingDemo.launchArgument, in: arguments), zone: made.zone,
-            people: value(after: FriendPeopleDemo.launchArgument, in: arguments)
+            people: value(after: FriendPeopleDemo.launchArgument, in: arguments), end: end
         )
         host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools })
         if let link = value(after: linkArgument, in: arguments).flatMap({ FriendChapterLink(pasted: $0) }) { host.open(link) }
@@ -52,6 +56,7 @@ enum FriendChaptersDemo {
         private var isIn: Bool
         private var requests: [FriendRequestNote] = []
         let zone: FriendChapterZone
+        var end: FriendEndDemo?
         private let cover: FriendPhotoID? = FriendPhotoID.newGroup(
             [FriendPhotoTime(captured: Date(timeIntervalSince1970: 1_796_000_000), in: .gmt, addedAt: Date(timeIntervalSince1970: 1_796_000_000))],
             period: String(repeating: "a", count: 32)
@@ -73,7 +78,7 @@ enum FriendChaptersDemo {
             FriendChaptersTools(
                 canAsk: true,
                 read: { (_: [FriendShelfCard]) async throws -> FriendShelfRead in
-                    FriendShelfRead(cards: self.isIn ? [self.card] : [], isWhole: self.state != .incomplete)
+                    FriendShelfRead(cards: self.isIn && self.end?.isOver != true ? [self.card] : [], isWhole: self.state != .incomplete)
                 },
                 requests: { self.requests },
                 forget: { (id: String) in self.requests.removeAll { $0.id == id } },

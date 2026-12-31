@@ -151,6 +151,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendChaptersHost.swift
       - path: Sources/Moments/Sharing/FriendChaptersViews.swift
       - path: Sources/Moments/Sharing/FriendDoorCloudKit.swift
+      - path: Sources/Moments/Sharing/FriendEndDemo.swift
       - path: Sources/Moments/Sharing/FriendLinkCloudKit.swift
       - path: Sources/Moments/Sharing/FriendPhotoLooks.swift
       - path: Sources/Moments/Sharing/FriendPeopleDemo.swift
@@ -160,6 +161,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendReadingViews.swift
       - path: Sources/Moments/Sharing/FriendSavedPictures.swift
       - path: Sources/Moments/Sharing/FriendShelfCloudKit.swift
+      - path: Sources/Moments/Sharing/FriendStayViews.swift
       - path: Sources/Moments/Sharing/FriendStepPictures.swift
       - path: Sources/Moments/Sharing/FriendWordsOffer.swift
       - path: Sources/Moments/Sharing/FriendWritingDemo.swift

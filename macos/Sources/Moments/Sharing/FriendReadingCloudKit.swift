@@ -41,8 +41,7 @@ extension FriendShelfCloudKit {
     /// What iCloud calls whoever is in, by account. Empty if it can't be
     /// had. Only to show, never kept.
     func names(in zone: FriendChapterZone) async -> [String: String] {
-        let id = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.cloudID)
-        guard let share = try? await database(of: zone).record(for: id) as? CKShare else { return [:] }
+        guard let share = await record(of: zone) else { return [:] }
         var names: [String: String] = [:]
         for person in share.participants {
             guard let account = person.userIdentity.userRecordID?.recordName, account != CKCurrentUserDefaultName,
@@ -52,15 +51,30 @@ extension FriendShelfCloudKit {
         return names
     }
 
+    /// Who is in, as every guest may see it. Nil if it can't be had.
+    private func list(of zone: FriendChapterZone, me account: String) async -> FriendList? {
+        guard let share = await record(of: zone) else { return nil }
+        return FriendList(starter: FriendDoorCloudKit.name(share.owner.userIdentity), members: FriendDoorCloudKit.members(of: share, me: account))
+    }
+
+    private func record(of zone: FriendChapterZone) async -> CKShare? {
+        let id = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.cloudID)
+        return try? await database(of: zone).record(for: id) as? CKShare
+    }
+
     /// One page's way to its chapter, with a reader of its own.
     func readingTools(
         for zone: FriendChapterZone, account: String, files: FriendPictureFiles, sender: (any FriendContributing)?,
-        people: FriendPeopleModel?
+        people: FriendPeopleModel?, stay: FriendStayModel?, stop: FriendStopModel?
     ) -> FriendReadingTools {
         let reader = FriendChapterReader(zone: zone, account: account, source: source(of: zone))
         let pictures: FriendCoverFiles = files.pictures(of: zone)
         return FriendReadingTools(
-            read: { () async throws -> FriendChapterReading in try await reader.read().reading },
+            read: { () async throws -> FriendChapterReading in
+                let chapter = try await reader.read()
+                stay?.saw(chapter)
+                return chapter.reading
+            },
             names: { () async -> [String: String] in await self.names(in: zone) },
             picture: { (photo: FriendPhotoID) async -> URL? in
                 await pictures.picture(photo, of: zone, from: self, isWanted: { reader.isOpen })
@@ -68,7 +82,10 @@ extension FriendShelfCloudKit {
             keepOnly: { (photos: Set<FriendPhotoID>) in pictures.keepPhotos(photos) },
             close: { reader.close() },
             sender: sender,
-            people: people
+            people: people,
+            stay: stay,
+            stop: stop,
+            list: { () async -> FriendList? in await self.list(of: zone, me: account) }
         )
     }
 }

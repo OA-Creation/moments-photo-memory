@@ -38,16 +38,20 @@ struct FriendDoorCloudKit: FriendDoorCloud {
                         contact: info.emailAddress ?? info.phoneNumber
                     )
                 },
-                members: Self.guests(in: share).enumerated().map { (index: Int, person: CKShare.Participant) -> FriendMember in
-                    FriendMember(
-                        id: index, account: Self.accountName(person.userIdentity, me: account), name: Self.name(person.userIdentity),
-                        // Unknown isn't out: nobody loses photos for it.
-                        isIn: ![.pending, .removed].contains(person.acceptanceStatus)
-                    )
-                }
+                members: Self.members(of: share, me: account)
             )
         } catch {
             throw error as? FriendSendTrouble ?? FriendChapterCloudSink.trouble(of: error)
+        }
+    }
+
+    static func members(of share: CKShare, me account: String) -> [FriendMember] {
+        guests(in: share).enumerated().map { (index: Int, person: CKShare.Participant) -> FriendMember in
+            FriendMember(
+                id: index, account: accountName(person.userIdentity, me: account), name: name(person.userIdentity),
+                // Unknown isn't out: nobody loses photos for it.
+                isIn: ![.pending, .removed].contains(person.acceptanceStatus)
+            )
         }
     }
 
