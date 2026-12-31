@@ -25,6 +25,7 @@ private struct FriendChaptersJoining: ViewModifier {
                 proxy.size.width < 900
             } action: { (narrow: Bool) in
                 isNarrow = narrow
+                FriendStarting.shared.isNarrow = narrow
             }
             .toolbar {
                 if showsButton, host.isShown, host.model.canAsk {
@@ -34,6 +35,7 @@ private struct FriendChaptersJoining: ViewModifier {
             .sheet(item: $host.join) { (flow: FriendJoinFlow) in
                 FriendJoinSheet(flow: flow)
             }
+            .modifier(FriendStartPresenting())
     }
 
     private var button: some View {
