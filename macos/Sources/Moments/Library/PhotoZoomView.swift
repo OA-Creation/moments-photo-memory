@@ -28,6 +28,8 @@ struct PhotoZoomView: NSViewRepresentable {
     /// Optional override for double-click dismissal; when omitted, closes the
     /// active viewer directly via `ViewerFlight` and `SelectionModel`.
     var onDoubleClickClose: (() -> Void)? = nil
+    /// The photo itself is shown in a sheet.
+    var isInSheet = false
 
     func makeNSView(context: Context) -> PhotoZoomScrollView {
         let scrollView = PhotoZoomScrollView()
@@ -47,6 +49,7 @@ struct PhotoZoomView: NSViewRepresentable {
         scrollView.onDoubleClick = { isZoomed in
             handleDoubleClick(isZoomed: isZoomed)
         }
+        scrollView.isInSheet = isInSheet
         scrollView.reduceMotion = reduceMotion
         scrollView.canPressForLivePhoto = canPressForLivePhoto
         scrollView.photoTitle = title
@@ -257,6 +260,8 @@ final class PhotoZoomScrollView: NSScrollView {
     var canPressForLivePhoto = false
     var onZoomStateChange: (PhotoZoomState) -> Void = { _ in }
     var onPressAtFit: (Bool) -> Void = { _ in }
+    /// The photo itself is shown in a sheet.
+    var isInSheet = false
     var onDoubleClick: (Bool) -> Void = { _ in }
 
     private var clip: PhotoZoomClipView { contentView as! PhotoZoomClipView } // swiftlint:disable:this force_cast
@@ -426,7 +431,7 @@ final class PhotoZoomScrollView: NSScrollView {
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
-            guard window?.attachedSheet == nil, window?.sheetParent == nil, NSApp.modalWindow == nil else { return }
+            guard window?.attachedSheet == nil, isInSheet || window?.sheetParent == nil, NSApp.modalWindow == nil else { return }
             endPress()
             if dragStart != nil {
                 dragStart = nil
