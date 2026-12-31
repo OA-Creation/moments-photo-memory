@@ -97,7 +97,11 @@ public final class FriendWordsEditor: Identifiable {
             if case .full(let state) = stage {
                 // As they were sent they are kept already. A draft of the same
                 // would come back once they are found in the chapter.
-                try state == .unanswered ? keepLateUnanswered() : keepLate(replacing: original, of: record)
+                if text == sent {
+                    if kept?.draft != nil { try model.writing.discardDraft(id: entryID) }
+                } else {
+                    try state == .unanswered ? keepLateUnanswered() : keepLate(replacing: original, of: record)
+                }
                 isNotKept = false
                 return true
             }
@@ -173,6 +177,8 @@ public final class FriendWordsEditor: Identifiable {
         stage = .sending
         let task = model.run {
             await self.deliver()
+            // Whatever was finished meanwhile, by an input method, too.
+            if self.stage != .writing { self.keep() }
             // Nobody sees any more what there is to choose or to say.
             if self.isLeft { self.leave() }
         }
@@ -183,7 +189,7 @@ public final class FriendWordsEditor: Identifiable {
     /// `mayCheck`: looks what became of the words, and sends none.
     public func check() async {
         await model.run {
-            guard self.mayCheck else { return }
+            guard self.mayCheck, self.keep() else { return }
             try? await self.model.finishBefore(self.record)
             let last = self.kept?.submissions.last
             let isOpen = (try? self.model.sender.notes().contains { note in note.words.contains { $0.submissionID == last?.id } }) ?? true

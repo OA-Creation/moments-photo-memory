@@ -464,6 +464,23 @@ final class FriendWritingModelTests: XCTestCase {
         }
     }
 
+    /// Without closing the field first; the app may also end there.
+    func testALastCorrectionStaysWhenTheFieldItselfLooks() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo)
+        cloud.beforeSend = { field.text = "See you tomorrow" }
+        await addedUnknown("See you tomorow", in: field)
+        cloud.beforeSend = {}
+        XCTAssertEqual(try kept().first?.draft?.text, "See you tomorrow", "A crash would lose it")
+        server.isStorageFull = false
+        await field.check()
+        await rest(model)
+        XCTAssertEqual(texts(model), ["See you tomorow"])
+        XCTAssertEqual(writing.unsent, [])
+        writing.edit(try mine(model))
+        XCTAssertEqual(writing.editor?.text, "See you tomorrow")
+    }
+
     /// The look says that they are there, and then the page can't be read.
     func testACorrectionOfWordsThatGotThereIsNotCalledNotAdded() async throws {
         let model = await open(), writing = try XCTUnwrap(model.writing)
