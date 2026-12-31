@@ -106,6 +106,9 @@ NUMBER_KEYS = {
     '%@ texts (short)': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'count'): 1,
     }),
+    '%@ texts can’t be opened. The files are still here.': (['Friends'], {
+        ('Moments/Sharing/FriendMyWordsViews.swift', 'model.damaged'): 1,
+    }),
     'Keep the %@ photos you added before?': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'photos'): 1,
     }),

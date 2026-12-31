@@ -163,8 +163,15 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
         guard !action.words.isEmpty, !standing.isEmpty else { return standing }
         let mine = try writing.contents().entries
         for words in action.words where standing.contains(words.record) {
+            let piece = mine.first { $0.id == words.entryID }
+            // The person let these go, and nobody has to be told about them.
+            // Without this the note would never end and stop every later post.
+            if words.isEdit, piece.map({ !$0.submissions.contains { $0.id == words.submissionID } }) ?? !writing.hasFile(words.entryID) {
+                standing.remove(words.record)
+                continue
+            }
             let isUnread = chapter.unavailable.contains { $0.name == words.record && $0.reason == .notRead }
-            let sent = mine.first { $0.id == words.entryID }?.submissions.first { $0.id == words.submissionID }?.text
+            let sent = piece?.submissions.first { $0.id == words.submissionID }?.text
             if isUnread || sent == nil {
                 // An edited entry was there before, so its name proves nothing.
                 if words.isEdit { return nil }

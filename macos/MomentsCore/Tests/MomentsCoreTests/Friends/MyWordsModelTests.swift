@@ -269,11 +269,12 @@ final class MyWordsModelTests: XCTestCase {
     }
 
     func testAPendingSaveDoesNotBringThemBack() async throws {
-        let chapter = try await openChapter()
-        chapter.writing?.write(at: nil)
-        chapter.writing?.editor?.text = "Away"
-        chapter.writing?.closeEditor()
-        // Typed once more, just before.
+        final class Field: MyWritingField { var isInUse = true }
+        let field = Field()
+        writing.take("one", for: field)
+        _ = writing.type("Away", id: "one", by: field, place: place, record: nil, replacing: nil, follows: nil)
+        field.isInUse = false
+        XCTAssertEqual(try onDisk(), [], "Nothing has saved them yet")
         let model = open()
         model.discard(try row("Away", in: model))
         try await Task.sleep(for: .milliseconds(600))
@@ -383,6 +384,66 @@ final class MyWordsModelTests: XCTestCase {
         XCTAssertEqual(chapter.writing?.unsent, [])
         try await send("New", in: chapter)
         XCTAssertEqual(onServer, ["New"])
+    }
+
+    /// A change of words: that its record stands there proves nothing, and
+    /// nobody has the words to compare any more.
+    func testAnUnansweredChangeOfAClosedChapterCanGo() async throws {
+        let first = try await openChapter()
+        try await send("Red leaves", in: first)
+        first.writing?.edit(try XCTUnwrap(first.page?.opening.first))
+        cloud.deliveries = [.never, .never]
+        let editor = try XCTUnwrap(first.writing?.editor)
+        editor.text = "Yellow leaves"
+        await editor.send()?.value
+        try await rest(first)
+        start()
+        let model = open()
+        isInChapter = false
+        await shelf.refresh()
+        model.discard(try row("Yellow leaves", in: model))
+        XCTAssertEqual(try onDisk(), ["Red leaves"])
+        // A damaged file of some other words changes nothing about that.
+        let folder = try XCTUnwrap(files().first).deletingLastPathComponent()
+        try Data("{".utf8).write(to: folder.appendingPathComponent("other.json"))
+        // They came back by the link.
+        let chapter = try await openChapter()
+        try await send("New", in: chapter)
+        XCTAssertEqual(onServer, ["New", "Red leaves"])
+        XCTAssertEqual(try journal.contents().actions, [])
+    }
+
+    /// "Red" was there, then "Blue"; going back to "Red" didn't work.
+    func testATryWithAnEarlierWordingIsNotSettled() async throws {
+        try keep("Red", true, id: "one", at: 1)
+        try keep("Blue", true, id: "one", at: 2)
+        try keep("Red", false, id: "one", at: 3)
+        let model = open()
+        XCTAssertEqual(model.open.map(\.text), ["Red"])
+        XCTAssertEqual(model.open.map(\.state), [.notAdded])
+        XCTAssertEqual(model.added.map(\.text), ["Blue"])
+        XCTAssertTrue(model.mayGoOn(model.open[0]) && model.mayDiscard(model.open[0]))
+        model.discard(model.open[0])
+        XCTAssertEqual(try onDisk(), ["Blue", "Red"], "What was added stays")
+        XCTAssertEqual(model.open, [])
+    }
+
+    /// A late word is let go while the words before it are on their way.
+    func testLettingALateWordGoLeavesTheUnansweredOnes() throws {
+        try writing.keepDraft("Red leaves now", id: "one", place: place)
+        try writing.keepSubmission("Red leaves", submissionID: "sent", id: "one", place: place)
+        let model = open()
+        model.discard(try row("Red leaves now", in: model))
+        try writing.settle(submissionID: "sent", id: "one", wasAdded: false)
+        XCTAssertEqual(open().open.map(\.text), ["Red leaves"], "The person never left it at that")
+    }
+
+    func testLookingOverTheOpenChapterSaysThatItIsOffline() async throws {
+        try await send("Red leaves", [.never, .never], in: try await openChapter())
+        server.isReachable = false
+        let model = open()
+        await model.check(try row("Red leaves", in: model))
+        XCTAssertEqual(model.notice, .offline)
     }
 
     func testUnreadableNotesCallNothingSettled() throws {

@@ -179,12 +179,16 @@ public final class MyWordsModel: MyWritingPage, Identifiable {
                 add(draft.text, draft.place, draft.writtenAt, mayHaveBeenThere ? .notKnown : .draft, isSettled: false, mayGoOn: true)
             }
         }
+        // Before the added ones: these may be an earlier wording, put back.
+        let isOpenEnd = entry.isOpenEnd && draft == nil
+        if isOpenEnd, let last {
+            add(last.text, last.place, last.writtenAt, last.outcome == .notKnown ? .notKnown : .notAdded, isSettled: false, mayGoOn: true)
+        }
         for sent in entry.submissions where sent.outcome == .added { add(sent.text, sent.place, sent.writtenAt, .added, isSettled: true) }
         for sent in entry.submissions.reversed() where sent.outcome != .added {
-            let isOpenEnd = entry.isOpenEnd && sent.id == last?.id && draft == nil
             add(
-                sent.text, sent.place, sent.writtenAt, sent.outcome == .notKnown ? .notKnown : .notAdded, isSettled: !isOpenEnd,
-                mayGoOn: isOpenEnd || sent.isSetAside == true && draft == nil && !entry.isOpenEnd
+                sent.text, sent.place, sent.writtenAt, sent.outcome == .notKnown ? .notKnown : .notAdded, isSettled: true,
+                mayGoOn: sent.isSetAside == true && draft == nil && !isOpenEnd
             )
         }
         return rows
@@ -230,6 +234,10 @@ public final class MyWordsModel: MyWritingPage, Identifiable {
             if let page = page(), page.card.zone == note.zone, let writing = page.writing {
                 // It shows them, too.
                 await writing.check()
+                switch page.note {
+                case .offline, .offlineSince: isOffline = true
+                default: break
+                }
             } else if let zone = note.zone, let sender = tools.sender(zone) {
                 if case .notKnown(_, .wait?) = await sender.finish(note) { isOffline = true }
             }

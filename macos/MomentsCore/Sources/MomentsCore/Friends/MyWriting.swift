@@ -178,6 +178,9 @@ public final class MyWriting {
         }
     }
 
+    /// Also one that can't be understood.
+    func hasFile(_ id: String) -> Bool { (try? disk.readIfThere(file(id)).map { _ in true } ?? false) ?? true }
+
     // MARK: What is being typed
 
     /// A field now writes this piece. Whichever wrote it before may still
@@ -304,6 +307,9 @@ public final class MyWriting {
             // An older wording must not ask to be added again instead.
             guard entry.draft != draft || entry.submissions.last != last, let older = entry.submissions.indices.last,
                   entry.submissions[older].outcome != .added else { return }
+            // Unless these came late, behind words that were on their way:
+            // about those the person hasn't decided anything.
+            guard draft?.text != text || draft?.follows != entry.submissions[older].id else { return }
             entry.submissions[older].isSetAside = true
         }
     }

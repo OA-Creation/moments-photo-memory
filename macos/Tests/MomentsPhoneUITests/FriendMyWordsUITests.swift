@@ -119,7 +119,8 @@ final class FriendMyWordsUITests: PhoneUITestCase {
         XCTAssertTrue(any("friends.mine.save").isHittable)
     }
 
-    /// Somebody else signs in while it is open.
+    /// Somebody else signs in while a chapter is open; the page itself is in
+    /// `FriendChaptersHostTests`.
     func testNothingStaysForSomebodyElse() {
         start("some", chapter: "account")
         expect("friends.card", "The chapter is not on the list").tap()
