@@ -246,6 +246,83 @@ final class FriendWordsFieldTests: XCTestCase {
         XCTAssertTrue(mine.contains("nihao"), "\(mine)")
     }
 
+    // MARK: Drawn again, with nobody pressing a button
+
+    /// SwiftUI puts its binding's text into the field each time it draws it,
+    /// marked letters or not. Here right after the focus went.
+    func testLettersStayWhenTheFieldIsDrawnAgain() async throws {
+        let (writing, editor, field) = try await open()
+        field.insertText("ni")
+        try await composeSlowly("hao", in: field)
+        leaveTheField(field)
+        for above in [CGFloat(10), 20] {
+            draw(Page(editor: editor, above: above))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual([text(field), editor.words], ["nihao", "nihao"])
+        writing.closeEditor()
+        writing.write(at: nil)
+        XCTAssertEqual(writing.editor?.text, "nihao")
+    }
+
+    private func leaveTheField(_ field: FriendWordsSystemField) {
+        #if os(iOS)
+        _ = field.resignFirstResponder()
+        #else
+        window.makeFirstResponder(nil)
+        #endif
+    }
+
+    private func draw<Content: View>(_ page: Content) {
+        #if os(iOS)
+        if let host = window.rootViewController as? UIHostingController<Content> { host.rootView = page } else {
+            window.rootViewController = UIHostingController(rootView: page)
+        }
+        window.layoutIfNeeded()
+        #else
+        if let host = window.contentView as? NSHostingView<Content> { host.rootView = page } else { window.contentView = NSHostingView(rootView: page) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        #endif
+    }
+
+    #if os(macOS)
+    /// The field beside an open photo, as `FriendPhotoSheet` shows it.
+    private struct Beside: View {
+        let writing: FriendWritingModel
+        let photo: FriendPhotoID
+        @FocusState private var isFocused: Bool
+
+        var body: some View { FriendWordsInlineField(writing: writing, photo: photo, starter: nil, isFocused: $isFocused).id(photo) }
+    }
+
+    func testLettersStayWhenTheNextPhotoComes() async throws {
+        let (writing, _, _) = try await open()
+        writing.closeEditor()
+        let photos: [FriendPhotoID] = writing.page?.page?.pictures.compactMap(\.photo) ?? []
+        XCTAssertGreaterThan(photos.count, 1)
+        draw(Beside(writing: writing, photo: photos[0]))
+        try await wait(until: "the field is there") { find(in: root()) != nil }
+        let field: FriendWordsSystemField = try XCTUnwrap(find(in: root()))
+        window.makeFirstResponder(field)
+        try await Task.sleep(for: .milliseconds(100))
+        field.insertText("ni")
+        try await composeSlowly("hao", in: field)
+        XCTAssertEqual(text(field), "nihao")
+        leaveTheField(field)
+        try await Task.sleep(for: .milliseconds(100))
+        draw(Beside(writing: writing, photo: photos[1]))
+        try await wait(until: "the next photo has an empty field") { () -> Bool in
+            let fields: [FriendWordsSystemField] = all(in: root())
+            return fields.count == 1 && fields[0] !== field && text(fields[0]).isEmpty
+        }
+        draw(Beside(writing: writing, photo: photos[0]))
+        try await wait(until: "the letters are back") { () -> Bool in
+            let fields: [FriendWordsSystemField] = all(in: root())
+            return fields.count == 1 && text(fields[0]) == "nihao"
+        }
+    }
+    #endif
+
     // MARK: Only its own field
 
     private struct Two: View {
@@ -263,18 +340,6 @@ final class FriendWordsFieldTests: XCTestCase {
         }
     }
 
-    private func show(_ page: Two) {
-        #if os(iOS)
-        if let host = window.rootViewController as? UIHostingController<Two> { host.rootView = page } else {
-            window.rootViewController = UIHostingController(rootView: page)
-        }
-        window.layoutIfNeeded()
-        #else
-        if let host = window.contentView as? NSHostingView<Two> { host.rootView = page } else { window.contentView = NSHostingView(rootView: page) }
-        window.contentView?.layoutSubtreeIfNeeded()
-        #endif
-    }
-
     private func all(in view: FriendWordsBaseView) -> [FriendWordsSystemField] {
         if let field = view as? FriendWordsSystemField { return [field] }
         return view.subviews.flatMap { all(in: $0) }
@@ -288,13 +353,13 @@ final class FriendWordsFieldTests: XCTestCase {
         let photos: [FriendPhotoID] = writing.page?.page?.pictures.compactMap(\.photo) ?? []
         XCTAssertGreaterThan(photos.count, 1)
         let first: FriendWordsEditor = writing.newWords(at: photos[0]), second: FriendWordsEditor = writing.newWords(at: photos[1])
-        show(Two(first: first, second: nil))
+        draw(Two(first: first, second: nil))
         try await wait(until: "the first field is there") { all(in: root()).count == 1 }
         let one: FriendWordsSystemField = try XCTUnwrap(all(in: root()).first)
         try await Task.sleep(for: .milliseconds(100))
         compose("nihao", in: one)
         XCTAssertEqual(first.words, "nihao")
-        show(Two(first: first, second: second))
+        draw(Two(first: first, second: second))
         try await wait(until: "the second field is there") { all(in: root()).count == 2 }
         let two: FriendWordsSystemField = try XCTUnwrap(all(in: root()).first { $0 !== one })
         try await Task.sleep(for: .milliseconds(100))

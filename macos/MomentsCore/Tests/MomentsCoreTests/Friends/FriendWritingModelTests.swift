@@ -1445,6 +1445,56 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(try everything(), ["nihao"])
     }
 
+    /// As measured on a Mac (macOS 27): whenever SwiftUI draws the field again,
+    /// it puts its binding's text into it, also over letters being composed.
+    private func drawsAgain(_ screen: Screen, _ field: FriendWordsEditor) {
+        guard screen.letters != field.text else { return }
+        screen.letters = field.text
+        field.screenChanged()
+    }
+
+    /// "ni" is finished, "hao" is being composed. The person clicks on the
+    /// photo, goes to the next one with the arrow key and comes back.
+    func testLettersStayWhenTheNextPhotoComes() async throws {
+        for binding in ["", "ni"] {
+            let model = await open(), writing = try XCTUnwrap(model.writing)
+            let field = writing.newWords(at: photo), screen = compose("nihao", binding: binding, in: field)
+            // The focus leaves the field.
+            field.keep()
+            // The arrow key: the page draws again, then the field is gone.
+            drawsAgain(screen, field)
+            screen.isOnScreen = false
+            field.leave(stopsSending: false)
+            XCTAssertEqual(try everything(), ["nihao"], "The binding said \"\(binding)\"")
+            let next = writing.newWords(at: photo)
+            XCTAssertEqual(next.text, "nihao")
+            next.text = ""
+            next.leave()
+            model.close()
+        }
+    }
+
+    /// Nobody leaves anything: the field is only drawn again between two
+    /// letters, or after the focus went and came back.
+    func testLettersStayWhileThePersonGoesOnComposing() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo), screen = compose("ni", binding: "ni", in: field)
+        for letters in ["nih", "niha", "nihao"] {
+            screen.letters = letters
+            field.screenChanged()
+            drawsAgain(screen, field)
+            XCTAssertEqual([screen.letters, field.words], [letters, letters])
+        }
+        field.keep()
+        drawsAgain(screen, field)
+        // Back in the field, they delete two letters.
+        screen.letters = "nih"
+        field.screenChanged()
+        drawsAgain(screen, field)
+        field.leave()
+        XCTAssertEqual(try everything(), ["nih"])
+    }
+
     /// Escape: the system takes back what was being composed, as in every
     /// field of the Mac.
     func testWhatEscapeTakesBackIsNotKept() async throws {

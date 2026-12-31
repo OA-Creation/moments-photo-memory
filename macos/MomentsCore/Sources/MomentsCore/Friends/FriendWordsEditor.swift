@@ -33,6 +33,11 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// For the system's field only, which changes it by typing. `words` says
     /// what the person wrote.
+    ///
+    /// Each time SwiftUI draws the field again it puts this text into it, also
+    /// over letters that are being composed. So it is never older than what
+    /// the field shows (`follow`): whatever draws the field, there is nothing
+    /// to put back.
     public var text: String { didSet { if text != oldValue { textChanged() } } }
     /// What the field shows, or showed last: this is kept and sent.
     public private(set) var words: String
@@ -143,6 +148,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     private func follow(_ now: String) {
         guard now != words else { return }
         words = now
+        showWords()
         report()
     }
 
@@ -318,8 +324,9 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         }
     }
 
-    /// The field was off, and its binding may have got something else
-    /// meanwhile. It has to show what is kept, and what goes out next.
+    /// The field has to show what is kept, and what goes out next. Its binding
+    /// hears late of letters being composed, and may get something else while
+    /// the field is off.
     private func showWords() { if text != words { text = words } }
 
     private func becomeFull(_ state: FriendWritingModel.Unsent.State) {
