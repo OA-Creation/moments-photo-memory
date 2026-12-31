@@ -1,0 +1,132 @@
+// high-risk: sharing: deletes chosen photos and words from a chapter shared with friends
+import Foundation
+
+/// Why nothing was taken out. Nothing was sent.
+public enum FriendNotTakenOut: Error, Equatable, Sendable {
+    case empty
+    /// Not in the chapter as it was read. Look again.
+    case notThere
+    /// Added by somebody else, or it can't be told by whom. Only whoever
+    /// started the chapter can take that out.
+    case notYours
+    case wrongAccount
+    /// An edit changed words that were there before; taking those out is
+    /// something else than taking the edit back.
+    case isEdit
+}
+
+public enum FriendTakeOutOutcome: Equatable, Sendable {
+    /// None of them is in the chapter any more. Somebody may have seen them.
+    case takenOut
+    /// `left` may still be there. The note stays in the journal for
+    /// `finishTakingOut`, which deletes only these.
+    case notKnown(left: Set<String>, why: FriendSendTrouble?)
+    /// Only for `withdraw`: the post may still appear, so nothing was deleted.
+    case mayStillAppear(why: FriendSendTrouble?)
+    case outdated
+}
+
+/// Taking out names exact records and deletes nothing else. Words under a
+/// photo that goes stay in the chapter, and what the person wrote stays in
+/// `MyWriting`.
+///
+/// A name is never used again, so a deletion can safely be sent twice.
+extension FriendSender {
+    /// Takes out what the person confirmed while they saw `seen`: their own
+    /// photos and entries, or anybody's if they started the chapter. When it
+    /// throws, nothing was sent.
+    public func takeOut(_ names: Set<String>, seen: FriendWholeChapter) async throws -> FriendTakeOutOutcome {
+        guard seen.reading.me == account else { throw FriendNotTakenOut.wrongAccount }
+        guard !names.isEmpty else { throw FriendNotTakenOut.empty }
+        let makers = Self.makers(in: seen.reading)
+        guard names.allSatisfy({ makers[$0] != nil }) else { throw FriendNotTakenOut.notThere }
+        let isStarter = zone.database == .privateDatabase && seen.reading.starter == account
+        guard isStarter || names.allSatisfy({ makers[$0] == .some(account) }) else { throw FriendNotTakenOut.notYours }
+        return try await takeOut(named: Array(names))
+    }
+
+    /// Goes on with a take-out that is still in the journal, after a restart
+    /// or when the person asks.
+    public func finishTakingOut(_ action: FriendAction) async -> FriendTakeOutOutcome {
+        guard action.kind == .takeOut, action.person == account, action.zone == zone,
+              case .clearing(let targets) = action.phase else { return .outdated }
+        guard busy.insert(action.id).inserted else { return .notKnown(left: Set(targets), why: nil) }
+        defer { busy.remove(action.id) }
+        var action = action, left = targets, why: FriendSendTrouble?
+        do {
+            // One that was gone already can hold up the others, so the rest is
+            // sent a second time.
+            for _ in 0..<2 where !left.isEmpty {
+                why = nil
+                let round = left
+                for start in stride(from: 0, to: round.count, by: Self.mostRecords) {
+                    let part = Array(round[start..<min(start + Self.mostRecords, round.count)])
+                    try Task.checkCancellation()
+                    let request = try sink.request([], deleting: part)
+                    guard try await journal.waiting(for: action, { try await source.account() }) == account else {
+                        throw FriendSendTrouble.wrongAccount
+                    }
+                    let answer = try await journal.waiting(for: action) { await sink.send(request) }
+                    let gone = Set(part.filter { [.saved, .refused(.gone)].contains(answer.records[$0]) })
+                    left.removeAll(where: gone.contains)
+                    action = try journal.advance(action, to: .clearing(left))
+                    if gone.count < part.count { why = .telling([why, answer.trouble].compactMap { $0 }) }
+                }
+                guard !left.isEmpty else { break }
+                let reader = FriendChapterReader(zone: zone, account: account, source: source)
+                let chapter = try await journal.waiting(for: action) { try await reader.read() }.reading
+                // By every name in it, also of what couldn't be read.
+                let there = Self.names(in: chapter)
+                left.removeAll { !there.contains($0) }
+                action = try journal.advance(action, to: .clearing(left))
+                guard why == .gone else { break }
+            }
+            guard left.isEmpty else { return .notKnown(left: Set(left), why: why) }
+            try? journal.end(action)
+            return .takenOut
+        } catch {
+            guard let trouble = FriendSendTrouble(error) else { return .outdated }
+            return .notKnown(left: Set(left), why: .telling([why, trouble].compactMap { $0 }))
+        }
+    }
+
+    /// Takes back a new post whose end isn't known: first it is made sure
+    /// that it can't land any more, then whatever of it did is deleted. If it
+    /// throws, the post may stand in the chapter, to be taken out there.
+    public func withdraw(_ action: FriendAction) async throws -> FriendTakeOutOutcome {
+        guard !action.isEdit else { throw FriendNotTakenOut.isEdit }
+        switch await finish(action) {
+        case .outdated: return .outdated
+        case .notThere(wasNever: true, _): return .takenOut
+        case .notKnown(_, let why): return .mayStillAppear(why: why)
+        case .added, .notThere:
+            // Also when it seems to be gone: a part of it may stand there. By
+            // their names, which this post alone was given, so it doesn't
+            // matter what a read could make of them.
+            return try await takeOut(named: action.records)
+        }
+    }
+
+    private func takeOut(named names: [String]) async throws -> FriendTakeOutOutcome {
+        guard try await source.account() == account else { throw FriendNotTakenOut.wrongAccount }
+        try Task.checkCancellation()
+        let action = FriendAction(.takeOut, in: zone, person: account, clearing: names.sorted())
+        try journal.begin(action)
+        return await finishTakingOut(action)
+    }
+
+    /// Photos and entries with the account that made them, also those that
+    /// can't be shown. The heading and writers' records are never among them.
+    private static func makers(in chapter: FriendChapterReading) -> [String: String?] {
+        var makers: [String: String?] = [:]
+        for photo in chapter.photos { makers[photo.id.name] = .some(photo.writer) }
+        for entry in chapter.entries { makers[entry.name] = .some(entry.writer) }
+        for record in chapter.unavailable {
+            switch record.kind {
+            case .photo, .entry: makers[record.name] = .some(record.creator)
+            case .heading, .writer, .unknown: break
+            }
+        }
+        return makers
+    }
+}

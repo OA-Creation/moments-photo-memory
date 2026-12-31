@@ -87,7 +87,7 @@ struct FriendChapterCloudHost: FriendChapterHost {
     }
 
     private func send(_ records: [CKRecord]) async throws {
-        let answer = await sink.send(records)
+        let answer = await sink.send(.init(saves: records))
         guard answer.saved(all: records.map(\.recordID.recordName)) else {
             throw answer.trouble ?? FriendSendTrouble.other("no answer for a record")
         }
