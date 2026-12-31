@@ -80,7 +80,10 @@ final class MomentsFriendEndUITests: XCTestCase {
         read("stopLost", list: "asks")
         askToStop()
         app.sheets.buttons["停止共享"].firstMatch.click()
-        XCTAssertTrue(saying("friends.stop.card", "不确定共享停止了没有").waitForExistence(timeout: timeout), "It does not say that it is not known")
+        // The card is a group without a label: its words are texts inside.
+        let words = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "不确定共享停止了没有", "不确定共享停止了没有")
+        let title: XCUIElement = expect("friends.stop.card").descendants(matching: .staticText).matching(words).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: timeout), "It does not say that it is not known")
         expect("friends.stop.check").click()
         closes()
     }
