@@ -928,6 +928,13 @@ final class SharingController {
         return FriendWordsRead(zones: zones, isSharing: settings.role != nil)
     }
 
+    /// Whose friend chapters the pages show. Nil while nobody whose library
+    /// this is, is signed in.
+    var friendAccount: (container: CKContainer, id: String)? {
+        guard FriendChapterFlag.isEnabled, let cloud, let id = accounts?.currentAccountID, !isForeignAccount(id) else { return nil }
+        return (cloud, id)
+    }
+
     private var enforcesSingleAccount: Bool {
         #if !os(macOS)
         return true

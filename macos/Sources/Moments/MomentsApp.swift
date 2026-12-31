@@ -197,6 +197,11 @@ struct MomentsApp: App {
         FilmNotifier.prepare()
         let sharing = SharingController()
         _sharing = State(initialValue: sharing)
+        #if DEBUG
+        if !UnitTestHostDelegate.isUnitTestHost { FriendChaptersHost.shared.attach(to: sharing) }
+        #else
+        FriendChaptersHost.shared.attach(to: sharing)
+        #endif
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
