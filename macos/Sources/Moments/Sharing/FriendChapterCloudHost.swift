@@ -3,7 +3,7 @@ import CloudKit
 import Foundation
 import MomentsCore
 
-/// The iCloud side of `FriendChapterMaker`, on the Mac only. Not used yet.
+/// The iCloud side of `FriendChapterMaker`, on the Mac only.
 struct FriendChapterCloudHost: FriendChapterHost {
     private let database: CKDatabase
     private let zoneID: CKRecordZone.ID

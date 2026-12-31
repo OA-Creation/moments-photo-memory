@@ -14,11 +14,14 @@ struct FriendChaptersShelfSection: View {
                 .foregroundStyle(Paper.ink)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("friends.section")
-            if model.mayMissSome {
+            if model.mayMissSome || FriendStarting.shared.mayMissSome {
                 FriendShelfNote(
                     symbol: "info.circle", title: String(localized: "Not everything loaded. Some may be missing.", table: "Friends")
                 ) {
-                    FriendShelfAction(String(localized: "Try again", table: "Friends"), id: "friends.incomplete.retry") { await model.refresh() }
+                    FriendShelfAction(String(localized: "Try again", table: "Friends"), id: "friends.incomplete.retry") {
+                        FriendStarting.shared.showInterrupted()
+                        await model.refresh()
+                    }
                 }
                 .accessibilityIdentifier("friends.incomplete")
             }
@@ -32,7 +35,11 @@ struct FriendChaptersShelfSection: View {
             ForEach(model.requests) { (request: FriendRequestNote) in
                 self.request(request)
             }
-            if model.isWhole, model.cards.isEmpty, model.requests.isEmpty {
+            ForEach(FriendStarting.shared.interrupted) { (start: FriendInterruptedStart) in
+                self.interrupted(start)
+            }
+            if model.isWhole, model.cards.isEmpty, model.requests.isEmpty, FriendStarting.shared.interrupted.isEmpty,
+               !FriendStarting.shared.mayMissSome {
                 Text("None yet. The ones you start and the ones you join will be here.", tableName: "Friends")
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
@@ -42,6 +49,23 @@ struct FriendChaptersShelfSection: View {
         }
         .frame(maxWidth: 880, alignment: .leading)
         .padding(.top, 12)
+    }
+
+    /// Nothing goes on by itself: the person looks, or takes away what is
+    /// there without contents.
+    private func interrupted(_ start: FriendInterruptedStart) -> some View {
+        FriendShelfNote(
+            symbol: "clock",
+            title: start.isEmpty
+                ? String(localized: "Not settled yet", table: "Friends") : String(localized: "Not known if it was added", table: "Friends"),
+            detail: start.isEmpty ? String(localized: "Nothing has been added yet.", table: "Friends") : nil
+        ) {
+            FriendShelfAction(String(localized: "Check", table: "Friends"), id: "friends.start.check") { await FriendStarting.shared.check(start) }
+            if start.isEmpty {
+                FriendShelfAction(String(localized: "Remove"), id: "friends.start.remove") { await FriendStarting.shared.remove(start) }
+            }
+        }
+        .accessibilityIdentifier(start.isEmpty ? "friends.start.unfinished" : "friends.start.unknown")
     }
 
     @ViewBuilder

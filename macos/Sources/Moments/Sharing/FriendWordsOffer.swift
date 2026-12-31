@@ -5,7 +5,7 @@ import SwiftData
 
 /// Which of this person's own words may come along into a chapter with
 /// friends. The rule is ``FriendChapterWords``; this reads what it asks for.
-/// Nothing is sent or kept here. Not used by either app yet.
+/// Nothing is sent or kept here.
 @MainActor
 struct FriendWordsOffer {
     let container: ModelContainer
