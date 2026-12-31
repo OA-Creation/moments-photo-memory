@@ -168,7 +168,7 @@ final class FriendStartingTests: XCTestCase {
     }
 
     func testThePageNeverPromisesLessThanTheCopiesTake() {
-        let words: [String] = [0, 1, 100_000, 100_001, 5_000_000, 34_999_999].map { FriendStartWords.megabytes($0) }
+        let words: [String] = [0, 1, 100_000, 100_001, 5_000_000, 34_999_999].map { FriendWords.megabytes($0) }
         let separator: String = Locale.current.decimalSeparator ?? "."
         XCTAssertEqual(words, ["0.1", "0.1", "0.1", "0.2", "5", "35"].map { $0.replacingOccurrences(of: ".", with: separator) + " MB" })
     }
