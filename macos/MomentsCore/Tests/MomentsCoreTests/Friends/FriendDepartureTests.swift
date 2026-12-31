@@ -55,6 +55,10 @@ final class FriendDepartureTests: XCTestCase {
         FriendDeparture(zone: zone(person), account: person, journal: journals[person]!, source: clouds[person]!, sink: clouds[person]!)
     }
 
+    private func door() -> FriendDoor<FriendTestCloud, FriendTestCloud> {
+        FriendDoor(zone: zone(starter), account: starter, journal: journals[starter]!, source: clouds[starter]!, cloud: clouds[starter]!)
+    }
+
     private func seen(_ person: String) async throws -> FriendWholeChapter {
         try await FriendChapterReader(zone: zone(person), account: person, source: clouds[person]!).read(others: [anna, ben, starter])
     }
@@ -82,6 +86,12 @@ final class FriendDepartureTests: XCTestCase {
 
     private func leave(_ person: String) async throws -> FriendDepartureOutcome {
         try await departure(person).leave(seen: seen(person))
+    }
+
+    private func remove(_ person: String) async throws -> FriendDepartureOutcome {
+        let door = door(), view = try await door.look()
+        let member = try XCTUnwrap(view.people.members.first { $0.account == person })
+        return try await door.remove(member, seen: view, then: departure(starter))
     }
 
     private func finish(_ person: String) async throws -> FriendDepartureOutcome {
@@ -306,11 +316,154 @@ final class FriendDepartureTests: XCTestCase {
         XCTAssertEqual(writing(anna)?.state, .closed(.left))
     }
 
+    // MARK: Removing
+
+    func testRemovingEndsAccessInOneStepAndTakesOutTheirPhotos() async throws {
+        try await post(anna, photos: 2, words: "Anna")
+        try await post(ben, photos: 1)
+        clouds[starter]!.sent = []
+        let outcome = try await remove(anna)
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+        XCTAssertEqual([anna, ben].map { photos(of: $0).count }, [0, 1])
+        XCTAssertEqual(texts, ["Anna"])
+        XCTAssertEqual(clouds[starter]!.sent.map(\.count), [2, 2, 1])
+        XCTAssertEqual(try unfinished(starter), [])
+    }
+
+    func testAPostThatLandsFirstStopsTheRemoval() async throws {
+        let door = door(), view = try await door.look()
+        try await post(anna, photos: 1)
+        let member = try XCTUnwrap(view.people.members.first { $0.account == anna })
+        let outcome = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(server.members, [anna, ben])
+        XCTAssertEqual(photos(of: anna).count, 1)
+        XCTAssertEqual(try unfinished(starter), [])
+    }
+
+    /// Somebody asked to join meanwhile: the share is newer, the record isn't.
+    func testAChangedShareStopsTheRemovalAndLeavesNoNote() async throws {
+        let door = door(), view = try await door.look()
+        server.add("_carl")
+        let member = try XCTUnwrap(view.people.members.first { $0.account == anna })
+        let outcome = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(writing(anna)?.state, .open)
+        XCTAssertEqual(try unfinished(starter), [])
+        do {
+            _ = try await door.remove(member, seen: view, then: departure(starter))
+            XCTFail("One look, two answers")
+        } catch { XCTAssertEqual(error as? FriendNotLeft, .lookAgain) }
+    }
+
+    func testAnUploadAfterTheRemovalIsRefused() async throws {
+        for checksAccess in [true, false] {
+            server.facts.accessIsCheckedOnArrival = checksAccess
+            let old = try await seen(anna)
+            clouds[anna]!.deliveries = [.held, .never]
+            try await post(anna, photos: 2, seen: old)
+            let ticket = try XCTUnwrap(clouds[anna]!.tickets.dropLast().last)
+            let outcome = try await remove(anna)
+            XCTAssertEqual(outcome, .done(unclear: 0))
+            server.arrive(ticket)
+            XCTAssertEqual(photos(of: anna), [])
+            server.add(anna)
+            put(anna, .admitted())
+        }
+    }
+
+    func testAnInterruptedRemovalIsFinishedOrAskedAgain() async throws {
+        try await post(anna, photos: 1)
+        // It landed; the answer was lost.
+        clouds[starter]!.deliveries = [.answerLost, .never]
+        let lost = try await remove(anna)
+        XCTAssertEqual(lost, .notKnown(.clearing(left: 1), why: .wait(seconds: 0)))
+        XCTAssertEqual(server.members, [ben])
+        let outcome = try await finish(starter)
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(photos(of: anna), [])
+
+        // It is still on its way: a new decision wins or loses against it.
+        try await post(ben, photos: 1)
+        clouds[starter]!.deliveries = [.held]
+        let held = try await remove(ben)
+        XCTAssertEqual(held, .notKnown(.asked, why: nil))
+        let ticket = try XCTUnwrap(clouds[starter]!.tickets.last)
+        let still = try await finish(starter)
+        XCTAssertEqual(still, .notKnown(.asked, why: nil))
+        XCTAssertEqual(server.members, [ben])
+        let again = try await remove(ben)
+        XCTAssertEqual(again, .done(unclear: 0))
+        server.arrive(ticket)
+        XCTAssertEqual(server.members, [])
+        XCTAssertEqual(try unfinished(starter), [])
+    }
+
+    /// They were leaving, and the removal didn't land: that they can't post
+    /// any more isn't the removal.
+    func testARemovalOfSomebodyWhoWasLeavingMustLandItself() async throws {
+        try await post(anna, photos: 1)
+        clouds[anna]!.deliveries = [.now, .never]
+        _ = try await leave(anna)
+        clouds[starter]!.deliveries = [.never]
+        let lost = try await remove(anna)
+        XCTAssertEqual(lost, .notKnown(.asked, why: nil))
+        XCTAssertEqual(server.members, [anna, ben])
+        let outcome = try await remove(anna)
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(photos(of: anna), [])
+    }
+
+    func testSomebodyNobodyCanNameCanStillBePutOut() async throws {
+        try await post(anna, photos: 1)
+        put(anna, nil)
+        let damaged = try await remove(anna)
+        XCTAssertEqual(damaged, .out)
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(photos(of: anna).count, 1)
+        clouds[starter]!.hidesAccounts = true
+        let door = door(), view = try await door.look()
+        let hidden = try await door.remove(view.people.members[0], seen: view, then: departure(starter))
+        XCTAssertEqual(hidden, .out)
+        XCTAssertEqual(server.members, [])
+    }
+
     func testThereIsNothingToTidyAfterSomebodyWhoIsIn() async throws {
         do {
             _ = try await departure(starter).tidy(after: anna, seen: seen(starter))
             XCTFail("Tidied")
         } catch { XCTAssertEqual(error as? FriendNotLeft, .nothingToDo) }
+    }
+
+    // MARK: Old looks and notes
+
+    /// They were let in without a record, and got one and posted since.
+    func testALookWithoutARecordIsNotBelieved() async throws {
+        let posted = try XCTUnwrap(writing(anna))
+        server.send(.init(sender: starter, deletes: [recordName(anna)]))
+        let old = try await seen(anna), door = door(), view = try await door.look()
+        put(anna, posted)
+        try await post(anna, photos: 1)
+
+        let left = try await departure(anna).leave(seen: old)
+        XCTAssertEqual(left, .changed)
+        let member = try XCTUnwrap(view.people.members.first { $0.account == anna })
+        let removed = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(removed, .changed)
+        XCTAssertEqual(server.members, [anna, ben])
+        XCTAssertEqual(photos(of: anna).count, 1)
+    }
+
+    func testSomebodyWithoutARecordIsPutOutWithOne() async throws {
+        server.send(.init(sender: starter, deletes: [recordName(anna)]))
+        let outcome = try await remove(anna)
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(server.members, [ben])
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
     }
 
     /// The way out landed unheard, and they came back with the old link,
@@ -349,6 +502,40 @@ final class FriendDepartureTests: XCTestCase {
             XCTAssertEqual(try unfinished(anna).count, 1)
             XCTAssertEqual(server.members, [anna, ben])
         }
+    }
+
+    func testAnOpenStayOfSomebodyWhoIsOutCanBeClosed() async throws {
+        try await post(anna, photos: 2)
+        clouds[starter]!.hidesAccounts = true
+        var door = door(), view = try await door.look()
+        let member = view.people.members[0]
+        do {
+            _ = try await door.close(anna, seen: view, then: departure(starter))
+            XCTFail("They may be in it")
+        } catch { XCTAssertEqual(error as? FriendNotLeft, .lookAgain) }
+        let out = try await door.remove(member, seen: view, then: departure(starter))
+        XCTAssertEqual(out, .out)
+        XCTAssertEqual(photos(of: anna).count, 2)
+
+        clouds[starter]!.hidesAccounts = false
+        door = self.door()
+        view = try await door.look()
+        let outcome = try await door.close(anna, seen: view, then: departure(starter))
+        XCTAssertEqual(outcome, .done(unclear: 0))
+        XCTAssertEqual(photos(of: anna), [])
+        XCTAssertEqual(writing(anna)?.state, .closed(.removed))
+        XCTAssertEqual(server.members, [ben])
+    }
+
+    /// Leaving by oneself never turns into having been removed.
+    func testCloseIsOnlyForAnOpenStay() async throws {
+        _ = try await leave(anna)
+        let door = door(), view = try await door.look()
+        do {
+            _ = try await door.close(anna, seen: view, then: departure(starter))
+            XCTFail("Closed")
+        } catch { XCTAssertEqual(error as? FriendNotLeft, .nothingToDo) }
+        XCTAssertEqual(writing(anna)?.state, .closed(.left))
     }
 
     /// Out before the app was opened again: it can't look any more.

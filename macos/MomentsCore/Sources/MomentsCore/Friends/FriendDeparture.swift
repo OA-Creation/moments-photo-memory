@@ -332,3 +332,112 @@ extension FriendWholeChapter {
         return FriendAction.Writer(systemFields: version, writing: writing)
     }
 }
+
+extension FriendDoor {
+    /// The starter removes the member they chose while they saw `view`, after
+    /// they confirmed what goes and what stays. Access ends with the first
+    /// request; then `departure` takes out the photos of that stay. When it
+    /// throws, nothing was sent.
+    ///
+    /// They can't come back with the old link. They may ask again.
+    public func remove<Sink: FriendChapterSink>(
+        _ member: FriendMember, seen view: View, then departure: FriendDeparture<Source, Sink>
+    ) async throws -> FriendDepartureOutcome {
+        guard departure.zone == zone, departure.account == account else { throw FriendNotLeft.wrongAccount }
+        guard isUnused(view), view.people.members.contains(member) else { throw FriendNotLeft.lookAgain }
+        // Putting somebody out must work also when nobody can tell who they
+        // are or what is theirs.
+        guard let person = member.account else { return try await removeOnly(member, view, then: .out) }
+        guard person != account else { throw FriendNotLeft.isStarter }
+        let writer: FriendAction.Writer?
+        do { writer = try view.chapter.writer(of: person, zoneName: zone.zoneName) } catch {
+            return try await removeOnly(member, view, then: .out)
+        }
+        guard let writer, let before = writer.writing else {
+            // With them goes a first record that says so. If another device
+            // made one meanwhile, they may have posted, and all is refused.
+            return try await removeOnly(member, view, saving: .removed(), of: person, then: .done(unclear: 0))
+        }
+        // Nil if they were removed before; `tidy` finishes that.
+        guard let next = before.after(.remove, by: account, writer: person, starter: account) else {
+            return try await removeOnly(member, view, then: .out)
+        }
+        let request = try cloud.removal(of: member, in: claim(view), saving: save(next, of: person, over: writer.systemFields))
+        return try await end(person, writer, before, next, request, departure)
+    }
+
+    /// Ends what is left of somebody's stay who is out already but whose
+    /// record is still open: iCloud didn't name them when they were put out.
+    /// Only then could they be let in again.
+    public func close<Sink: FriendChapterSink>(
+        _ person: String, seen view: View, then departure: FriendDeparture<Source, Sink>
+    ) async throws -> FriendDepartureOutcome {
+        guard departure.zone == zone, departure.account == account else { throw FriendNotLeft.wrongAccount }
+        // Somebody without a name in it could be this one.
+        guard isUnused(view), !view.people.members.contains(where: { $0.account == nil || $0.account == person }) else {
+            throw FriendNotLeft.lookAgain
+        }
+        guard let writer = try view.chapter.writer(of: person, zoneName: zone.zoneName), let before = writer.writing,
+              before.state == .open, let next = before.after(.remove, by: account, writer: person, starter: account) else { throw FriendNotLeft.nothingToDo }
+        _ = try claim(view)
+        let request = try cloud.request([save(next, of: person, over: writer.systemFields)])
+        return try await end(person, writer, before, next, request, departure)
+    }
+
+    private func save(_ writing: FriendWriting, of person: String, over old: Data?) -> FriendSave {
+        FriendSave(
+            type: "Trip", name: FriendRecordName.writer(account: person, zoneName: zone.zoneName),
+            systemFields: old, fields: ["name": .string(writing.stored)]
+        )
+    }
+
+    private func end<Sink: FriendChapterSink>(
+        _ person: String, _ writer: FriendAction.Writer, _ before: FriendWriting, _ next: FriendWriting,
+        _ request: Cloud.Request, _ departure: FriendDeparture<Source, Sink>
+    ) async throws -> FriendDepartureOutcome {
+        let name = FriendRecordName.writer(account: person, zoneName: zone.zoneName)
+        try await beforeSending()
+        let action = FriendAction(
+            .remove, in: zone, person: person, period: before.period, records: [name], writer: writer, mark: next.mark
+        )
+        // A new decision about the same person: of it and an older one that
+        // may still land only one can win.
+        try journal.begin(action, insteadOf: journal.contents().actions.filter {
+            $0.kind == .remove && $0.zone == zone && $0.person == person && $0.phase == .unanswered
+        })
+        let isRefused: Bool
+        do {
+            // The record says whether it landed, and the share went with it.
+            let answer = try await journal.waiting(for: action) { await cloud.send(request) }
+            isRefused = [.conflict, .together, .gone, .noAccess, .storageFull, .tooLarge].contains {
+                (why: FriendSendTrouble) in answer.records[name] == .refused(why)
+            }
+        } catch {
+            guard let trouble = FriendSendTrouble(error) else { return .outdated }
+            return .notKnown(.asked, why: trouble)
+        }
+        let outcome = await departure.finish(action)
+        // Refused, and the record is still the old one: it can't land later.
+        if isRefused, outcome == .notKnown(.asked, why: nil) {
+            try? journal.giveUp(action)
+            return .changed
+        }
+        return outcome
+    }
+
+    /// Takes them out of the share and nothing more.
+    private func removeOnly(
+        _ member: FriendMember, _ view: View, saving writing: FriendWriting? = nil, of person: String = "",
+        then end: FriendDepartureOutcome
+    ) async throws -> FriendDepartureOutcome {
+        let first = writing.map { save($0, of: person, over: nil) }
+        let request = try cloud.removal(of: member, in: claim(view), saving: first)
+        try await beforeSending()
+        return switch await answer(to: request, for: [FriendRecordName.share] + [first?.name].compactMap { $0 }) {
+        case .done: end
+        case .notDone: .changed
+        case .notKnown(let why): .notKnown(.asked, why: why)
+        case .outdated: .outdated
+        }
+    }
+}

@@ -39,9 +39,9 @@ struct FriendDoorCloudKit: FriendDoorCloud {
                         contact: info.emailAddress ?? info.phoneNumber
                     )
                 },
-                members: share.participants.filter { $0.role != .owner }.map { (person: CKShare.Participant) -> FriendMember in
+                members: Self.guests(in: share).enumerated().map { (index: Int, person: CKShare.Participant) -> FriendMember in
                     FriendMember(
-                        account: Self.accountName(person.userIdentity, me: account), name: Self.name(person.userIdentity),
+                        id: index, account: Self.accountName(person.userIdentity, me: account), name: Self.name(person.userIdentity),
                         isIn: person.acceptanceStatus == .accepted
                     )
                 }
@@ -50,6 +50,8 @@ struct FriendDoorCloudKit: FriendDoorCloud {
             throw error as? FriendSendTrouble ?? FriendChapterCloudSink.trouble(of: error)
         }
     }
+
+    private static func guests(in share: CKShare) -> [CKShare.Participant] { share.participants.filter { $0.role != .owner } }
 
     /// iCloud may write the account that is signed in by a placeholder.
     private static func accountName(_ identity: CKUserIdentity, me account: String) -> String? {
@@ -85,6 +87,25 @@ struct FriendDoorCloudKit: FriendDoorCloud {
         guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         share.denyRequesters([try Self.requester(asker, in: share, me: account)])
         return [share]
+    }
+
+    func removal(of member: FriendMember, in share: CKShare, saving writer: FriendSave?) throws -> [CKRecord] {
+        let records = try FriendChapterCloudSink.records(
+            [writer].compactMap { $0 }, in: share.recordID.zoneID, account: account, pictureFile: { _ in nil }
+        )
+        guard records.allSatisfy({ $0.recordID.zoneID == share.recordID.zoneID }) else { throw FriendSendTrouble.other("zone spelling") }
+        share.removeParticipant(try Self.guest(member, in: share, me: account))
+        return [share] + records
+    }
+
+    /// The share is the very one the member was read from.
+    static func guest(_ member: FriendMember, in share: CKShare, me account: String) throws -> CKShare.Participant {
+        let guests = guests(in: share)
+        guard guests.indices.contains(member.id),
+              accountName(guests[member.id].userIdentity, me: account) == member.account else {
+            throw FriendSendTrouble.other("no such member")
+        }
+        return guests[member.id]
     }
 
     func request(_ saves: [FriendSave]) throws -> [CKRecord] { try sink.request(saves, deleting: []).saves }
