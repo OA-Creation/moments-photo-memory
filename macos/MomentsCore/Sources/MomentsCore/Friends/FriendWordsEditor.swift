@@ -187,9 +187,14 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// The person's words in the chapter go, after they confirmed it.
     public func deleteFromChapter() {
         guard let record, stage != .sending else { return }
+        let hasMore = !isUnchanged && !isBlank
+        guard !hasMore || keep() else { return }
+        do { try model.noteTakeOut(record) } catch {
+            wasRefused = true
+            return
+        }
         // What was typed last stays on this device, too.
-        if !isUnchanged, !isBlank {
-            guard keep() else { return }
+        if hasMore {
             try? setAside()
         } else {
             letGo()

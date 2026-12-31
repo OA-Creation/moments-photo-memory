@@ -7,7 +7,8 @@ import XCTest
 /// typed once in the whole walk, so it can be followed. After every step all
 /// of them are in a draft, in something sent or set aside, unless the person
 /// emptied them away; nothing stands in the chapter twice or went by itself;
-/// and every open piece of writing can be seen.
+/// and all are seen that the person didn't set aside or delete, by a list the
+/// test keeps itself.
 /// `FRIEND_WALKS` and `FRIEND_SEED` run more, or one again.
 @MainActor
 final class FriendWordsRandomTests: XCTestCase {
@@ -39,7 +40,7 @@ private final class Walk {
     static let zoneName = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
     static let places = [
         "typed", "late", "late in a closed field", "autosaved", "sent", "added", "compare", "full", "unanswered", "deleted", "crash while sending",
-        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen"
+        "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile"
     ]
     private let me = "_anna", starter = "_starter"
 
@@ -73,6 +74,15 @@ private final class Walk {
     private var onlyInMemory: Set<String> = []
     /// Of a closed field, so that they may be in two pieces of writing.
     private var mayBeTwice: Set<String> = []
+
+    /// By this test's own account, not the app's: what the person set aside or
+    /// deleted, and what stood in the chapter once. All else must be seen.
+    private var putAway: Set<String> = []
+    private var wasThere: Set<String> = []
+    /// Words whose deletion the person confirmed, and what each entry said.
+    private var confirmed: Set<String> = []
+    private var said: [String: String] = [:]
+    private var isChangedElsewhere = false
 
     private(set) var log: [String] = []
     private(set) var counts: [String: Int] = [:]
@@ -141,7 +151,7 @@ private final class Walk {
         )
     }
 
-    private func openPage() async {
+    private func openPage(resting: Bool = true) async {
         log.append("open a page, others \(pages.count)")
         let sender = sender!
         let page = FriendReadingModel(
@@ -152,7 +162,7 @@ private final class Walk {
         )
         pages.append(page)
         await page.refresh()
-        await rest()
+        if resting { await rest() }
     }
 
     private func rest() async {
@@ -225,7 +235,25 @@ private final class Walk {
             .map { ($0.record.name, $0.record.fields["text"]?.stringValue ?? "") }
     }
 
+    /// Whatever stands in the chapter now.
+    private func look() { for (_, text) in onServer { wasThere.formUnion(Self.split(text)) } }
+
+    /// What went by the person's own wish has a copy here.
+    private func checkCopies() {
+        let now = Dictionary(uniqueKeysWithValues: onServer.map { ($0.name, $0.text) })
+        for name in confirmed where now[name] == nil {
+            confirmed.remove(name)
+            guard !isChangedElsewhere, let text = said[name] else { continue }
+            note("deleted")
+            mustStay.formUnion(Self.split(text).filter { $0.hasPrefix("mac") })
+        }
+        said = now
+        isChangedElsewhere = false
+    }
+
     private func check(files: URL? = nil, _ when: String) {
+        look()
+        checkCopies()
         do {
             let here = try Self.texts(MyWriting(root: root.appendingPathComponent("words"), accountID: me, memory: memory))
             let lost = mustStay.subtracting(here)
@@ -254,9 +282,14 @@ private final class Walk {
         saved()
         gather()
         var seen = Set(writing.unsent.map(\.id) + fields.map(\.entryID))
+        var texts = wasThere.union(putAway)
+        for text in writing.unsent.map(\.text) + fields.map(\.text) { texts.formUnion(Self.split(text)) }
         func look(_ open: () -> Void) {
             open()
-            if let editor = writing.editor { seen.insert(editor.entryID) }
+            if let editor = writing.editor {
+                seen.insert(editor.entryID)
+                texts.formUnion(Self.split(editor.text))
+            }
             writing.closeEditor()
         }
         if writing.mayWrite {
@@ -268,6 +301,8 @@ private final class Walk {
             if let draft = entry.openDraft, !draft.changesNothing { fail("Hidden: \(draft.text) in \(entry)\nrows \(writing.unsent)") }
             if entry.isOpenEnd { fail("Hidden: \(entry)\nrows \(writing.unsent)") }
         }
+        let hidden = mustStay.subtracting(texts).filter { !$0.hasPrefix("mac") }
+        if !hidden.isEmpty { fail("In no row, field or chapter: \(hidden.sorted()), rows \(writing.unsent.map(\.text))") }
         note("seen")
         gather()
     }
@@ -431,6 +466,7 @@ private final class Walk {
         let kept = field.isDone ? Self.split(field.text).union([word]) : [word]
         if field.isDone { note("late in a closed field") }
         mustStay.formUnion(kept)
+        putAway.subtract(kept)
         onlyInMemory.formUnion(kept)
         let piece = field.entryID
         field.text += field.text.isEmpty ? word : " \(word)"
@@ -488,6 +524,7 @@ private final class Walk {
                 await onTheWay("use mine: \"\(field.text)\"", savesFirst: true) { field.useMine() }
             } else {
                 field.keepTheirs()
+                if field.isDone { putAway.formUnion(Self.split(field.text)) }
             }
         case .full(let state):
             note("full")
@@ -519,12 +556,23 @@ private final class Walk {
     private func meanwhile(_ when: String) async {
         guard killed == nil, chance(45) else { return }
         log.append("  \(when) the request:")
+        look()
         switch Int.random(in: 0 ..< 12, using: &random) {
         case 0 ..< 5: late()
         case 5: autosave()
         case 6:
             if let page = pick(pages), let writing = page.writing, let field = pick(fields) { leave(field, writing: writing) }
-        case 7: if !pages.isEmpty { closePage(0) }
+        case 7:
+            if !pages.isEmpty { closePage(0) }
+            // Back again before it is over, and on with the same words.
+            guard pages.isEmpty, chance(70) else { return }
+            await openPage(resting: false)
+            if let writing = pages[0].writing, let words = pick(Self.words(on: pages[0]).filter(writing.mayEdit)) {
+                note("back meanwhile")
+                writing.edit(words)
+                gather()
+                if let field = pick(fields) { type(in: field) }
+            }
         case 8: await elsewhere()
         case 9: isDiskFull.toggle(); log.append("  disk full \(isDiskFull)")
         case 10: changeAccount()
@@ -558,18 +606,20 @@ private final class Walk {
             // Now and then the words can't be had.
             if self.chance(50) { self.cloud.unread = [name] }
             field.deleteFromChapter()
+            if field.isDone {
+                self.confirmed.insert(name)
+                self.putAway.formUnion(Self.split(field.text))
+            }
             await self.rest()
             self.cloud.unread = []
-        }
-        if killed == nil, !text.isEmpty, !onServer.contains(where: { $0.name == name }) {
-            note("deleted")
-            mustStay.formUnion(Self.split(text).filter { $0.hasPrefix("mac") })
         }
     }
 
     /// The person's Mac changes words, or the starter takes something out.
     private func elsewhere() async {
         guard server.isReachable, !server.isStorageFull else { return }
+        look()
+        isChangedElsewhere = true
         do {
             if chance(75), let entry = pick(onServer.sorted { $0.text < $1.text }) {
                 words += 1

@@ -300,11 +300,14 @@ public final class MyWriting {
     }
 
     /// The person's own words as they stand in the chapter, before those are
-    /// deleted there: they may have been written on another device.
-    public func keepCopy(_ text: String, id: String, place: Place, record: String, writtenAt: Date) throws {
-        guard isOpen else { throw Trouble.closed }
-        try change(id, orStart: true) { entry in
-            guard !entry.submissions.contains(where: { $0.record == record && $0.text == text && $0.outcome == .added }) else { return }
+    /// deleted there: they may have been written on another device. In a piece
+    /// of its own, never in one that the person may be writing.
+    public func keepCopy(_ text: String, place: Place, record: String, writtenAt: Date) throws {
+        func isKept(_ entry: Entry) -> Bool {
+            entry.submissions.contains { $0.record == record && $0.text == text && $0.outcome == .added }
+        }
+        guard !(try contents().entries.contains(where: isKept)) else { return }
+        try change(Self.copyID(of: record), orStart: true) { entry in
             entry.submissions.append(Submission(
                 id: FriendRecordName.newRandom(), text: text, place: place, writtenAt: writtenAt, outcome: .added, record: record
             ))
@@ -363,6 +366,9 @@ public final class MyWriting {
             .map { "\(day($0.date))\n\($0.text)\n" }
             .joined(separator: "\n")
     }
+
+    /// The same at each try. Names of records are random and used once.
+    static func copyID(of record: String) -> String { FilmHash.sha256Hex(Data("copy|\(record)".utf8)) }
 
     // MARK: - Files
 

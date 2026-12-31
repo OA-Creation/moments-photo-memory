@@ -47,6 +47,11 @@ extension FriendSender {
         return try await takeOut(named: Array(names))
     }
 
+    /// Notes what the person confirmed. `finishTakingOut` does it.
+    public func noteTakeOut(_ names: [String]) throws {
+        try journal.begin(FriendAction(.takeOut, in: zone, person: account, clearing: names.sorted()))
+    }
+
     /// Goes on with a take-out that is still in the journal, after a restart
     /// or when the person asks.
     public func finishTakingOut(_ action: FriendAction) async -> FriendTakeOutOutcome {
