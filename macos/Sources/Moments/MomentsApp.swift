@@ -1121,9 +1121,11 @@ private struct MainWindowFocusTracker: NSViewRepresentable {
 ///
 /// SwiftUI attaches and detaches it while it updates views, often inside a
 /// window's layout, and AppKit may report a sheet or key change from there too.
-/// Changing observed state at that moment makes AppKit throw and ended the app
-/// on Command-N. So every signal only asks for a refresh, which runs on the
-/// next turn of the run loop and reads the windows as they are by then.
+/// Changing observed state there asks for another layout pass, which came back
+/// here: on Command-N two windows with different answers kept that going until
+/// AppKit's limit of passes ended the app. So every signal only asks for a
+/// refresh, which runs on the next turn of the run loop and reads the windows
+/// as they are by then.
 @MainActor
 final class MainWindowFocusObserver {
     private let commands: MainWindowCommands
