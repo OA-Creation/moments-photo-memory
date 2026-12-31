@@ -5,7 +5,7 @@ import MomentsCore
 /// The files of the clean copies while a step is on its way: CloudKit sends
 /// files, not data. They are gone again after success, failure and cancel; what
 /// a killed app left goes when `shared` is first asked for, so an app that
-/// uses this asks for it at every start. Not used by either app yet.
+/// uses this asks for it at every start.
 ///
 /// One in the whole app (`shared`), and every `FriendChapterCloudSink` asks it
 /// for its files: two chapters may be sending the same picture.

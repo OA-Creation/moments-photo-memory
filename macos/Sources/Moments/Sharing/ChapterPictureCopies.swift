@@ -25,7 +25,7 @@ struct ChapterPictureTime: Equatable, Sendable {
 /// time a photo was taken is a value beside the copy; the place, the file name
 /// and any ID of the photo are not handed on at all.
 ///
-/// Nothing uses it yet. It loads nothing itself: `load` brings one picked
+/// It loads nothing itself: `load` brings one picked
 /// photo as Apple Photos shows it, so with its edits, never what was cropped
 /// away. That may download it from iCloud, because the person picked it.
 enum ChapterPictureCopies {

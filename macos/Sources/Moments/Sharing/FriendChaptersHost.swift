@@ -23,7 +23,16 @@ final class FriendChaptersHost {
     @ObservationIgnored private weak var sharing: SharingController?
     private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
-    @ObservationIgnored private var journal: FriendJournal?
+
+    /// Who is signed in, with the one journal of that account.
+    struct Account {
+        let container: CKContainer
+        let id: String
+        let journal: FriendJournal
+    }
+    @ObservationIgnored private(set) var signedIn: Account?
+    /// Somebody else, or nobody, is signed in now.
+    @ObservationIgnored var accountChanged: () -> Void = {}
 
     /// As soon as the app has its `SharingController`, before any link can
     /// arrive.
@@ -62,17 +71,18 @@ final class FriendChaptersHost {
         let now = sharing?.friendAccount
         guard now?.id != account else { return }
         notes?.close()
-        journal?.close()
+        signedIn?.journal.close()
         account = now?.id
         notes = nil
-        journal = nil
+        signedIn = nil
         join = nil
+        defer { accountChanged() }
         guard let now else { model.use(nil); return }
         let library = MomentsPersistence.defaultStoreFolder()
         let notes = FriendRequestNotes(root: FriendRequestNotes.root(besideLibrary: library), accountID: now.id)
         let journal = FriendJournal(root: FriendJournal.root(besideLibrary: library), accountID: now.id)
         self.notes = notes
-        self.journal = journal
+        signedIn = Account(container: now.container, id: now.id, journal: journal)
         model.use(Self.tools(container: now.container, account: now.id, notes: notes, journal: journal))
     }
 

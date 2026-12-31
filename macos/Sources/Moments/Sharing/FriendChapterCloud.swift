@@ -3,7 +3,7 @@ import CloudKit
 import Foundation
 import MomentsCore
 
-/// The iCloud side of `FriendChapterReader`. Not used by either app yet.
+/// The iCloud side of `FriendChapterReader`.
 struct FriendChapterCloud: FriendChapterSource {
     /// Keeps a downloaded picture in a folder of this account. CloudKit
     /// deletes its own file soon.
