@@ -302,7 +302,7 @@ private struct MacDailyReplyField: View {
         .keepingDailyReply(draft, with: keeper) { shown.words(draft) }
         // Kept on leaving the field, so quitting only has to ask the field being typed in.
         .onChange(of: isFocused) { _, isFocused in
-            if !isFocused { keeper.keep(draft) }
+            if !isFocused { keeper.keep(shown.now(draft)) }
         }
         .savesBeforeQuit(when: isFocused) { keeper.keep(shown.words(draft)) }
     }

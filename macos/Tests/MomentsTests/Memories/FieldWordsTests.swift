@@ -27,8 +27,7 @@ final class FieldWordsTests: XCTestCase {
     }
 
     private func words(_ kind: FieldWords.Kind, source: String) -> FieldWords {
-        let window: NSWindow = self.window
-        return FieldWords(kind, window: { window }, inputSource: { _ in source })
+        FieldWords(kind, testWindow: window, inputSource: { _ in source })
     }
 
     private func compose(_ letters: String) {
@@ -94,16 +93,41 @@ final class FieldWordsTests: XCTestCase {
         XCTAssertEqual(shown.words("n"), "ni hao")
     }
 
-    func testTheFieldIsStillReadWhileItsWindowIsNotTheKeyOne() {
-        var key: NSWindow? = window
-        let shown = FieldWords(.editor, window: { key }, inputSource: { [pinyin] _ in pinyin })
-        compose("ni")
-        XCTAssertEqual(shown.now("n"), "ni")
-        key = nil
+    /// A sheet, or another window, over a field that keeps its focus.
+    func testWordsOfAnotherWindowAreNeverTaken() async {
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        let mine = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+        other.contentView?.addSubview(mine)
+        XCTAssertTrue(other.makeFirstResponder(mine))
+        for kind in [FieldWords.Kind.line, .editor] {
+            let shown = FieldWords(kind, testWindow: other, inputSource: { [pinyin] _ in pinyin })
+            shown.listen(true)
+            compose("a private letter")
+            await nextTurn()
+            XCTAssertEqual(shown.words(""), "")
+            XCTAssertEqual(shown.now(""), "")
+            shown.listen(false)
+        }
+    }
+
+    /// The focus may count as gone while another window is in front.
+    func testALineIsItsOwnAsLongAsTheSharedEditorIsLentToIt() {
+        final class Line: NSObject, NSTextViewDelegate {}
+        let line = Line(), next = Line()
+        let shown = words(.line, source: pinyin)
+        editor.delegate = line
+        shown.listen(true)
         compose("ni hao")
         XCTAssertEqual(shown.now("n"), "ni hao")
-        // Left on purpose: its binding has the last word again.
-        window.makeFirstResponder(nil)
+        shown.listen(false)
+        XCTAssertEqual(shown.now("n"), "ni hao")
+        shown.listen(true)
+        // Lent on before the focus says so.
+        editor.delegate = next
+        XCTAssertEqual(shown.now("n"), "n", "The next line has it now")
+        shown.listen(false)
         XCTAssertEqual(shown.now("n"), "n")
     }
 
