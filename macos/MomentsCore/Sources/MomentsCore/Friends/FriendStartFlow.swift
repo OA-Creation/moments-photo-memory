@@ -80,6 +80,11 @@ public final class FriendStartFlow: Identifiable {
     public private(set) var link: URL?
     /// Something of this chapter is in it already.
     public private(set) var hasLanded = false
+    /// Taking the empty chapter away wasn't confirmed. It may still vanish, so
+    /// nothing goes into it any more; the person can only ask for it again.
+    public private(set) var isRemoving = false
+    /// None of the photos and words was ever in the chapter.
+    public private(set) var isNothingThere = true
     /// A chapter stands in iCloud, perhaps an empty one.
     public private(set) var stands = false
 
@@ -125,22 +130,23 @@ public final class FriendStartFlow: Identifiable {
 
     // MARK: Choosing
 
-    /// Right after the page opened. Waits for `answer` if they are asked.
+    /// Right after the page opened. Again after `answer`, if they are asked.
     public func begin() async {
         guard page == .reading else { return }
         await read()
     }
 
-    /// Asked once. If the answer can't be kept, the words stay out.
-    public func answer(allMine: Bool) async {
+    /// Asked once; `begin` goes on. If the answer can't be kept, the words
+    /// stay out.
+    public func answer(allMine: Bool) {
         guard page == .asking else { return }
         try? tools.keepAnswer(allMine)
-        await read()
+        page = .reading
     }
 
     /// Also after `unread`.
     public func read() async {
-        guard [.reading, .asking, .unread].contains(page) else { return }
+        guard [.reading, .unread].contains(page) else { return }
         await run { await self.readNow() }
     }
 
@@ -152,7 +158,7 @@ public final class FriendStartFlow: Identifiable {
             if hasLanded { page = .ready } else if stands { page = .notAdded }
             return
         }
-        choice.show(offer)
+        if choice.show(offer) { hasNewWords = true }
         page = offer == nil ? .unread : .choose
     }
 
@@ -245,7 +251,7 @@ public final class FriendStartFlow: Identifiable {
             }
             await took(outcome, of: round)
         } catch FriendNotSent.wordsChanged {
-            hasNewWords = true
+            // Or it couldn't be read: only the new read can tell.
             await readNow()
         } catch is CancellationError {
             // Nothing was sent. With an empty chapter there, say so.
@@ -268,11 +274,13 @@ public final class FriendStartFlow: Identifiable {
             sentTexts += choice.chosenWords.filter { round.words.contains($0.id) }.map(\.text)
             choice.landed(round)
             hasLanded = true
+            isNothingThere = false
             self.round = nil
             trouble = nil
             page = .ready
             if link == nil { link = await chapter?.link() }
-        case .notThere(_, let why):
+        case .notThere(let wasNever, let why):
+            if !wasNever { isNothingThere = false }
             trouble = why
             page = .notAdded
         case .notKnown(_, let why):
@@ -291,7 +299,7 @@ public final class FriendStartFlow: Identifiable {
             await run {
                 if let outcome = await chapter.finish() { await self.took(outcome, of: round) }
             }
-        case .unfinished: await run { self.took(await chapter.look()) }
+        case .unfinished where !isRemoving: await run { self.took(await chapter.look()) }
         default: break
         }
     }
@@ -318,6 +326,7 @@ public final class FriendStartFlow: Identifiable {
     public func remove() async {
         guard mayRemove, !isWorking, let chapter else { return }
         await run {
+            self.isRemoving = true
             let outcome = await chapter.remove()
             self.took(outcome)
             if outcome == .notThere { self.isDone = true }
@@ -364,6 +373,7 @@ public final class FriendStartFlow: Identifiable {
 
     private func forgetChapter() {
         chapter = nil
+        isRemoving = false
         stands = false
         seen = nil
     }

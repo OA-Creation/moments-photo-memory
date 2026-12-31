@@ -24,7 +24,8 @@ public struct FriendStartChoice: Equatable, Sendable {
     }
 
     public let items: [Item]
-    /// Nil until the library and iCloud were read.
+    /// The last one that could be read; nil until then. Before anything is
+    /// sent it is asked whether it still holds.
     public private(set) var offer: FriendChapterWords?
     /// Photos that couldn't be loaded when they were prepared last.
     public private(set) var failed: Set<String> = []
@@ -39,14 +40,18 @@ public struct FriendStartChoice: Equatable, Sendable {
 
     /// Ticked at the start (the owner's decision). Whose photos these are
     /// can't be told in a library that others used, so there none is.
-    mutating func show(_ offer: FriendChapterWords?) {
+    /// - Returns: whether the words aren't those shown before.
+    @discardableResult
+    mutating func show(_ offer: FriendChapterWords?) -> Bool {
+        guard let offer else { return false }
+        let old = self.offer
         self.offer = offer
-        guard let offer else { return }
         let words = Set((offer.chapter + offer.photos.flatMap(\.words)).map(\.id))
         if !hasShown, offer.isOwnLibrary { tickedPhotos = Set(photos) }
         tickedWords = tickedWords.intersection(words).union(words.subtracting(shownBefore))
         shownBefore.formUnion(words)
         hasShown = true
+        return old.map { $0.chapter != offer.chapter || $0.photos.flatMap(\.words) != offer.photos.flatMap(\.words) } ?? false
     }
 
     // MARK: What there is

@@ -164,14 +164,14 @@ struct FriendStartTrouble: View {
                     }
                 }
                 // Not said while it isn't known, or when a round is in it.
-                if flow.page != .notKnown, !flow.hasLanded {
+                if flow.page != .notKnown, flow.isNothingThere {
                     Text("Nothing has been added yet.", tableName: "Friends")
                         .foregroundStyle(Paper.ink)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         } footer: {
-            if flow.mayRemove {
+            if flow.mayRemove, !flow.isRemoving {
                 Button(String(localized: "Remove")) { Task { await flow.remove() } }
                     .disabled(flow.isWorking)
                     .accessibilityIdentifier("friends.start.removeEmpty")
@@ -179,10 +179,10 @@ struct FriendStartTrouble: View {
             Button(String(localized: "Not now", table: "Friends")) { flow.cancel() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("friends.start.notNow")
-            Button(flow.page == .notAdded
+            Button(flow.page == .notAdded || flow.isRemoving
                 ? String(localized: "Try again", table: "Friends") : String(localized: "Check", table: "Friends")
             ) {
-                if flow.page == .notAdded { flow.tryAgain() } else { Task { await flow.check() } }
+                if flow.isRemoving { Task { await flow.remove() } } else if flow.page == .notAdded { flow.tryAgain() } else { Task { await flow.check() } }
             }
             .buttonStyle(.borderedProminent)
             .tint(Paper.accent)

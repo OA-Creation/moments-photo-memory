@@ -24,6 +24,8 @@ final class FriendStarting {
     }
     /// Starts whose end isn't known, for the list of chapters.
     private(set) var interrupted: [FriendInterruptedStart] = []
+    /// Some of the notes about them can't be read.
+    private(set) var mayMissSome = false
     /// Too narrow for words in the toolbar.
     var isNarrow = false
     /// The photos of the chapter that is being started, for the page.
@@ -85,7 +87,12 @@ final class FriendStarting {
                 try LibraryAccounts.keepAnswer(allMine, root: root, accountID: account, restoredAt: RecentlyDeleted.libraryRestoredAt())
             },
             offer: { (_: [String]) async -> FriendChapterWords? in await words.make() },
-            isStill: { (offer: FriendChapterWords) async -> Bool in await words.isStill(offer) },
+            isStill: { (offer: FriendChapterWords) async -> Bool in
+                // The second without a wait: nothing may come between the yes
+                // and the request.
+                let isSame: Bool = await words.isStill(offer)
+                return isSame && copies.isStill
+            },
             prepare: { (ids: [String], progress: @escaping @MainActor (Int) -> Void) async throws -> [String: Int] in
                 try await copies.prepare(ids, progress: progress)
             },
@@ -126,7 +133,15 @@ final class FriendStarting {
     // MARK: Starts whose end isn't known
 
     func showInterrupted() {
-        interrupted = host.signedIn.map { FriendInterruptedStart.all(in: $0.journal) } ?? []
+        guard let account = host.signedIn else {
+            interrupted = []
+            mayMissSome = false
+            return
+        }
+        let notes: FriendJournal.Contents? = try? account.journal.contents()
+        // What was shown stays, rather than claim that nothing is open.
+        if let notes { interrupted = FriendInterruptedStart.all(in: notes) }
+        mayMissSome = notes.map { $0.unreadable > 0 } ?? true
     }
 
     /// Finds out what became of it. Nothing goes on by itself.
@@ -153,7 +168,7 @@ final class FriendStarting {
 @MainActor
 final class FriendStartCopies {
     /// What is needed to load a photo, taken from the library at once.
-    struct Pick: Sendable {
+    struct Pick: Equatable, Sendable {
         let id: String
         let photosID: String?
         let photosCloudID: String?
@@ -163,21 +178,31 @@ final class FriendStartCopies {
 
     private let container: ModelContainer
     private var copies: [String: ChapterPictureCopies.Copy] = [:]
+    private var prepared: [Pick] = []
 
     init(container: ModelContainer) { self.container = container }
+
+    /// Whether the photos and when they were taken are as they were when the
+    /// copies were made: the offer itself knows only the day.
+    var isStill: Bool {
+        guard let now = try? picks(prepared.map(\.id)) else { return false }
+        return now == prepared
+    }
 
     /// The bytes of each copy. One that is missing couldn't be loaded.
     func prepare(_ ids: [String], progress: @escaping @MainActor (Int) -> Void) async throws -> [String: Int] {
         copies = [:]
+        prepared = []
         let picks: [Pick] = try self.picks(ids)
-        let prepared: ChapterPictureCopies.Prepared = try await ChapterPictureCopies.prepare(
+        let result: ChapterPictureCopies.Prepared = try await ChapterPictureCopies.prepare(
             picks,
             progress: { (step: ChapterPictureCopies.Progress) in Task { @MainActor in progress(step.done) } },
             load: { (pick: Pick) async throws -> ChapterPictureCopies.Loaded in try await Self.load(pick) }
         )
-        let failed: Set<Int> = Set(prepared.failed)
+        let failed: Set<Int> = Set(result.failed)
         let made: [Pick] = picks.enumerated().filter { !failed.contains($0.offset) }.map(\.element)
-        copies = Dictionary(uniqueKeysWithValues: zip(made.map(\.id), prepared.copies))
+        copies = Dictionary(uniqueKeysWithValues: zip(made.map(\.id), result.copies))
+        prepared = made
         return copies.mapValues(\.jpeg.count)
     }
 

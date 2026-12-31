@@ -90,11 +90,8 @@ public struct FriendInterruptedStart: Equatable, Sendable, Identifiable {
     public let isEmpty: Bool
     public var id: FriendChapterZone { zone }
 
-    @MainActor
-    public static func all(in journal: FriendJournal) -> [FriendInterruptedStart] {
-        let notes = ((try? journal.contents().actions) ?? []).filter {
-            $0.isInPrivateDatabase && ($0.kind == .create || $0.kind == .post)
-        }
+    public static func all(in contents: FriendJournal.Contents) -> [FriendInterruptedStart] {
+        let notes = contents.actions.filter { $0.isInPrivateDatabase && ($0.kind == .create || $0.kind == .post) }
         return Dictionary(grouping: notes) { $0.zone }.compactMap { zone, notes in
             zone.map { FriendInterruptedStart(zone: $0, isEmpty: notes.allSatisfy { $0.kind == .create }) }
         }.sorted { $0.zone.zoneName < $1.zone.zoneName }

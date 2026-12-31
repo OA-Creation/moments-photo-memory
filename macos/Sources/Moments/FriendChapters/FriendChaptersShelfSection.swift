@@ -14,11 +14,14 @@ struct FriendChaptersShelfSection: View {
                 .foregroundStyle(Paper.ink)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("friends.section")
-            if model.mayMissSome {
+            if model.mayMissSome || FriendStarting.shared.mayMissSome {
                 FriendShelfNote(
                     symbol: "info.circle", title: String(localized: "Not everything loaded. Some may be missing.", table: "Friends")
                 ) {
-                    FriendShelfAction(String(localized: "Try again", table: "Friends"), id: "friends.incomplete.retry") { await model.refresh() }
+                    FriendShelfAction(String(localized: "Try again", table: "Friends"), id: "friends.incomplete.retry") {
+                        FriendStarting.shared.showInterrupted()
+                        await model.refresh()
+                    }
                 }
                 .accessibilityIdentifier("friends.incomplete")
             }
@@ -35,7 +38,8 @@ struct FriendChaptersShelfSection: View {
             ForEach(FriendStarting.shared.interrupted) { (start: FriendInterruptedStart) in
                 self.interrupted(start)
             }
-            if model.isWhole, model.cards.isEmpty, model.requests.isEmpty {
+            if model.isWhole, model.cards.isEmpty, model.requests.isEmpty, FriendStarting.shared.interrupted.isEmpty,
+               !FriendStarting.shared.mayMissSome {
                 Text("None yet. The ones you start and the ones you join will be here.", tableName: "Friends")
                     .font(.callout)
                     .foregroundStyle(Paper.muted)

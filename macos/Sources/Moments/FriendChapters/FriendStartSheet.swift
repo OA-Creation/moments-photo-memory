@@ -59,11 +59,14 @@ struct FriendStartPresenting: ViewModifier {
             } message: {
                 Text("Someone else may have used Moments on this device with their own iCloud account. We ask so that nobody’s words are shared by mistake. If you choose “Not all”, you can still add photos, just without earlier words.", tableName: "Friends")
             }
+            // The Chapters page itself went away, by a link or a notification.
+            .onDisappear { starting.start = nil }
     }
 
     private func answer(_ allMine: Bool) {
         guard let flow = starting.start else { return }
-        Task { await flow.answer(allMine: allMine) }
+        flow.answer(allMine: allMine)
+        Task { await flow.begin() }
     }
 }
 
@@ -270,6 +273,10 @@ struct FriendStartSheet: View {
                     }
                 }
                 if hasCopied { PaperStatus(.done, String(localized: "Copied", table: "Settings")) }
+                if !flow.choice.failed.isEmpty {
+                    PaperStatus(.info, String(localized: "This photo can’t be loaded now", table: "Friends"))
+                        .accessibilityIdentifier("friends.start.failed")
+                }
                 if flow.left > 0 { more }
             }
         } footer: {

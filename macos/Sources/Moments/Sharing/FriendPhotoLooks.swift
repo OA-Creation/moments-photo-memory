@@ -5,7 +5,7 @@ import SwiftData
 
 /// What `FriendPhotoMatcher` compares: how the photos of the person's chapter
 /// and the pictures of the shared one look. Nothing of it is kept or sent, and
-/// no original is loaded for it. Not used by either app yet.
+/// no original is loaded for it.
 enum FriendPhotoLooks {
     /// The photos of the library, all of the chapter's. Videos can't go into a
     /// chapter with friends and are left out.
