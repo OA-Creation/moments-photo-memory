@@ -86,6 +86,10 @@ public protocol FriendLinkCloud {
     /// stopped or takes no requests. iCloud says the same for all three.
     func look(at link: FriendChapterLink, account: String) async throws -> (meaning: FriendLinkMeaning, invitation: Invitation)
 
+    /// Only for a link that means `invited`. Throws `FriendSendTrouble`; then
+    /// it may have worked.
+    func accept(_ invitation: Invitation) async throws
+
     /// Throws `FriendSendTrouble`; then the request may have arrived.
     func ask(with link: FriendChapterLink) async throws
 }

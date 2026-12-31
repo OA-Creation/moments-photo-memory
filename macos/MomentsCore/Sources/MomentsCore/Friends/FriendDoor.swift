@@ -73,6 +73,8 @@ public protocol FriendDoorCloud {
     /// Nothing is sent yet.
     func approval(of asker: FriendAsker, in share: Share, saving writer: FriendSave?) async throws -> Request
     func refusal(of asker: FriendAsker, in share: Share) throws -> Request
+    /// Without the share.
+    func request(_ saves: [FriendSave]) throws -> Request
 
     /// Sends it once. The share's answer is under `FriendRecordName.share`.
     func send(_ request: Request) async -> FriendAnswer
@@ -196,6 +198,22 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
         return await answer(to: request, for: [FriendRecordName.share])
     }
 
+    /// Gives a writer's record to whoever is in without ever having had one:
+    /// when the starter let them in, iCloud didn't say who they were. This is
+    /// part of that yes, so it needs no new one. A record that is there,
+    /// however old, is never touched.
+    public func admitMembers(seen view: View) async throws -> FriendDoorOutcome {
+        let chapter = view.chapter.reading
+        let saves = Set(view.people.members.filter(\.isIn).compactMap(\.account)).sorted().compactMap { person -> FriendSave? in
+            guard person != account, person != FriendWriting.currentUser, chapter.writers[person] == nil else { return nil }
+            return try? admission(of: person, in: view.chapter).1
+        }
+        guard !saves.isEmpty else { return .done }
+        let request = try cloud.request(saves)
+        try await beforeSending()
+        return await answer(to: request, for: saves.map(\.name))
+    }
+
     /// Finds out what became of an approval that is still in the journal.
     /// Sends nothing.
     public func finish(_ action: FriendAction) async -> FriendDoorOutcome {
@@ -273,9 +291,13 @@ public final class FriendDoor<Source: FriendChapterSource, Cloud: FriendDoorClou
             guard !chapter.reading.unavailable.contains(where: { $0.name == name }) else { throw FriendNotAnswered.recordUnclear }
             return save(.admitted(), over: nil)
         }
-        guard case .closed = old.state else { throw FriendNotAnswered.oldStay }
-        guard let next = old.after(.reopen, by: account, writer: person, starter: account),
-              let version = chapter.systemFields[name] else { throw FriendNotAnswered.recordUnclear }
+        guard let version = chapter.systemFields[name] else { throw FriendNotAnswered.recordUnclear }
+        // Nothing was ever posted in that stay, so there is nothing to clear.
+        // A post under way quotes the version that is replaced here.
+        if old.state == .open, !old.isUsed { return save(.admitted(), over: version) }
+        guard case .closed = old.state, let next = old.after(.reopen, by: account, writer: person, starter: account) else {
+            throw FriendNotAnswered.oldStay
+        }
         return save(next, over: version)
     }
 }

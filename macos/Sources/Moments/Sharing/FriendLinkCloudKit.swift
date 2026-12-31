@@ -49,6 +49,14 @@ struct FriendLinkCloudKit: FriendLinkCloud {
         )
     }
 
+    func accept(_ invitation: CKShare.Metadata) async throws {
+        // Anything else CloudKit refuses, or ends the app for.
+        guard invitation.participantStatus == .pending, !invitation.share.recordID.zoneID.zoneName.isEmpty else {
+            throw FriendSendTrouble.other("no invitation")
+        }
+        do { _ = try await container.accept(invitation) } catch { throw FriendChapterCloudSink.trouble(of: error) }
+    }
+
     /// Measured (12-30): iCloud answers yes also for a chapter that was
     /// stopped. Both the link's own answer and the whole one must be yes.
     func ask(with link: FriendChapterLink) async throws {

@@ -65,7 +65,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
     func approval(of asker: FriendAsker, in share: CKShare, saving writer: FriendSave?) async throws -> [CKRecord] {
         guard FriendChapterFlag.isEnabled, #available(macOS 26.0, iOS 26.0, *) else { throw FriendSendTrouble.other("system") }
         let records = try FriendChapterCloudSink.records(
-            [writer].compactMap { $0 }, in: zoneID, account: account, pictureFile: { _ in nil }
+            [writer].compactMap { $0 }, in: share.recordID.zoneID, account: account, pictureFile: { _ in nil }
         )
         let person = try await participant(for: Self.requester(asker, in: share, me: account).participantLookupInfo)
         // Of two spellings of one zone CloudKit might make two requests, and
@@ -86,6 +86,8 @@ struct FriendDoorCloudKit: FriendDoorCloud {
         share.denyRequesters([try Self.requester(asker, in: share, me: account)])
         return [share]
     }
+
+    func request(_ saves: [FriendSave]) throws -> [CKRecord] { try sink.request(saves) }
 
     func send(_ request: [CKRecord]) async -> FriendAnswer { await sink.send(request) }
 
