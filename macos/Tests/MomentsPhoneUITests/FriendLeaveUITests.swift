@@ -66,7 +66,10 @@ final class FriendLeaveUITests: PhoneUITestCase {
         read("leaveLost")
         askToLeave()
         any("friends.stay.leave").tap()
-        XCTAssertTrue(saying("friends.stay.card", "还不确定退出了没有").waitForExistence(timeout: timeout), "It does not say that it is not known")
+        // The card is a group without a label: its words are texts inside.
+        let title: XCUIElement = app.descendants(matching: .any).matching(identifier: "friends.stay.card")
+            .descendants(matching: .staticText).matching(NSPredicate(format: "label CONTAINS %@", "还不确定退出了没有")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: timeout), "It does not say that it is not known")
         expect("friends.people.close", "The list closed").tap()
         XCTAssertTrue(any("friends.people.sheet").waitForNonExistence(timeout: timeout))
         expect("friends.stay.goOn", "The page does not say it").tap()
