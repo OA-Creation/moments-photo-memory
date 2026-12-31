@@ -20,6 +20,22 @@ final class FriendChaptersHost {
         didSet { if oldValue !== join { oldValue?.close() } }
     }
 
+    /// The open page of one chapter. However it goes away, nothing more is
+    /// read for it.
+    var reading: FriendReadingModel? {
+        didSet {
+            guard let old = oldValue, old !== reading else { return }
+            old.close()
+            seen[old.card.zone] = old.seen
+            FriendReadingImages.shared.clear()
+        }
+    }
+    /// A chapter that closed under its reader, until they were told.
+    var closedTitle: String?
+    /// How each chapter looked when it was last read whole. Only in memory.
+    @ObservationIgnored private var seen: [FriendChapterZone: FriendSeenChapter] = [:]
+    @ObservationIgnored private var readingTools: ((FriendChapterZone) -> FriendReadingTools)?
+
     @ObservationIgnored private weak var sharing: SharingController?
     private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
@@ -63,6 +79,30 @@ final class FriendChaptersHost {
 
     func openJoin() { join = FriendJoinFlow(model: model) }
 
+    func openReading(_ card: FriendShelfCard) {
+        guard isShown, let readingTools else { return }
+        closedTitle = nil
+        reading = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone])
+    }
+
+    /// iCloud says that this chapter isn't there for this person any more.
+    func leaveClosed(_ model: FriendReadingModel) {
+        guard reading === model else { return }
+        closedTitle = model.card.title
+        reading = nil
+        Task { await self.model.refresh() }
+    }
+
+    /// Also for the made-up chapters of UI tests.
+    func use(_ tools: FriendChaptersTools?, reading: ((FriendChapterZone) -> FriendReadingTools)?) {
+        self.reading?.close(forgetting: true)
+        self.reading = nil
+        closedTitle = nil
+        seen = [:]
+        readingTools = reading
+        model.use(tools)
+    }
+
     /// Changes when somebody else, or nobody, is signed in: the pages call
     /// `follow` then.
     var accountID: String? { sharing?.friendAccount?.id }
@@ -77,19 +117,25 @@ final class FriendChaptersHost {
         signedIn = nil
         join = nil
         defer { accountChanged() }
-        guard let now else { model.use(nil); return }
+        guard let now else { use(nil, reading: nil); return }
         let library = MomentsPersistence.defaultStoreFolder()
         let notes = FriendRequestNotes(root: FriendRequestNotes.root(besideLibrary: library), accountID: now.id)
         let journal = FriendJournal(root: FriendJournal.root(besideLibrary: library), accountID: now.id)
         self.notes = notes
         signedIn = Account(container: now.container, id: now.id, journal: journal)
-        model.use(Self.tools(container: now.container, account: now.id, notes: notes, journal: journal))
+        let cloud = FriendShelfCloudKit(container: now.container)
+        let pictures = FriendPictureFiles(caches: .cachesDirectory, account: now.id)
+        pictures.removeOtherAccounts()
+        use(
+            Self.tools(cloud: cloud, account: now.id, notes: notes, journal: journal, pictures: pictures),
+            reading: { (zone: FriendChapterZone) -> FriendReadingTools in cloud.readingTools(for: zone, account: now.id, files: pictures) }
+        )
     }
 
     private static func tools(
-        container: CKContainer, account: String, notes: FriendRequestNotes, journal: FriendJournal
+        cloud: FriendShelfCloudKit, account: String, notes: FriendRequestNotes, journal: FriendJournal, pictures: FriendPictureFiles
     ) -> FriendChaptersTools {
-        let cloud = FriendShelfCloudKit(container: container), link = FriendLinkCloudKit(container: container)
+        let link = FriendLinkCloudKit(container: cloud.container)
         let covers = FriendCoverFiles(caches: .cachesDirectory, account: account)
         covers.keepOnly(nil)
         let shelf = FriendShelf(account: account, notes: notes, cloud: cloud)
@@ -99,7 +145,10 @@ final class FriendChaptersHost {
             canAsk: link.canAsk,
             read: { (before: [FriendShelfCard]) async throws -> FriendShelfRead in
                 let read = try await shelf.read(before: before)
-                if read.isWhole { covers.keepOnly(Set(read.cards.compactMap(\.cover))) }
+                if read.isWhole {
+                    covers.keepOnly(Set(read.cards.compactMap(\.cover)))
+                    pictures.keepOnly(read.cards.map(\.zone))
+                }
                 return read
             },
             requests: { try notes.all() },
@@ -107,7 +156,7 @@ final class FriendChaptersHost {
             open: { await entering.open($0) },
             accept: { await entering.accept($0) },
             ask: { try await asking.ask(with: $0) },
-            picture: { await covers.picture($1, of: $0, from: cloud) }
+            picture: { await covers.picture($1, of: $0, from: cloud, isWanted: { notes.isOpen }) }
         )
     }
 }

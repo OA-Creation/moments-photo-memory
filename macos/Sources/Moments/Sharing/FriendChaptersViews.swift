@@ -1,4 +1,6 @@
 // high-risk: sharing: what the Chapters pages of both apps share about chapters with friends
+import CoreGraphics
+import Foundation
 import MomentsCore
 import SwiftUI
 
@@ -112,21 +114,31 @@ struct FriendFaces: View {
     var body: some View {
         HStack(spacing: -6) {
             ForEach(Array(shown.enumerated()), id: \.offset) { (_: Int, person: FriendShelfCard.Person) in
-                Text(verbatim: letter(of: person))
-                    .font(.caption.weight(.semibold))
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .foregroundStyle(person.isMe ? Paper.accent : Paper.muted)
-                    .frame(width: side, height: side)
-                    .background(Paper.line, in: Circle())
+                FriendFace(person: person, side: side)
                     .padding(1.5)
                     .background(Paper.raised, in: Circle())
             }
         }
         .accessibilityHidden(true)
     }
+}
 
-    private func letter(of person: FriendShelfCard.Person) -> String {
+/// One of them.
+struct FriendFace: View {
+    let person: FriendShelfCard.Person
+    let side: CGFloat
+
+    var body: some View {
+        Text(verbatim: letter)
+            .font(.caption.weight(.semibold))
+            .minimumScaleFactor(0.5)
+            .lineLimit(1)
+            .foregroundStyle(person.isMe ? Paper.accent : Paper.muted)
+            .frame(width: side, height: side)
+            .background(Paper.line, in: Circle())
+    }
+
+    private var letter: String {
         let name: String = person.isMe ? String(localized: "Me") : (person.name ?? "")
         return name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? ""
     }
