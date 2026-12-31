@@ -59,7 +59,7 @@ struct FriendDoorCloudKit: FriendDoorCloud {
         return name == CKCurrentUserDefaultName ? account : name
     }
 
-    private static func name(_ identity: CKUserIdentity) -> String? {
+    static func name(_ identity: CKUserIdentity) -> String? {
         let name = identity.nameComponents.map { PersonNameComponentsFormatter.localizedString(from: $0, style: .default) }
         return name?.isEmpty == false ? name : nil
     }

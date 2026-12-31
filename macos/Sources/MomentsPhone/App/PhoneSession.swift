@@ -418,6 +418,7 @@ final class PhoneSession {
         let store = LibraryStore()
         store.start(context: container.mainContext)
         let sharing = SharingController()
+        FriendChaptersHost.shared.attach(to: sharing)
         let network = NetworkWatch()
         network.start()
         let status = PhoneStatus(sharing: sharing, network: network)

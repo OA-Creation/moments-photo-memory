@@ -144,10 +144,14 @@ targets:
       - path: Sources/Moments/Sharing/DailySentPhotos.swift
       - path: Sources/Moments/Sharing/FriendChapterCloud.swift
       - path: Sources/Moments/Sharing/FriendChapterCloudSink.swift
+      - path: Sources/Moments/Sharing/FriendChaptersDemo.swift
+      - path: Sources/Moments/Sharing/FriendChaptersHost.swift
+      - path: Sources/Moments/Sharing/FriendChaptersViews.swift
       - path: Sources/Moments/Sharing/FriendDoorCloudKit.swift
       - path: Sources/Moments/Sharing/FriendLinkCloudKit.swift
       - path: Sources/Moments/Sharing/FriendPhotoLooks.swift
       - path: Sources/Moments/Sharing/FriendSavedPictures.swift
+      - path: Sources/Moments/Sharing/FriendShelfCloudKit.swift
       - path: Sources/Moments/Sharing/FriendStepPictures.swift
       - path: Sources/Moments/Sharing/FriendWordsOffer.swift
       - path: Sources/Moments/Sharing/InvitationCard.swift
