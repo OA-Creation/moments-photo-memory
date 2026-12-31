@@ -199,6 +199,7 @@ struct MomentsApp: App {
         _sharing = State(initialValue: sharing)
         #if DEBUG
         if !UnitTestHostDelegate.isUnitTestHost { FriendChaptersHost.shared.attach(to: sharing) }
+        FriendChaptersDemo.startIfAsked()
         #else
         FriendChaptersHost.shared.attach(to: sharing)
         #endif
@@ -555,6 +556,10 @@ struct MomentsApp: App {
                     }
                     .onOpenURL { url in
                         _ = MacNotificationRouter.shared.handleDeepLinkURL(url)
+                    }
+                    // A friend's link: the Chapters page opens the join page.
+                    .onChange(of: FriendChaptersHost.shared.openedLink, initial: true) { (_: FriendChapterLink?, link: FriendChapterLink?) in
+                        if link != nil { selection.showChapters() }
                     }
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     // Builds Chapters ahead of time while the app is quiet,

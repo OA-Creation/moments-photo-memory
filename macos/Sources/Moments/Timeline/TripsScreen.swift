@@ -632,34 +632,53 @@ struct TripsScreen: View {
         .transition(.opacity)
     }
 
+    /// No photos yet: the page has no + of its own, so it offers the two
+    /// ways in.
+    private var noPhotosYet: some View {
+        PaperEmptyState(
+            symbol: "book.pages",
+            title: String(localized: "No chapters yet"),
+            message: String(localized: "Chapters appear here on their own once you import photos.")
+        ) {
+            HStack(spacing: 8) {
+                Button(String(localized: "Import Folder…")) { importController.chooseFolder() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Paper.accent)
+                    .accessibilityIdentifier("trips.empty.importFolder")
+                Button(String(localized: "Import from Apple Photos…")) {
+                    NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("trips.empty.importPhotos")
+            }
+        }
+        .accessibilityIdentifier("trips.empty")
+    }
+
     var body: some View {
         // A ZStack, so the closing page and the returning shelf overlap
         // while one gives way to the other.
         let currentOpenTrip: TimelineTrip? = openTrip
         ZStack {
             if items.isEmpty {
-                // No photos yet: the page has no + of its own, so it offers
-                // the two ways in.
-                PaperEmptyState(
-                    symbol: "book.pages",
-                    title: String(localized: "No chapters yet"),
-                    message: String(localized: "Chapters appear here on their own once you import photos.")
-                ) {
-                    HStack(spacing: 8) {
-                        Button(String(localized: "Import Folder…")) { importController.chooseFolder() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Paper.accent)
-                            .accessibilityIdentifier("trips.empty.importFolder")
-                        Button(String(localized: "Import from Apple Photos…")) {
-                            NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                if FriendChaptersHost.shared.isShown {
+                    // A friend's chapter needs no photos of one's own.
+                    ScrollView {
+                        VStack(spacing: 20) {
+                            noPhotosYet
+                                .padding(.top, 40)
+                            FriendChaptersShelfSection()
                         }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("trips.empty.importPhotos")
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, PaperMetrics.screenInset)
+                        .padding(.bottom, 32)
                     }
+                    .background(Paper.canvas)
+                } else {
+                    noPhotosYet
+                        // On paper, as every other page; the bare state is white.
+                        .background(Paper.canvas)
                 }
-                .accessibilityIdentifier("trips.empty")
-                // On paper, as every other page; the bare state is white.
-                .background(Paper.canvas)
             } else if document.trips.isEmpty && chapterDocs.isEmpty {
                 // Built on appear; until then show the bare page, not "0 trips".
                 Paper.canvas
@@ -813,6 +832,7 @@ struct TripsScreen: View {
                 }
             }
         }
+        .friendChaptersJoining(showsButton: items.isEmpty || (currentOpenTrip == nil && chaptersMode == .shelf))
         // One filter publisher shared across the shelf and open chapter so
         // opening/closing a chapter never tears down and re-runs SwiftData `@Query`s.
         .background {
@@ -3443,6 +3463,14 @@ private struct TripShelfView: View, Equatable {
                             .transition(.opacity)
                         }
                     }
+                    // Search and filter look through the own library only.
+                    if selection.filteredItemIDs == nil, FriendChaptersHost.shared.isShown {
+                        if shownTrips.isEmpty {
+                            noChaptersYet
+                                .padding(.top, 40)
+                        }
+                        FriendChaptersShelfSection()
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, PaperMetrics.screenInset)
@@ -3455,18 +3483,8 @@ private struct TripShelfView: View, Equatable {
             .overlay {
                 // Photos, but none of them in a chapter: all daily life. The
                 // + above makes one, and so does the button here.
-                if shownTrips.isEmpty && selection.filteredItemIDs == nil {
-                    PaperEmptyState(
-                        symbol: "book.pages",
-                        title: String(localized: "No chapters yet"),
-                        message: String(localized: "These photos are all daily life; no days have become a chapter yet.")
-                    ) {
-                        Button(String(localized: "New chapter"), action: onNew)
-                            .buttonStyle(.borderedProminent)
-                            .tint(Paper.accent)
-                            .accessibilityIdentifier("trips.empty.new")
-                    }
-                    .accessibilityIdentifier("trips.empty.everyday")
+                if shownTrips.isEmpty && selection.filteredItemIDs == nil && !FriendChaptersHost.shared.isShown {
+                    noChaptersYet
                 }
             }
             .task(id: companionsKey) {
@@ -3495,6 +3513,20 @@ private struct TripShelfView: View, Equatable {
             }
             .modifier(TripShelfReturnScroller(proxy: proxy))
         }
+    }
+
+    private var noChaptersYet: some View {
+        PaperEmptyState(
+            symbol: "book.pages",
+            title: String(localized: "No chapters yet"),
+            message: String(localized: "These photos are all daily life; no days have become a chapter yet.")
+        ) {
+            Button(String(localized: "New chapter"), action: onNew)
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
+                .accessibilityIdentifier("trips.empty.new")
+        }
+        .accessibilityIdentifier("trips.empty.everyday")
     }
 
     /// The chosen cover in front, if it is still in the trip, with Vision
