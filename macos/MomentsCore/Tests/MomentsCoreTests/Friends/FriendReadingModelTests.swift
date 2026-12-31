@@ -23,9 +23,12 @@ final class FriendReadingModelTests: XCTestCase {
         return calendar
     }
 
+    private var card: FriendShelfCard {
+        FriendShelfCard(zone: zone, title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false)
+    }
+
     private func model(earlier: FriendSeenChapter? = nil) -> FriendReadingModel {
-        let card = FriendShelfCard(zone: zone, title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false)
-        return FriendReadingModel(card: card, tools: FriendReadingTools(
+        FriendReadingModel(card: card, tools: FriendReadingTools(
             read: { await self.meanwhile(); return try self.answer.get() },
             names: { self.names },
             picture: { _ in await self.meanwhile(); return self.file },
@@ -153,6 +156,49 @@ final class FriendReadingModelTests: XCTestCase {
         XCTAssertNil(model.seen)
         XCTAssertTrue(model.isForgotten)
         XCTAssertEqual(closed, 1)
+    }
+
+    /// The request for the names may hang long after the chapter is here.
+    func testNamesThatDoNotComeHoldNothingUp() async {
+        var isStuck = true
+        let read = chapter()
+        let tools = FriendReadingTools(
+            read: { read },
+            names: {
+                while isStuck, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                return ["_bea": "Bea"]
+            },
+            picture: { _ in nil }, keepOnly: { _ in }, close: {}
+        )
+        let model = FriendReadingModel(card: card, tools: tools)
+        let reading = Task { await model.refresh() }
+        for _ in 0 ..< 200 where model.page == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(model.page?.starter, .unknown, "The chapter waits for the names")
+        XCTAssertFalse(model.isReading)
+        isStuck = false
+        await reading.value
+        XCTAssertEqual(model.page?.starter, .named("Bea"))
+        // Closed while they are still missing: what was read stays, no name arrives.
+        isStuck = true
+        let closing = FriendReadingModel(card: card, tools: tools)
+        let second = Task { await closing.refresh() }
+        for _ in 0 ..< 200 where closing.page == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        closing.close()
+        isStuck = false
+        await second.value
+        XCTAssertEqual(closing.seen?.page.starter, .unknown)
+    }
+
+    func testAPictureThatCannotBeDecodedIsAFailedOne() async {
+        let model = model()
+        let chapter = chapter()
+        answer = .success(chapter)
+        await model.refresh()
+        file = URL(fileURLWithPath: "/picture")
+        _ = await model.picture(of: chapter.photos[0].id)
+        model.cannotDecode(chapter.photos[0].id)
+        XCTAssertTrue(model.isFailed(chapter.photos[0].id))
+        XCTAssertEqual(model.note, .missing)
     }
 
     func testTheNewestReadWins() async {

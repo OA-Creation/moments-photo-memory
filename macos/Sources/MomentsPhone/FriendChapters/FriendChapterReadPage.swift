@@ -16,14 +16,11 @@ struct FriendChapterReadPage: View {
     init() { _model = State(initialValue: FriendChaptersHost.shared.reading) }
 
     var body: some View {
-        Group {
-            if let model, host.isShown, !model.isForgotten {
-                FriendChapterReadContent(model: model, onBack: leave)
-                    .modifier(FriendReadingFollowing(model: model))
-            } else {
-                Paper.canvas.ignoresSafeArea()
-            }
+        ZStack {
+            Paper.canvas.ignoresSafeArea()
+            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, onBack: leave) }
         }
+        .modifier(FriendReadingFollowing(model: model))
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         // Closed, or somebody else is signed in.

@@ -247,12 +247,12 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 
 - **What it is:** one chapter's photos by day and time, each with who added it and what everybody wrote under it; one photo large. Photos without a date come last. No place is shown anywhere.
 - **How a user reaches it:** presses the chapter's card; presses a photo there. Swipes (iPhone) or the arrow keys (Mac) go to the next one.
-- **How a test drives it:** state `list` and `-MomentsFriendReadDemo <state>` (`FriendReadingDemo.swift`): `whole`, `missing`, `offline`, `never`, `closed`, `newer`, `nameless` or `many` (60 more photos).
+- **How a test drives it:** state `list` and `-MomentsFriendReadDemo <state>` (`FriendReadingDemo.swift`): `whole`, `missing`, `offline`, `never`, `closed`, `newer`, `nameless`, `account` (somebody else signs in after two seconds) or `many` (60 more photos).
   Press `friends.card`, then `friends.read.photo`; back with `friends.read.back` (iPhone) or `window.back` (Mac), and `friends.photo.close`.
 - **What proves it:** `friends.read.range` says how much there is only after a complete read; `friends.read.removed` keeps the place of a photo that was taken out, with its words below.
   `missing`: `friends.read.note` says that some may be missing and `friends.read.notLoaded` stands for the photo, never "removed".
   `offline`: open, go back, open again: the chapter as it was seen, with the time; `never` was not seen and names no time.
-  `closed`: the page goes and the list says why once. `nameless`: only the time under a photo. `newer`: the note asks for an update, without another try.
+  `account`: the page goes and nothing of the chapter stays. `closed`: the page goes and the list says why once. `nameless`: only the time under a photo. `newer`: the note asks for an update, without another try.
 - **Who reads and sends:** `FriendReadingModel` reads the chapter with `FriendChapterReader`, and the names and pictures → `FriendReadingCloudKit.swift`; it sends nothing. `FriendChapterPage` puts what was read in order.
   Pictures are kept in the caches folder per account and chapter (`FriendPictureFiles`), decoded at the size they are shown, and removed with the photo, the chapter or the account.
 

@@ -97,6 +97,7 @@ final class FriendChaptersHost {
     func use(_ tools: FriendChaptersTools?, reading: ((FriendChapterZone) -> FriendReadingTools)?) {
         self.reading?.close(forgetting: true)
         self.reading = nil
+        FriendReadingImages.shared.clear()
         closedTitle = nil
         seen = [:]
         readingTools = reading
@@ -105,14 +106,24 @@ final class FriendChaptersHost {
 
     /// Changes when somebody else, or nobody, is signed in: the pages call
     /// `follow` then.
-    var accountID: String? { sharing?.friendAccount?.id }
+    var accountID: String? {
+        #if DEBUG
+        if let demoAccountID { return demoAccountID }
+        #endif
+        return sharing?.friendAccount?.id
+    }
+
+    #if DEBUG
+    /// Somebody else signed in, for a UI test. Nothing is read for them.
+    var demoAccountID: String?
+    #endif
 
     func follow() {
         let now = sharing?.friendAccount
-        guard now?.id != account else { return }
+        guard accountID != account else { return }
         notes?.close()
         signedIn?.journal.close()
-        account = now?.id
+        account = accountID
         notes = nil
         signedIn = nil
         join = nil

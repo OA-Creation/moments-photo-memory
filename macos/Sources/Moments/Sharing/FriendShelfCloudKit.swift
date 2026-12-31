@@ -102,13 +102,13 @@ struct FriendCoverFiles: Sendable {
               let source = (record["preview"] as? CKAsset)?.fileURL else { return nil }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: source, to: target)
+            let copy = folder.appending(path: UUID().uuidString, directoryHint: .notDirectory)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            try FileManager.default.copyItem(at: source, to: copy)
+            // The account may have changed, or the page gone, during the copy.
+            guard await isWanted() else { return nil }
+            try FileManager.default.moveItem(at: copy, to: target)
         } catch { return FileManager.default.fileExists(atPath: target.path) ? target : nil }
-        // The account may have changed, and its folder gone, during the copy.
-        guard await isWanted() else {
-            try? FileManager.default.removeItem(at: target)
-            return nil
-        }
         return target
     }
 }

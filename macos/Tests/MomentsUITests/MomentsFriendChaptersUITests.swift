@@ -248,7 +248,19 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         expect("friends.photo.name")
         app.typeKey(.escape, modifierFlags: [])
         expectGone("friends.photo.close")
+        expect("friends.read.photo").click()
+        expect("friends.photo.close")
+        let page: XCUIElement = expect("friends.photo")
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).doubleClick()
+        expectGone("friends.photo.close")
         expect("friends.read")
+    }
+
+    func testAnotherAccountClosesThePage() {
+        read("account")
+        expectGone("friends.read")
+        expect("trips.shelf")
+        XCTAssertFalse(element("friends.card").exists)
     }
 
     /// What was seen before stays, and it says when; what wasn't read is not

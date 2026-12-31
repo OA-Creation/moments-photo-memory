@@ -17,6 +17,8 @@ final class FriendReadingDemo {
         case never
         /// Closed under its reader.
         case closed
+        /// Somebody else signs in while it is open.
+        case account
         case newer
         /// iCloud doesn't tell the others' names.
         case nameless
@@ -48,6 +50,11 @@ final class FriendReadingDemo {
                 case .offline where self.reads > 1: throw FriendReadFailure.wait(seconds: 1)
                 case .never: throw FriendReadFailure.wait(seconds: 1)
                 case .closed: throw FriendReadFailure.notThere
+                case .account:
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        FriendChaptersHost.shared.demoAccountID = "_somebodyElse"
+                    }
                 default: break
                 }
                 return FriendChapterReading(records: self.records, zoneName: self.zone.zoneName, me: "_me", starter: "_demo")
@@ -102,7 +109,7 @@ final class FriendReadingDemo {
             add("Memory", "entry2_" + String(repeating: "c", count: 32), by: "_jonas")
         case .many:
             for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
-        case .whole, .offline, .never, .closed, .nameless: break
+        case .whole, .offline, .never, .closed, .account, .nameless: break
         }
     }
 

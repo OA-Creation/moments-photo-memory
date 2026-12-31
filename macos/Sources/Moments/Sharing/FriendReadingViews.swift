@@ -5,26 +5,27 @@ import MomentsCore
 import SwiftUI
 
 /// On the page of one chapter: reads it for whoever is signed in, and again
-/// when the app comes to the front.
+/// when the app comes to the front. Put it on a view that stays when the
+/// account changes: `follow` closes the page then.
 struct FriendReadingFollowing: ViewModifier {
-    let model: FriendReadingModel
+    let model: FriendReadingModel?
     private let host = FriendChaptersHost.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    init(model: FriendReadingModel) { self.model = model }
+    init(model: FriendReadingModel?) { self.model = model }
 
     func body(content: Content) -> some View {
         content
             .task(id: host.accountID) {
                 host.follow()
-                await model.refresh()
+                await model?.refresh()
             }
             .onChange(of: scenePhase) { (_: ScenePhase, now: ScenePhase) in
-                guard now == .active, !model.isReading else { return }
+                guard now == .active, let model, !model.isReading else { return }
                 Task { await model.refresh() }
             }
-            .onChange(of: model.isGone, initial: true) { (_: Bool, isGone: Bool) in
-                if isGone { host.leaveClosed(model) }
+            .onChange(of: model?.isGone == true, initial: true) { (_: Bool, isGone: Bool) in
+                if isGone, let model { host.leaveClosed(model) }
             }
     }
 }
@@ -198,7 +199,11 @@ final class FriendReadingImages {
         let decoded: CGImage? = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             ImageDecoding.thumbnail(at: file, maxPixelSize: side)
         }.value
-        guard !Task.isCancelled, !model.isForgotten, let decoded else { return nil }
+        guard !Task.isCancelled, !model.isForgotten else { return nil }
+        guard let decoded else {
+            model.cannotDecode(photo)
+            return nil
+        }
         if !has(photo, side: side) {
             cache.setObject(Decoded(decoded, side: side), forKey: photo.name as NSString, cost: decoded.bytesPerRow * decoded.height)
         }
@@ -247,10 +252,16 @@ struct FriendReadingPicture: View {
                 size = new
             }
             .task(id: Attempt(photo: photo, side: side, attempt: model.attempt)) {
-                guard side > 0, !FriendReadingImages.shared.has(photo, side: side) else { return }
+                guard side > 0 else { return }
+                if FriendReadingImages.shared.has(photo, side: side) {
+                    image = FriendReadingImages.shared.image(of: photo)
+                    return
+                }
                 guard let loaded = await FriendReadingImages.shared.load(photo, for: model, side: side) else { return }
                 withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) { image = loaded }
             }
+            // Only what is near the screen is held; the cache has its limit.
+            .onDisappear { image = nil }
     }
 
     /// In steps, so that a window that is being resized doesn't decode each

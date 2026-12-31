@@ -124,7 +124,7 @@ private struct FriendLargePhoto: View {
                     controller: zoom, photoID: photo.id, image: NSImage(cgImage: shown, size: points), softImage: nil, sharpOpacity: 1,
                     fittedSize: Self.fitted(points, in: size), hidesPhoto: false, reduceMotion: reduceMotion, title: label,
                     canPressForLivePhoto: false, onZoomStateChange: { (_: PhotoZoomState) in }, onPressAtFit: { (_: Bool) in },
-                    onDoubleClickClose: onClose
+                    onDoubleClickClose: onClose, isInSheet: true
                 )
             } else if let id = photo.photo, model.isFailed(id) {
                 FriendPhotoGap(look: .notLoaded)

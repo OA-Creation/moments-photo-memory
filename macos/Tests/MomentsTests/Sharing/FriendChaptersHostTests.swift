@@ -186,6 +186,23 @@ final class FriendChaptersHostTests: XCTestCase {
         XCTAssertNil(host.reading, "Nobody is signed in")
     }
 
+    func testSomebodyElseSigningInTakesTheOpenChapterAway() async throws {
+        let zone = try zone("7")
+        let seen: FriendChapterReading = chapter(zone)
+        var closed = 0
+        let host = host(answer: { seen }, closed: { closed += 1 })
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        await page.refresh()
+        host.demoAccountID = "_somebodyElse"
+        XCTAssertFalse(host.isShown, "Hidden at once, before anything was closed")
+        host.follow()
+        XCTAssertNil(host.reading)
+        XCTAssertTrue(page.isForgotten)
+        XCTAssertEqual(closed, 1)
+        XCTAssertFalse(host.isShown)
+    }
+
     func testAChapterThatClosedLeavesItsPageAndSaysSoOnce() async throws {
         let zone = try zone("7")
         let host = host(answer: { throw FriendReadFailure.notThere })

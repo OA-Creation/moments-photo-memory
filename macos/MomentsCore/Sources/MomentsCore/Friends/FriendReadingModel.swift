@@ -83,6 +83,7 @@ public final class FriendReadingModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private var isOpen = true
     @ObservationIgnored private var newest = 0
+    @ObservationIgnored private var naming: Task<[String: String], Never>?
 
     /// - Parameter earlier: what this page showed when it was last open.
     public init(
@@ -107,6 +108,7 @@ public final class FriendReadingModel {
         guard isOpen else { return }
         isOpen = false
         isReading = false
+        naming?.cancel()
         tools.close()
     }
 
@@ -117,22 +119,30 @@ public final class FriendReadingModel {
         let mine = newest
         isReading = true
         // Beside the read: a name that comes late or not at all holds up nothing else.
-        let naming = Task { [tools] in await tools.names() }
+        self.naming?.cancel()
+        var told: [String: String]?
+        let naming = Task { [tools] in
+            let names = await tools.names()
+            told = names
+            return names
+        }
+        self.naming = naming
         let answer: Result<FriendChapterReading, any Error>
         do { answer = .success(try await tools.read()) } catch { answer = .failure(error); naming.cancel() }
-        var names: [String: String] = [:]
-        if case .success = answer { names = await naming.value }
         guard isOpen, mine == newest else { return }
         isReading = false
         switch answer {
         case .success(let reading):
-            let known = (seen?.names ?? [:]).merging(names) { (_: String, new: String) in new }
-            let page = FriendChapterPage(reading, names: known)
-            seen = FriendSeenChapter(page: page, seenAt: now(), names: known)
+            let page = show(reading, names: told ?? [:], at: now())
             trouble = nil
             let there = Set(page.days.flatMap(\.photos).filter { $0.look != .removed }.compactMap(\.photo))
             failed.formIntersection(there)
             tools.keepOnly(there)
+            if !failed.isEmpty { attempt += 1 }
+            guard told == nil, let at = seen?.seenAt else { return }
+            let names = await naming.value
+            guard isOpen, mine == newest, !names.isEmpty else { return }
+            show(reading, names: names, at: at)
         case .failure(let error):
             // Left the page meanwhile: that says nothing about the chapter.
             if Task.isCancelled || error is CancellationError { return }
@@ -150,8 +160,17 @@ public final class FriendReadingModel {
             case .wrongAccount, .tokenExpired, .stuck, .nothingThere, .other, nil:
                 trouble = .missing
             }
+            if !failed.isEmpty { attempt += 1 }
         }
-        if !failed.isEmpty { attempt += 1 }
+    }
+
+    /// A name that was told once stays.
+    @discardableResult
+    private func show(_ reading: FriendChapterReading, names: [String: String], at date: Date) -> FriendChapterPage {
+        let known = (seen?.names ?? [:]).merging(names) { (_: String, new: String) in new }
+        let page = FriendChapterPage(reading, names: known)
+        seen = FriendSeenChapter(page: page, seenAt: date, names: known)
+        return page
     }
 
     public func picture(of photo: FriendPhotoID) async -> URL? {
@@ -164,6 +183,11 @@ public final class FriendReadingModel {
             failed.remove(photo)
         }
         return file
+    }
+
+    /// Its file is here but is no picture.
+    public func cannotDecode(_ photo: FriendPhotoID) {
+        if isOpen { failed.insert(photo) }
     }
 
     public func isFailed(_ photo: FriendPhotoID) -> Bool { failed.contains(photo) }

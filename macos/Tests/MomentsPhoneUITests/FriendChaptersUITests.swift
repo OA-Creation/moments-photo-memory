@@ -106,6 +106,34 @@ final class FriendChaptersUITests: PhoneUITestCase {
         expect("friends.read.back", "The page is gone")
     }
 
+    /// A drag on an enlarged photo moves it; at its own size it closes.
+    func testPullingDownClosesOnlyAtItsOwnSize() {
+        read("whole")
+        reach(app.descendants(matching: .any).matching(identifier: "friends.read.photo").firstMatch, "No photo").tap()
+        expect("friends.photo.close", "It did not open")
+        let photo = app.images.firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "No large photo")
+        photo.doubleTap()
+        let from = photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let to = from.withOffset(CGVector(dx: 0, dy: 350))
+        for _ in 0 ..< 2 { from.press(forDuration: 0.05, thenDragTo: to) }
+        XCTAssertFalse(app.descendants(matching: .any)["friends.photo.close"].waitForNonExistence(timeout: 2), "It closed while enlarged")
+        photo.doubleTap()
+        _ = app.staticTexts.firstMatch.waitForExistence(timeout: 1)
+        from.press(forDuration: 0.05, thenDragTo: to)
+        XCTAssertTrue(app.descendants(matching: .any)["friends.photo.close"].waitForNonExistence(timeout: timeout), "It did not close")
+    }
+
+    /// Nothing of a chapter stays for somebody else, and no page without a
+    /// way out.
+    func testAnotherAccountClosesThePage() {
+        read("account")
+        expect("friends.read.back", "It did not open")
+        XCTAssertTrue(app.descendants(matching: .any)["friends.read.back"].waitForNonExistence(timeout: timeout), "The page stayed")
+        expectRootTitle(for: "tab.chapters", "The list did not come back")
+        XCTAssertNil(find("friends.card", timeout: 1))
+    }
+
     /// p11: what couldn't be read isn't called removed, and there is another try.
     func testNotEverythingWasRead() {
         read("missing")

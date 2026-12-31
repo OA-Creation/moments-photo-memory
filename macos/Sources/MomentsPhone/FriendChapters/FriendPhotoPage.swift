@@ -2,6 +2,7 @@ import CoreGraphics
 import MomentsCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// One photo with what everybody wrote under it (approved mock-up p30; its
 /// two buttons come with writing and saving). Opens out of its place on the
@@ -116,6 +117,7 @@ private struct FriendPhotoWithWords: View {
             guard side > 0, let id = photo.photo else { return }
             image = await FriendReadingImages.shared.load(id, for: model, side: side) ?? image
         }
+        .onDisappear { image = nil }
     }
 
     private var label: String {
@@ -131,6 +133,52 @@ private struct FriendPhotoWithWords: View {
         guard size.width > 0 else { return 0 }
         let ratio: CGFloat = image.map { CGFloat($0.height) / CGFloat(max($0.width, 1)) } ?? 2 / 3
         return min(size.width * ratio, size.height * (photo.words.isEmpty ? 0.86 : 0.66))
+    }
+}
+
+/// While a photo is enlarged or two fingers are on it, no drag may close or
+/// turn the page around it (motion.md 6.1). Every gesture further out waits
+/// for this one to fail: at the photo's own size it does at the first move.
+private final class FriendPhotoHoldRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private var start: CGPoint = .zero
+
+    init() {
+        super.init(target: nil, action: nil)
+        delegate = self
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    private var isEnlarged: Bool {
+        guard let photo = view as? UIScrollView else { return false }
+        return PhoneMediaViewerGesturePolicy.isZoomed(photo.zoomScale)
+    }
+
+    private func touches(in event: UIEvent) -> [UITouch] {
+        (event.touches(for: self) ?? []).filter { (touch: UITouch) -> Bool in touch.phase != .ended && touch.phase != .cancelled }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if self.touches(in: event).count == 1, let touch = touches.first { start = touch.location(in: nil) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !isEnlarged, self.touches(in: event).count == 1, let touch = touches.first else { return }
+        let now: CGPoint = touch.location(in: nil)
+        if hypot(now.x - start.x, now.y - start.y) > 3 { state = .failed }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if self.touches(in: event).isEmpty { state = .failed }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let photo = view, let around = other.view, around !== photo, photo.isDescendant(of: around) else { return false }
+        return !(other is UITapGestureRecognizer) && !(other is UILongPressGestureRecognizer)
     }
 }
 
@@ -156,6 +204,7 @@ private struct FriendZoomPicture: UIViewRepresentable {
         )
         doubleTap.numberOfTapsRequired = 2
         view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(FriendPhotoHoldRecognizer())
         return view
     }
 
