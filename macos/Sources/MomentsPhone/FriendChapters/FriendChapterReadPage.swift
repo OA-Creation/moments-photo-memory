@@ -6,8 +6,8 @@ import UIKit
 /// One chapter with friends (approved mock-ups p09, p10, p48, and p11, p20,
 /// p36 for what is missing, gone or offline): its cover, the words about all
 /// of it, then the photos by day and time, each with who added it and what
-/// everybody wrote, where this person writes, too (p18 to p23, p33, p34,
-/// p38, p44). Adding photos and people come with their own pages.
+/// everybody wrote, where this person writes (p18 to p23, p33, p34, p38, p44)
+/// and adds photos (p12 to p14, p35), too. People come with their own page.
 struct FriendChapterReadPage: View {
     /// Stays while the page goes away, after the host let go of it.
     @State private var model: FriendReadingModel?
@@ -84,45 +84,58 @@ private struct FriendChapterReadContent: View {
     @State private var isCollapsed = false
     @State private var note: FriendReadingModel.Note?
     @State private var opened: FriendOpenedPhoto?
+    @State private var wantsPhotos = false
 
     private static let space = "friends.read.scroll"
 
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    cover
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let note { noteCard(note) }
-                        if let page = model.page {
-                            ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
-                            unsent(at: nil)
-                            if model.writing?.mayWrite == true { writeAboutChapter }
-                        } else if let writing = model.writing, !model.wordsWithoutPage.isEmpty {
-                            rows(model.wordsWithoutPage, writing)
-                        } else if model.isReading {
-                            WaitingIndicator()
-                                .frame(maxWidth: .infinity, minHeight: 200)
-                                .accessibilityIdentifier("friends.read.waiting")
-                        }
+            ScrollViewReader { (scroll: ScrollViewProxy) in
+                chapter
+                    .onChange(of: model.arrived) { (_: FriendPhotoID?, arrived: FriendPhotoID?) in
+                        guard let row = row(of: arrived) else { return }
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { scroll.scrollTo(row, anchor: .center) }
                     }
-                    .padding(.top, 14)
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                    if let page = model.page { days(page) }
-                }
-                .padding(.bottom, 32)
             }
-            .coordinateSpace(name: Self.space)
-            .ignoresSafeArea(.container, edges: .top)
-            .accessibilityIdentifier("friends.read")
             topBar
         }
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
+        .friendAdding(model, isAsked: $wantsPhotos)
         .friendWriting(model, isOverPhoto: false)
         .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
+    }
+
+    private var chapter: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                cover
+                VStack(alignment: .leading, spacing: 12) {
+                    if let note { noteCard(note) }
+                    if let notice = model.writing?.photoNotice { photoNotice(notice) }
+                    if let page = model.page {
+                        ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                        unsent(at: nil)
+                        if model.writing?.mayWrite == true { chapterButtons }
+                    } else if let writing = model.writing, !model.wordsWithoutPage.isEmpty {
+                        rows(model.wordsWithoutPage, writing)
+                    } else if model.isReading {
+                        WaitingIndicator()
+                            .frame(maxWidth: .infinity, minHeight: 200)
+                            .accessibilityIdentifier("friends.read.waiting")
+                    }
+                }
+                .padding(.top, 14)
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                if let page = model.page { days(page) }
+            }
+            .padding(.bottom, 32)
+        }
+        .coordinateSpace(name: Self.space)
+        .ignoresSafeArea(.container, edges: .top)
+        .accessibilityIdentifier("friends.read")
     }
 
     // MARK: Top
@@ -220,14 +233,40 @@ private struct FriendChapterReadContent: View {
         .accessibilityIdentifier("friends.read.note")
     }
 
+    /// Photos that somebody was sending when it was interrupted. Nothing goes
+    /// on by itself.
+    private func photoNotice(_ notice: FriendWritingModel.PhotoNotice) -> some View {
+        let words = FriendWords.notice(notice)
+        return FriendNoteCard(symbol: "clock", title: Text(verbatim: words.title), message: Text(verbatim: words.detail)) {
+            if notice.state == .unanswered {
+                FriendNoteAction(Text(verbatim: FriendWords.check), id: "friends.interrupted.check") { await model.writing?.check() }
+            } else {
+                FriendNoteAction(Text("Hide this", tableName: "Friends"), id: "friends.interrupted.hide") { model.writing?.hidePhotoNotice() }
+            }
+        }
+        .accessibilityIdentifier("friends.interrupted")
+    }
+
     // MARK: Days
+
+    private func rows(of day: FriendChapterPage.Day) -> [FriendChapterPage.Row] {
+        day.rows(inPairs: !dynamicTypeSize.isAccessibilitySize, alone: model.writing?.photosWithUnsent ?? [])
+    }
+
+    private func row(of photo: FriendPhotoID?) -> String? {
+        guard let photo, let page = model.page else { return nil }
+        for day in page.days {
+            if let row = rows(of: day).first(where: { $0.photos.contains { $0.photo == photo } }) { return row.id }
+        }
+        return nil
+    }
 
     /// Built only as they come by: a chapter may hold many photos.
     private func days(_ page: FriendChapterPage) -> some View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(page.days) { (day: FriendChapterPage.Day) in
                 heading(day)
-                ForEach(day.rows(inPairs: !dynamicTypeSize.isAccessibilitySize, alone: model.writing?.photosWithUnsent ?? [])) { (row: FriendChapterPage.Row) in
+                ForEach(rows(of: day)) { (row: FriendChapterPage.Row) in
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(row.photos) { (photo: FriendChapterPage.Photo) in block(photo, isAlone: row.photos.count == 1) }
                     }
@@ -337,9 +376,19 @@ private struct FriendChapterReadContent: View {
         }
     }
 
-    private var writeAboutChapter: some View {
-        Button { model.writing?.write(at: nil) } label: {
-            Label(FriendWords.writeMore, systemImage: "pencil")
+    /// Beside each other, or below where the text is large.
+    private var chapterButtons: some View {
+        PhoneStampFlowLayout(spacing: 10, rowSpacing: 8) {
+            chapterButton(FriendWords.writeMore, symbol: "pencil", id: "friends.write.chapter") { model.writing?.write(at: nil) }
+            chapterButton(FriendWords.addPhotos, symbol: "plus", id: "friends.add") { wantsPhotos = true }
+                .disabled(model.writing?.mayAddPhotos != true)
+                .opacity(model.writing?.mayAddPhotos == true ? 1 : 0.45)
+        }
+    }
+
+    private func chapterButton(_ title: String, symbol: String, id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Paper.accent)
                 .padding(.horizontal, 16)
@@ -348,7 +397,7 @@ private struct FriendChapterReadContent: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("friends.write.chapter")
+        .accessibilityIdentifier(id)
     }
 
     private func writeUnder(_ photo: FriendPhotoID) -> some View {

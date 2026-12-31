@@ -125,6 +125,29 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         } else {
             missing("27", "移除照片前", "点了「移除」没有问")
         }
+        addingPhotos()
+    }
+
+    /// Photos of one's own, from the picked ones to what became of them.
+    private func addingPhotos() {
+        add("plain", in: "whole")
+        shot("28", "加照片前", when: "friends.add.send", else: "点了「加照片…」没有出现选中的照片")
+        add("slow", in: "whole")
+        shot("29", "正在准备照片", when: "friends.add.preparing", else: "没有写正在准备")
+        add("plain", in: "full")
+        find("friends.add.send", timeout: 20)?.tap()
+        shot("30", "照片没有加进去，iCloud 满了", when: "friends.add.reason", else: "没有写空间满了")
+        add("plain", in: "lost")
+        find("friends.add.send", timeout: 20)?.tap()
+        shot("31", "不知道照片有没有加进去", when: "friends.add.check", else: "没有写不知道")
+        find("friends.add.close")?.tap()
+        shot("32", "回到篇章，照片还不确定", when: "friends.interrupted.check", else: "篇章里没有写不确定的照片")
+    }
+
+    private func add(_ picks: String, in state: String) {
+        read(state, more: ["-MomentsFriendAddDemo", picks])
+        down(to: "friends.add", "")
+        find("friends.add")?.tap()
     }
 
     private func write(_ button: String, _ words: String) {
@@ -135,8 +158,8 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         find("friends.write.field")?.typeText(words)
     }
 
-    private func read(_ state: String) {
-        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state])
+    private func read(_ state: String, more: [String] = []) {
+        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state] + more)
         _ = openTab("tab.chapters")
         find("friends.card")?.tap()
         _ = find("friends.read.back")
