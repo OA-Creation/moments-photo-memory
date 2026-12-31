@@ -99,6 +99,12 @@ final class FriendTestServer {
         putShare(members)
     }
 
+    /// Before its zone was made.
+    init(owner: String) {
+        self.owner = owner
+        isStopped = true
+    }
+
     // MARK: Requests
 
     /// The ticket is for `arrive`.
@@ -197,7 +203,28 @@ final class FriendTestServer {
     /// Changes the share behind everybody's back, as another device would.
     func add(_ account: String) { putShare(members.union([account])) }
     func remove(_ account: String) { putShare(members.subtracting([account])) }
-    func stop() { isStopped = true }
+
+    /// Deletes the zone. What is under way finds none when it lands.
+    func stop() {
+        isStopped = true
+        records = [:]
+    }
+
+    /// An empty zone, also under a name that was deleted. Nothing changes if
+    /// it is there.
+    func createZone() {
+        guard isStopped else { return }
+        isStopped = false
+        (records, deleted, log) = ([:], [], [])
+    }
+
+    var takesRequests: Bool { records[Self.shareName]?.record.fields["takesRequests"] != nil }
+
+    func allowRequests() {
+        guard var share = records[Self.shareName]?.record else { return }
+        share.fields["takesRequests"] = .string("yes")
+        put(share)
+    }
 
     // MARK: Reading
 

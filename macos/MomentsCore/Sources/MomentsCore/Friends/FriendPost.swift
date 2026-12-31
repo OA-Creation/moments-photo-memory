@@ -100,6 +100,29 @@ public enum FriendSendTrouble: Error, Equatable, Sendable {
     /// A text for logs, from `FriendErrorLog`.
     case other(String)
 
+    /// What an error says once something may have been sent. Nil if it is no
+    /// longer anybody's: the account, the action or the reader is another one.
+    init?(_ error: any Error) {
+        switch error {
+        case let error as FriendSendTrouble: self = error
+        case let error as FriendJournal.Trouble:
+            if error == .closed || error == .changed { return nil }
+            self = .ownFiles
+        case let error as FriendReadFailure:
+            switch error {
+            case .notThere: self = .noAccess
+            case .wait(let seconds): self = .wait(seconds: seconds)
+            case .wrongAccount: self = .wrongAccount
+            case .outdated: return nil
+            case .other(let text): self = .other(text)
+            case .tokenExpired, .stuck, .nothingThere: self = .other("read \(error)")
+            }
+        case is CancellationError: self = .stopped
+        case is MyWriting.Trouble: self = .ownFiles
+        default: self = .other(FriendErrorLog.text(for: error))
+        }
+    }
+
     /// The one that tells a person most.
     static func telling(_ troubles: [FriendSendTrouble]) -> FriendSendTrouble? {
         func rank(_ trouble: FriendSendTrouble) -> Int {
@@ -138,9 +161,9 @@ public struct FriendAnswer: Equatable, Sendable {
         self.whole = whole
     }
 
-    func saved(all names: [String]) -> Bool { !names.isEmpty && names.allSatisfy { records[$0] == .saved } }
+    public func saved(all names: [String]) -> Bool { !names.isEmpty && names.allSatisfy { records[$0] == .saved } }
 
-    var trouble: FriendSendTrouble? {
+    public var trouble: FriendSendTrouble? {
         let refused = records.values.compactMap { record -> FriendSendTrouble? in
             if case .refused(let trouble) = record { return trouble }
             return nil

@@ -9,6 +9,9 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         /// Adds something or changes one's own words.
         case post
         case takeOut, leave, remove, approve, stop
+        /// Sets up a new chapter. `settled` means here that iCloud confirmed
+        /// its zone.
+        case create
     }
 
     public enum Phase: Equatable, Sendable, Codable {
@@ -102,7 +105,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// only get fewer.
     func mayBecome(_ next: Phase) -> Bool {
         switch (phase, next) {
-        case (.unanswered, .settled): kind == .post || kind == .approve
+        case (.unanswered, .settled): kind == .post || kind == .approve || kind == .create
         case (.unanswered, .clearing): kind == .leave || kind == .remove
         case (.clearing(let old), .clearing(let new)): Set(new).isSubset(of: old)
         case (.clearing([]), .ending): kind == .leave || kind == .remove
@@ -131,6 +134,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     func blocks(_ new: FriendAction) -> Bool {
         guard zoneName == new.zoneName, zoneOwnerName == new.zoneOwnerName else { return false }
         if kind == .stop { return new.kind != .takeOut }
+        if kind == .create { return new.kind != .stop }
         guard person == new.person, period == new.period else { return false }
         switch new.kind {
         case .post: return kind == .post || kind == .leave || kind == .remove
