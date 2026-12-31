@@ -36,7 +36,7 @@ class FriendChapterFlagTests(unittest.TestCase):
     def test_every_use_of_requests_asks_the_switch(self):
         """In the files that touch requests to join, no system check stands without the switch."""
         folder = ROOT / 'macos/Sources/Moments/Sharing'
-        for name in ('FriendChapterCloudHost', 'FriendLinkCloudKit'):
+        for name in ('FriendChapterCloudHost', 'FriendDoorCloudKit', 'FriendLinkCloudKit'):
             source = (folder / f'{name}.swift').read_text()
             checks = re.findall(r'.*#available\(macOS 26.*', source)
             self.assertTrue(checks, name)
