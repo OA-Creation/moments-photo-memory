@@ -99,6 +99,8 @@ private struct FriendPhotoWithWords: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isImage)
                 .accessibilityLabel(Text(verbatim: label))
+                // The pages beside it are built too.
+                .accessibilityIdentifier(isShown ? "friends.photo.image" : "")
                 ForEach(photo.words) { (words: FriendChapterPage.Words) in
                     FriendWordsRow(words: words, faceSide: 32, nameFont: .footnote)
                         .padding(.horizontal, PhoneMetrics.screenInset)

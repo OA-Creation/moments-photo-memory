@@ -11,6 +11,7 @@ struct FriendReadingFollowing: ViewModifier {
     let model: FriendReadingModel?
     private let host = FriendChaptersHost.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = false
 
     init(model: FriendReadingModel?) { self.model = model }
 
@@ -25,7 +26,12 @@ struct FriendReadingFollowing: ViewModifier {
                 Task { await model.refresh() }
             }
             .onChange(of: model?.isGone == true, initial: true) { (_: Bool, isGone: Bool) in
-                if isGone, let model { host.leaveClosed(model) }
+                if isGone, let model { host.leaveClosed(model, isOnScreen: isOnScreen) }
+            }
+            .onAppear { isOnScreen = true }
+            .onDisappear {
+                isOnScreen = false
+                if let model { host.pageWentAway(model) }
             }
     }
 }

@@ -30,8 +30,12 @@ final class FriendChaptersHost {
             FriendReadingImages.shared.clear()
         }
     }
-    /// A chapter that closed under its reader, until they were told.
+    /// A chapter that closed under its reader, until they were told. Only once
+    /// its page is off the screen: an alert that comes while the page still
+    /// moves goes away with it, unread.
     var closedTitle: String?
+    /// It closed, and its page is still going away.
+    @ObservationIgnored private var closing: FriendReadingModel?
     /// How each chapter looked when it was last read whole. Only in memory.
     @ObservationIgnored private var seen: [FriendChapterZone: FriendSeenChapter] = [:]
     @ObservationIgnored private var readingTools: ((FriendChapterZone) -> FriendReadingTools)?
@@ -82,15 +86,23 @@ final class FriendChaptersHost {
     func openReading(_ card: FriendShelfCard) {
         guard isShown, let readingTools else { return }
         closedTitle = nil
+        closing = nil
         reading = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone])
     }
 
     /// iCloud says that this chapter isn't there for this person any more.
-    func leaveClosed(_ model: FriendReadingModel) {
+    /// - Parameter isOnScreen: `pageWentAway` comes once the page has gone.
+    func leaveClosed(_ model: FriendReadingModel, isOnScreen: Bool) {
         guard reading === model else { return }
-        closedTitle = model.card.title
+        if isOnScreen { closing = model } else { closedTitle = model.card.title }
         reading = nil
         Task { await self.model.refresh() }
+    }
+
+    func pageWentAway(_ model: FriendReadingModel) {
+        guard closing === model else { return }
+        closing = nil
+        closedTitle = model.card.title
     }
 
     /// Also for the made-up chapters of UI tests.
@@ -99,6 +111,7 @@ final class FriendChaptersHost {
         self.reading = nil
         FriendReadingImages.shared.clear()
         closedTitle = nil
+        closing = nil
         seen = [:]
         readingTools = reading
         model.use(tools)

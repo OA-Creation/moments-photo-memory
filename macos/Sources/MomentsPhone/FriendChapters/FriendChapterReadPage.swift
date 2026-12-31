@@ -12,28 +12,33 @@ struct FriendChapterReadPage: View {
     @State private var model: FriendReadingModel?
     private let host = FriendChaptersHost.shared
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
+    /// Until the large photo is all the way back in its place.
+    @State private var isPhotoOpen = false
 
     init() { _model = State(initialValue: FriendChaptersHost.shared.reading) }
 
     var body: some View {
         ZStack {
             Paper.canvas.ignoresSafeArea()
-            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, onBack: leave) }
+            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, isPhotoOpen: $isPhotoOpen, onBack: leave) }
         }
         .modifier(FriendReadingFollowing(model: model))
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
-        // Closed, or somebody else is signed in.
-        .onChange(of: host.reading == nil, initial: true) { (_: Bool, isClosed: Bool) in
-            if isClosed { leave() }
+        .onChange(of: mayLeave, initial: true) { (_: Bool, now: Bool) in
+            if now { leave() }
         }
     }
+
+    /// Closed, or somebody else is signed in: then at once, with the photo.
+    private var mayLeave: Bool { host.reading == nil && (!isPhotoOpen || model?.isForgotten != false) }
 
     private func leave() { router?.chaptersPath.removeAll(where: \.isFriendChapter) }
 }
 
 private struct FriendChapterReadContent: View {
     let model: FriendReadingModel
+    @Binding var isPhotoOpen: Bool
     let onBack: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -73,7 +78,7 @@ private struct FriendChapterReadContent: View {
         }
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
-        .fullScreenCover(item: $opened) { (photo: FriendOpenedPhoto) in
+        .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = false }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
     }
@@ -236,7 +241,10 @@ private struct FriendChapterReadContent: View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
         let ratio: CGFloat = isAlone ? 358 / 230 : 174 / 120
         if photo.look == .picture, let id = photo.photo {
-            Button { opened = FriendOpenedPhoto(id: photo.id) } label: {
+            Button {
+                isPhotoOpen = true
+                opened = FriendOpenedPhoto(id: photo.id)
+            } label: {
                 FriendReadingPicture(model: model, photo: id)
                     .aspectRatio(ratio, contentMode: .fit)
                     .clipShape(shape)

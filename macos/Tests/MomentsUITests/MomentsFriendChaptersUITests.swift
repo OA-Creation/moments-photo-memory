@@ -284,8 +284,9 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         read("closed")
         let button: XCUIElement = app.buttons["好"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: timeout), "It does not say why the page went away")
+        XCTAssertFalse(element("friends.read").exists, "It says so while the page is still there")
+        XCTAssertFalse(button.waitForNonExistence(timeout: 3), "Nobody can read it that fast")
         button.click()
-        expectGone("friends.read")
         expect("trips.shelf")
     }
 }

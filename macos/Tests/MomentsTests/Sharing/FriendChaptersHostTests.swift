@@ -211,12 +211,32 @@ final class FriendChaptersHostTests: XCTestCase {
         let page = try XCTUnwrap(host.reading)
         await page.refresh()
         XCTAssertTrue(page.isGone)
-        host.leaveClosed(page)
+        host.leaveClosed(page, isOnScreen: true)
         XCTAssertNil(host.reading)
+        XCTAssertNil(host.closedTitle, "Its page is still on the screen")
+        host.pageWentAway(page)
         XCTAssertEqual(host.closedTitle, "Kyoto")
         host.closedTitle = nil
-        host.leaveClosed(page)
+        host.leaveClosed(page, isOnScreen: true)
+        host.pageWentAway(page)
         XCTAssertNil(host.closedTitle)
+    }
+
+    func testAClosedChapterIsNamedOnlyForItsOwnPage() async throws {
+        let zone = try zone("7")
+        let host = host(answer: { throw FriendReadFailure.notThere })
+        host.openReading(card(zone))
+        let hidden = try XCTUnwrap(host.reading)
+        host.pageWentAway(hidden)
+        XCTAssertNil(host.closedTitle, "Going back is not closing")
+        host.leaveClosed(hidden, isOnScreen: false)
+        XCTAssertEqual(host.closedTitle, "Kyoto", "No page has to go first")
+        host.openReading(card(zone))
+        let first = try XCTUnwrap(host.reading)
+        host.leaveClosed(first, isOnScreen: true)
+        host.openReading(card(zone))
+        host.pageWentAway(first)
+        XCTAssertNil(host.closedTitle, "Another page is open already")
     }
 
     func testPicturesStayOnlyForThisAccountsListedChapters() throws {
