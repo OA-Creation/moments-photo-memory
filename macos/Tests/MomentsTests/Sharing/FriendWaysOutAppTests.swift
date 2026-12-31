@@ -117,15 +117,43 @@ final class FriendWaysOutAppTests: XCTestCase {
         try context.save()
     }
 
+    /// Every name, value and file name in which a mark stands.
+    private func marks(in records: [CKRecord]) throws -> [String] {
+        var found: [String] = []
+        for record in records {
+            let name: String = record.recordID.recordName
+            if name.contains("MARK") { found.append("\(record.recordType) name \(name)") }
+            for key in record.allKeys() {
+                let value: String
+                if let asset = record[key] as? CKAsset {
+                    value = try XCTUnwrap(asset.fileURL).lastPathComponent
+                } else {
+                    // Any other kind of value would have to be looked at first.
+                    value = try XCTUnwrap(record[key] as? String, "\(record.recordType) \(key)")
+                }
+                if value.contains("MARK") { found.append("\(record.recordType) \(key) \(value)") }
+            }
+        }
+        return found.sorted()
+    }
+
     func testOnlyThePictureItsTimeAndTheTickedWordsReachFriends() async throws {
         try makeLibrary()
         let texts: [String: String] = ["MARKa": "Ticked", "MARKb": "MARKnotticked", "MARKc": "MARKpartner"]
         let words = FriendWordsOffer(container: container, chapterID: "MARKchapter", photoIDs: ["MARKphoto"], history: { .yes }) { (keys: Set<SyncRecordKey>) in
             let answers: [(SyncRecordKey, FriendWordsRead.Answer)] = keys.map { ($0, .same) }
             let known: [(SyncRecordKey, String)] = keys.compactMap { (key: SyncRecordKey) in texts[key.id].map { (key, $0) } }
-            return FriendWordsRead(zones: [
-                .init(isOwn: true, isComplete: true, records: Dictionary(uniqueKeysWithValues: answers), texts: Dictionary(uniqueKeysWithValues: known))
-            ], isSharing: true)
+            // The person shares with a partner, so both zones were read; the
+            // partner's words are only in the shared one.
+            let shared = FriendWordsRead.Zone(
+                isOwn: false, isComplete: true, records: Dictionary(uniqueKeysWithValues: answers), texts: Dictionary(uniqueKeysWithValues: known)
+            )
+            var own = FriendWordsRead.Zone(isOwn: true, isComplete: true, records: shared.records, texts: shared.texts)
+            for key in keys where key.id == "MARKc" {
+                own.records[key] = nil
+                own.texts[key] = nil
+            }
+            return FriendWordsRead(zones: [own, shared], isSharing: true)
         }
         let made: FriendChapterWords? = await words.make()
         let offer: FriendChapterWords = try XCTUnwrap(made)
@@ -138,30 +166,28 @@ final class FriendWaysOutAppTests: XCTestCase {
             zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_anna", database: .privateDatabase
         ))
         let pictures = FriendStepPictures(folder: folder.appending(path: "step", directoryHint: .isDirectory))
-        let cloud = Cloud(zone: zone, me: "_anna", pictures: pictures)
-        let sender = FriendSender(
-            zone: zone, account: "_anna", journal: FriendJournal(root: folder.appending(path: "journal"), accountID: "_anna"),
-            writing: MyWriting(root: folder.appending(path: "words"), accountID: "_anna", memory: MyWritingMemory()), source: cloud, sink: cloud
-        )
-        let seen: FriendWholeChapter = try await sender.read()
-        let outcome: FriendPostOutcome = try await pictures.lend(copies.made(of: ["MARKphoto"])) { (photos: [FriendStep.Photo]) async throws -> FriendPostOutcome in
-            let step = FriendStep(photos: photos, offer: offer, ticked: ["MARKa"])
-            return try await sender.send(step, seen: seen) { (offer: FriendChapterWords) async -> Bool in await copies.isStill(offer, of: words) }
-        }
-        XCTAssertEqual(outcome, .added(notThereNow: []))
-
-        XCTAssertEqual(cloud.records.map(\.recordType).sorted(), ["Memory", "PreviewAsset", "Trip"])
-        for record in cloud.records {
-            XCTAssertFalse(record.recordID.recordName.contains("MARK"))
-            for key in record.allKeys() {
-                if let asset = record[key] as? CKAsset {
-                    XCTAssertFalse(try XCTUnwrap(asset.fileURL).lastPathComponent.contains("MARK"))
-                } else {
-                    let text: String = try XCTUnwrap(record[key] as? String, "\(record.recordType) \(key)")
-                    XCTAssertFalse(text.contains("MARK"), "\(record.recordType) \(key)")
-                }
+        /// What iCloud gets when the person ticked these.
+        func sent(_ ticked: Set<String>, _ name: String) async throws -> Cloud {
+            let cloud = Cloud(zone: zone, me: "_anna", pictures: pictures)
+            let sender = FriendSender(
+                zone: zone, account: "_anna", journal: FriendJournal(root: folder.appending(path: "journal-\(name)"), accountID: "_anna"),
+                writing: MyWriting(root: folder.appending(path: "words-\(name)"), accountID: "_anna", memory: MyWritingMemory()), source: cloud, sink: cloud
+            )
+            let seen: FriendWholeChapter = try await sender.read()
+            let outcome: FriendPostOutcome = try await pictures.lend(copies.made(of: ["MARKphoto"])) { (photos: [FriendStep.Photo]) async throws -> FriendPostOutcome in
+                let step = FriendStep(photos: photos, offer: offer, ticked: ticked)
+                return try await sender.send(step, seen: seen) { (offer: FriendChapterWords) async -> Bool in await copies.isStill(offer, of: words) }
             }
+            XCTAssertEqual(outcome, .added(notThereNow: []), name)
+            return cloud
         }
+        // The same search finds words that weren't to go, once they go.
+        let both: Cloud = try await sent(["MARKa", "MARKb"], "both")
+        XCTAssertEqual(try marks(in: both.records), ["Memory text MARKnotticked"])
+
+        let cloud: Cloud = try await sent(["MARKa"], "one")
+        XCTAssertEqual(try marks(in: cloud.records), [])
+        XCTAssertEqual(cloud.records.map(\.recordType).sorted(), ["Memory", "PreviewAsset", "Trip"])
         XCTAssertEqual(cloud.records.compactMap { $0["text"] as? String }, ["Ticked"])
         let photo: CKRecord = try XCTUnwrap(cloud.records.first { $0.recordType == "PreviewAsset" })
         XCTAssertTrue(photo.recordID.recordName.hasSuffix("_20260504T183000"), "The clock time at the place, no zone: \(photo.recordID.recordName)")
@@ -180,24 +206,28 @@ final class FriendWaysOutAppTests: XCTestCase {
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
         let location = LibraryLocation(storeURL: library.appending(path: "Moments.store"), correctionLogURL: library.appending(path: "trip-corrections.jsonl"))
         let store: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
-        store.mainContext.insert(Memory(text: "KNOWN", authorAccountID: MomentsAccount.localID, mediaItem: nil))
+        store.mainContext.insert(Memory(text: "qxj7Known", authorAccountID: MomentsAccount.localID, mediaItem: nil))
         try store.mainContext.save()
         let zone: FriendChapterZone = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "_starter"))
         let writing = MyWriting(root: MyWriting.root(besideLibrary: library), accountID: "_anna", memory: MyWritingMemory())
-        try writing.keepDraft("MARKdraft", id: "a", place: .init(chapterID: zone.zoneName))
+        try writing.keepDraft("qxj7Friends draft", id: "a", place: .init(chapterID: zone.zoneName))
         let journalRoot: URL = FriendJournal.root(besideLibrary: library)
-        try FriendJournal(root: journalRoot, accountID: "_anna").begin(FriendAction(.enter, in: zone, person: "MARKperson"))
+        try FriendJournal(root: journalRoot, accountID: "_anna").begin(FriendAction(.enter, in: zone, person: "qxj7FriendsPerson"))
 
         let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults("friend-ways-out-\(UUID().uuidString)"))
         let backup: URL = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
-        var hasStore = false
-        for path in try FileManager.default.subpathsOfDirectory(atPath: backup.path) {
-            let file: URL = backup.appending(path: path)
-            guard let data = try? Data(contentsOf: file) else { continue }
-            if data.range(of: Data("KNOWN".utf8)) != nil { hasStore = true }
-            for mark in ["MARK", zone.zoneName] { XCTAssertNil(data.range(of: Data(mark.utf8)), "\(path) \(mark)") }
+        // None of them can be part of a name in the store itself, as "MARK"
+        // is of its columns.
+        func files(with mark: String, in folder: URL) throws -> [String] {
+            try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { (path: String) -> Bool in
+                (try? Data(contentsOf: folder.appending(path: path)))?.range(of: Data(mark.utf8)) != nil
+            }.sorted()
         }
-        XCTAssertTrue(hasStore, "The search finds what is there")
+        for mark in ["qxj7Friends draft", "qxj7FriendsPerson", zone.zoneName] {
+            XCTAssertNotEqual(try files(with: mark, in: folder), [], "\(mark) is on this Mac, so the search can find it")
+            XCTAssertEqual(try files(with: mark, in: backup), [], mark)
+        }
+        XCTAssertNotEqual(try files(with: "qxj7Known", in: backup), [], "The backup holds the library")
         // Nor in Time Machine or the iPhone's backup.
         let account: URL = SyncStateStore.accountFolder(root: journalRoot, accountID: "_anna")
         XCTAssertEqual(try account.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
