@@ -175,7 +175,6 @@ Settings/PrivacyPolicy.swift
 Sharing/ChapterPictureCopies.swift
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
-Sharing/CloudSyncEngine+FriendWords.swift
 Sharing/CloudSyncEngine+FriendZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
@@ -190,12 +189,7 @@ Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
-Sharing/FriendChapterCloud.swift
-Sharing/FriendChapterCloudSink.swift
-Sharing/FriendDoorCloudKit.swift
-Sharing/FriendLinkCloudKit.swift
 Sharing/FriendSavedPictures.swift
-Sharing/FriendWordsOffer.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift
 Sharing/NotificationCategories.swift

@@ -915,19 +915,6 @@ final class SharingController {
             .joined()
     }
 
-    /// For ``FriendWordsOffer``: every zone of the library, read now. Nil
-    /// while sharing is not running for the account that is signed in, or when
-    /// that changed on the way.
-    func readForFriendWords(_ keys: Set<SyncRecordKey>) async -> FriendWordsRead? {
-        guard FriendChapterFlag.isEnabled, let account = accounts?.currentAccountID, !isForeignAccount(account) else { return nil }
-        let engines = activeEngines
-        var zones: [FriendWordsRead.Zone] = []
-        for engine in engines { zones += await engine.readForFriendWords(keys) }
-        guard accounts?.currentAccountID == account, !isForeignAccount(account),
-              engines.map(ObjectIdentifier.init) == activeEngines.map(ObjectIdentifier.init) else { return nil }
-        return FriendWordsRead(zones: zones, isSharing: settings.role != nil)
-    }
-
     private var enforcesSingleAccount: Bool {
         #if !os(macOS)
         return true
@@ -2682,19 +2669,7 @@ final class SharingController {
         /// Any unrecognized, malformed, forged, or reserved zone name:
         /// refused before touching CloudKit or existing couple share state.
         case refusedUnknownZone(zoneName: String)
-        /// A link that belongs to a chapter shared with friends, or may belong
-        /// to one: `openFriendLink` got it. Nothing here changed.
-        case handedToFriends
     }
-
-    /// Opens the page for a friend chapter's link. Nil while there is none;
-    /// then such a link is refused like any unknown one.
-    @ObservationIgnored var openFriendLink: ((FriendChapterLink) -> Void)?
-
-    /// What `accept` hands on instead of refusing it. To somebody who isn't
-    /// in yet iCloud tells no zone name, so this comes before the routing by
-    /// name; `moments-shared` and circles never go this way.
-    nonisolated static func isForFriends(_ meaning: FriendLinkMeaning) -> Bool { meaning != .somethingElse }
 
     /// The partner opened an invitation link. Routes strictly by CloudKit zone
     /// name prefix so only `moments-shared` enters the couple-share path, while
@@ -2703,15 +2678,6 @@ final class SharingController {
     @discardableResult
     func accept(_ metadata: CKShare.Metadata) async -> AcceptRouteOutcome? {
         guard let cloud else { return nil }
-        // Only the link goes on: the page reads again what it says.
-        if FriendChapterFlag.isEnabled, let openFriendLink,
-           let link = metadata.share.url.flatMap({ FriendChapterLink(pasted: $0.absoluteString) }),
-           Self.isForFriends(FriendLinkCloudKit.meaning(
-               of: metadata, in: cloud.containerIdentifier, account: accounts?.currentAccountID ?? ""
-           )) {
-            openFriendLink(link)
-            return .handedToFriends
-        }
         return await routeAndAccept(
             IncomingInvitation(metadata),
             metadata: metadata,

@@ -939,7 +939,7 @@ public final class SyncCoordinator {
     /// On the owner's devices: the partner's words that stay here although
     /// they left the zone, or will (``wentWithWhatItIsAbout(_:)``). On disk,
     /// and kept by a restore: this may be the only copy there is.
-    private(set) var keptWords = Set<SyncRecordKey>()
+    private var keptWords = Set<SyncRecordKey>()
     /// Photos the zone has, or had, as the partner's while this person has the
     /// same file here as their own. What the partner wrote there goes by the
     /// partner's photo.

@@ -324,7 +324,7 @@ there, try two accounts in one region before reading it as a bug in Moments.
 6. He stops sharing: she is out, and the link is refused.
 7. Sharing again gives a different link, which works.
 
-The link needs the entitlement `com.apple.developer.icloud-extended-share-access` with `InProcessOneTimeLinks` in the build. A chapter for friends also needs its value `InProcessShareAccessRequests`: without it CloudKit ends the app when a share is told to take requests to join.
+The link needs the entitlement `com.apple.developer.icloud-extended-share-access` with `InProcessOneTimeLinks` in the build.
 A third account opening a link already used is not run (the lab has two accounts), nor is opening it from a chat app.
 
 ## Same-account Mac + iPhone (`own-zone-mac-iphone`)

@@ -60,7 +60,7 @@ enum CloudKitRecordCoding {
     /// except that when `currentAccountID` is provided, the current user's
     /// real record name and `CKCurrentUserDefaultName` are normalized to the
     /// same owner while other owners remain strictly isolated.
-    static func matchesZone(
+    private static func matchesZone(
         _ lhs: CKRecordZone.ID,
         _ rhs: CKRecordZone.ID,
         currentAccountID: String? = nil

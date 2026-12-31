@@ -4896,7 +4896,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return missing
     }
 
-    func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType), in slot: ZoneSlot) -> Bool {
+    private func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType), in slot: ZoneSlot) -> Bool {
         let name = deletion.id.recordName
         if slot.inFlight[name] != nil { return true }
         guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space),
@@ -4904,7 +4904,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return slot.coordinator.pending.pending(key)?.operation == .delete
     }
 
-    func isKnownAsIs(_ record: CKRecord, in slot: ZoneSlot) -> Bool {
+    private func isKnownAsIs(_ record: CKRecord, in slot: ZoneSlot) -> Bool {
         if slot.kind == .partnerShared, Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: slot.zoneID) {
             return false
         }

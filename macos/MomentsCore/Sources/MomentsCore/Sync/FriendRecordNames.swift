@@ -6,8 +6,6 @@ import Foundation
 /// photo they belong to.
 public enum FriendRecordName {
     public static let heading = "chapter1"
-    /// iCloud's own name for the share of a whole zone.
-    public static let share = "cloudkit.zoneshare"
 
     /// A chapter's record about one writer. The same account has another name
     /// in every chapter.

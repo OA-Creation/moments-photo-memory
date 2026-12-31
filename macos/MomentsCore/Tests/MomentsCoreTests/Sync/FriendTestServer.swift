@@ -99,12 +99,6 @@ final class FriendTestServer {
         putShare(members)
     }
 
-    /// Before its zone was made.
-    init(owner: String) {
-        self.owner = owner
-        isStopped = true
-    }
-
     // MARK: Requests
 
     /// The ticket is for `arrive`.
@@ -194,13 +188,8 @@ final class FriendTestServer {
     }
 
     private func putShare(_ members: Set<String>) {
-        var fields = records[Self.shareName]?.record.fields ?? [:]
-        fields.merge(Self.share(members, tag: nil).fields) { $1 }
-        putShare(fields)
-    }
-
-    private func putShare(_ fields: [String: SyncValue]) {
-        put(FriendStoredRecord(type: "cloudkit.share", name: Self.shareName, creator: owner, modifier: owner, created: nil, fields: fields))
+        put(FriendStoredRecord(type: "cloudkit.share", name: Self.shareName, creator: owner, modifier: owner, created: nil,
+                               fields: Self.share(members, tag: nil).fields))
     }
 
     private func mayWrite(_ account: String) -> Bool { account == owner || members.contains(account) }
@@ -208,39 +197,7 @@ final class FriendTestServer {
     /// Changes the share behind everybody's back, as another device would.
     func add(_ account: String) { putShare(members.union([account])) }
     func remove(_ account: String) { putShare(members.subtracting([account])) }
-
-    /// Deletes the zone. What is under way finds none when it lands.
-    func stop() {
-        isStopped = true
-        records = [:]
-    }
-
-    /// An empty zone, also under a name that was deleted. Nothing changes if
-    /// it is there.
-    func createZone() {
-        guard isStopped else { return }
-        isStopped = false
-        (records, deleted, log) = ([:], [], [])
-    }
-
-    var takesRequests: Bool { records[Self.shareName]?.record.fields["takesRequests"] != nil }
-
-    func allowRequests() {
-        guard var fields = records[Self.shareName]?.record.fields else { return }
-        fields["takesRequests"] = .string("yes")
-        putShare(fields)
-    }
-
-    /// Somebody asks with the link. The share changes with it.
-    func ask(_ account: String) {
-        guard takesRequests, !members.contains(account), var fields = records[Self.shareName]?.record.fields else { return }
-        fields["askers"] = .string(Self.names(fields["askers"]).union([account]).sorted().joined(separator: " "))
-        putShare(fields)
-    }
-
-    static func names(_ field: SyncValue?) -> Set<String> {
-        Set((field?.stringValue ?? "").split(separator: " ").map(String.init))
-    }
+    func stop() { isStopped = true }
 
     // MARK: Reading
 

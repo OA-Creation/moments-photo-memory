@@ -761,25 +761,6 @@ final class AcceptPrefixIsolationTests: XCTestCase {
 
     private let friendZone = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
 
-    /// Only what is or may be a friend chapter leaves the routing by name.
-    func testWhichLinksGoToThePageForFriends() {
-        func goes(_ zone: String, _ owner: String, _ standing: FriendLinkMeaning.Standing) -> Bool {
-            SharingController.isForFriends(
-                FriendLinkMeaning(zoneName: zone, ownerName: owner, standing: standing, isOtherApp: false, account: "01")
-            )
-        }
-        XCTAssertTrue(goes("", "", .none))
-        XCTAssertTrue(goes(friendZone, "02", .pending))
-        XCTAssertTrue(goes(friendZone.replacingOccurrences(of: "-v1-", with: "-v2-"), "02", .pending))
-        for name in ["moments-shared", "moments-circle-friends-42", "moments-circle-" + friendZone, "other"] {
-            for standing in [FriendLinkMeaning.Standing.none, .pending, .accepted] {
-                XCTAssertFalse(goes(name, "02", standing), name)
-            }
-        }
-        let controller = SharingController(phonePushOnly: false)
-        XCTAssertNil(controller.openFriendLink, "No page opens them yet")
-    }
-
     private func assertUnknownRefusal(_ name: String, on controller: SharingController, circles: Bool) async {
         let outcome = await controller.routeAndAccept(
             .init(zoneName: name, zoneOwnerName: "02", ownerAccountID: "02"),

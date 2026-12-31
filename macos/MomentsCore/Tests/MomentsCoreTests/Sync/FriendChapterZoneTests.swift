@@ -55,14 +55,6 @@ final class FriendChapterZoneTests: XCTestCase {
         }
     }
 
-    /// Measured (12-30): only so do the share and the records come back alike.
-    func testOnesOwnZoneIsAskedForByThePlaceholder() throws {
-        let own = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "_starter"))
-        XCTAssertEqual(own.cloudOwnerName, "__defaultOwner__")
-        let joined = try XCTUnwrap(FriendChapterZone(zoneName: own.zoneName, zoneOwnerName: "_starter", database: .sharedDatabase))
-        XCTAssertEqual(joined.cloudOwnerName, "_starter")
-    }
-
     func testOnlyCanonicalNamesRouteAndOtherVersionsCannotOpen() {
         XCTAssertEqual(CircleZoneDiscovery.routeInvitation(zoneName: current), .friendChapter(zoneName: current))
         for name in [future, "moments-friends-v12-" + uuid] {
