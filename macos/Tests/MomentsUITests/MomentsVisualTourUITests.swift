@@ -2059,7 +2059,78 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("06", "加入之前", "打开已同意的链接后没有出现说明")
         }
+        startChapterWithFriends()
         finish()
+    }
+
+    /// "Share with friends…" on a sample chapter, page after page.
+    private func startChapterWithFriends() {
+        openStart("plain")
+        if find("friends.start", timeout: 20) != nil {
+            settle(0.6)
+            shot("07", "和朋友共享：入口")
+        } else {
+            missing("07", "和朋友共享：入口", "自己的篇章右上角没有「和朋友共享…」")
+        }
+        control("friends.start")?.click()
+        if find("friends.start.photo", timeout: 20) != nil {
+            settle(1)
+            shot("08", "和朋友共享：挑照片和字")
+        } else {
+            missing("08", "和朋友共享：挑照片和字", "点了「和朋友共享…」没有出现照片")
+        }
+        if let link = control("friends.start.omissions", timeout: 5) {
+            link.click()
+            settle(0.6)
+            shot("09", "和朋友共享：没带进来的")
+            control("friends.start.omissions.close")?.click()
+        } else {
+            missing("09", "和朋友共享：没带进来的", "样例篇章里没有带不进来的东西")
+        }
+        control("friends.start.next")?.click()
+        if find("friends.start.name", timeout: 20) != nil {
+            settle(0.6)
+            shot("10", "和朋友共享：朋友会看到什么")
+        } else {
+            missing("10", "和朋友共享：朋友会看到什么", "点「下一步」没有出现名字")
+        }
+        control("friends.start.create")?.click()
+        if find("friends.start.link", timeout: 20) != nil {
+            settle(0.6)
+            shot("11", "和朋友共享：篇章做好了")
+        } else {
+            missing("11", "和朋友共享：篇章做好了", "没有出现链接")
+        }
+        openStart("asks")
+        control("friends.start")?.click()
+        settle(1)
+        shot("12", "和朋友共享：这里的字都是你写的吗")
+        openStart("slow")
+        control("friends.start")?.click()
+        control("friends.start.next", timeout: 20)?.click()
+        if find("friends.start.preparing", timeout: 20) != nil {
+            settle(0.6)
+            shot("13", "和朋友共享：正在准备照片")
+        } else {
+            missing("13", "和朋友共享：正在准备照片", "点「下一步」没有出现进度")
+        }
+        openStart("unknown")
+        control("friends.start")?.click()
+        control("friends.start.next", timeout: 20)?.click()
+        control("friends.start.create", timeout: 20)?.click()
+        if find("friends.start.trouble", timeout: 20) != nil {
+            settle(0.6)
+            shot("14", "和朋友共享：不知道有没有加进去")
+        } else {
+            missing("14", "和朋友共享：不知道有没有加进去", "没有出现说明")
+        }
+    }
+
+    private func openStart(_ state: String) {
+        app.terminate()
+        launch(["-MomentsFriendDemo", "empty", "-MomentsFriendStartDemo", state])
+        find("sidebar.trips")?.click()
+        control("trips.card.journeyA", timeout: 20)?.click()
     }
 
     /// The section stands under the own chapters; the shelf builds only what

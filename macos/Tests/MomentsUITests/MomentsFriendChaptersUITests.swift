@@ -77,4 +77,121 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         for _ in 0 ..< 12 where !element("friends.card").exists { expect("trips.shelf").scroll(byDeltaX: 0, deltaY: -600) }
         expect("friends.card")
     }
+
+    // MARK: Starting a chapter
+
+    private func openStart(_ state: String) {
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+            "-MomentsFriendDemo", "empty", "-MomentsFriendStartDemo", state,
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
+        expect("sidebar.trips").click()
+        expect("trips.card.journeyA").click()
+        expect("friends.start").click()
+    }
+
+    /// The first photo.
+    private func expectNotTicked() {
+        let photo: XCUIElement = expect("friends.start.photo")
+        let isOff = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "未选择"), object: photo)
+        XCTAssertEqual(XCTWaiter.wait(for: [isOff], timeout: timeout), .completed, "The photo is still ticked")
+    }
+
+    private func expectGone(_ identifier: String) {
+        XCTAssertTrue(element(identifier).waitForNonExistence(timeout: timeout), "\(identifier) is still there")
+    }
+
+    func testWithoutTheSwitchAChapterHasNoFriendsButton() {
+        open(nil)
+        expect("trips.card.journeyA").click()
+        expect("trips.more")
+        XCTAssertFalse(element("friends.start").exists)
+    }
+
+    /// m01 to m06: choose, what stays out, name and size, create, the link.
+    func testStartingAChapter() {
+        openStart("plain")
+        let next: XCUIElement = expect("friends.start.next")
+        let counts: XCUIElement = expect("friends.start.counts")
+        let before: String = counts.label + String(describing: counts.value)
+        let photo: XCUIElement = expect("friends.start.photo")
+        XCTAssertEqual(photo.value as? String, "已选择", "Photos are ticked at the start")
+        photo.click()
+        expectNotTicked()
+        XCTAssertNotEqual(counts.label + String(describing: counts.value), before)
+        next.click()
+        let name: XCUIElement = expect("friends.start.name")
+        XCTAssertFalse((name.value as? String ?? "").isEmpty, "The chapter's own name is there")
+        expect("friends.start.fact.what")
+        expect("friends.start.fact.size")
+        expect("friends.start.back").click()
+        expectNotTicked()
+        expect("friends.start.next").click()
+        expect("friends.start.create").click()
+        expect("friends.start.link")
+        expect("friends.start.send")
+        expect("friends.start.later").click()
+        expectGone("friends.start.sheet")
+    }
+
+    /// m16: the question first, and nothing ticked when not all is theirs.
+    func testWhoseWordsIsAskedFirst() {
+        openStart("asks")
+        let notAll: XCUIElement = app.buttons["不全是"].firstMatch
+        XCTAssertTrue(notAll.waitForExistence(timeout: timeout), "The question didn't come")
+        XCTAssertFalse(element("friends.start.photo").exists, "Photos and words show before the answer")
+        notAll.click()
+        expectNotTicked()
+        XCTAssertFalse(element("friends.start.word").exists)
+        XCTAssertFalse(expect("friends.start.next").isEnabled)
+        expect("friends.start.cancel").click()
+        expectGone("friends.start.sheet")
+    }
+
+    func testCancellingWhilePreparingGoesBack() {
+        openStart("slow")
+        expect("friends.start.next").click()
+        expect("friends.start.preparing")
+        expect("friends.start.cancel").click()
+        expect("friends.start.photo")
+    }
+
+    /// What isn't known isn't called sent or lost, and nothing goes on alone.
+    func testNoAnswerOffersOnlyToLook() {
+        openStart("unknown")
+        expect("friends.start.next").click()
+        expect("friends.start.create").click()
+        expect("friends.start.trouble")
+        XCTAssertFalse(element("friends.start.removeEmpty").exists)
+        expect("friends.start.again").click()
+        expect("friends.start.trouble")
+        expect("friends.start.again").click()
+        expect("friends.start.link")
+    }
+
+    func testAnUnfinishedStartCanBeTakenAway() {
+        openStart("unfinished")
+        expect("friends.start.next").click()
+        expect("friends.start.create").click()
+        expect("friends.start.trouble")
+        expect("friends.start.removeEmpty").click()
+        expectGone("friends.start.sheet")
+    }
+
+    func testMorePhotosWaitForAnotherClick() {
+        openStart("rounds")
+        expect("friends.start.next").click()
+        expect("friends.start.left")
+        expect("friends.start.create").click()
+        expect("friends.start.link")
+        expect("friends.start.more").click()
+        expect("friends.start.create")
+        XCTAssertFalse(element("friends.start.name").exists, "The name can't change any more")
+        expect("friends.start.back").click()
+        expect("friends.start.link")
+    }
 }
