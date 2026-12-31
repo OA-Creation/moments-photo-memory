@@ -187,4 +187,298 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(flow.choice.chosenWords.map(\.text), ["About all of it", "Second, better"])
         assertNothingWasSent()
     }
+
+    func testAChangeWhileTheChapterIsMadeLeavesItEmpty() async throws {
+        for hasWords in [true, false] {
+            texts = hasWords ? ["p1": "First"] : [:]
+            var asked = 0
+            whileAsked = {
+                asked += 1
+                if asked == 2 { self.texts["p3"] = "New" }
+            }
+            let flow = await confirmed()
+            await flow.create()
+            XCTAssertEqual(flow.page, .choose)
+            XCTAssertTrue(flow.stands)
+            XCTAssertEqual(cloud.sent.count, 0)
+            flow.cancel()
+            XCTAssertEqual(flow.page, .notAdded, "An empty chapter isn't left without a word")
+            XCTAssertFalse(flow.isDone)
+            await flow.remove()
+            XCTAssertTrue(flow.isDone)
+            XCTAssertTrue(server.isStopped)
+        }
+    }
+
+    // MARK: Rounds
+
+    func testMoreThanOneStepHoldsWaitsForThePersonEachTime() async throws {
+        photos = (1...130).map { "p\($0)" }
+        texts = ["p1": "Same", "p61": "Same", "c": "Start"]
+        let flow = await confirmed()
+        XCTAssertEqual(flow.round?.photos.count, 60)
+        XCTAssertEqual(flow.round?.words, ["w-p1", "w-c"])
+        await flow.create()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(flow.left, 70)
+        XCTAssertEqual(cloud.sent.count, 1)
+        XCTAssertEqual(prepared.count, 1, "Nothing goes on by itself")
+        XCTAssertFalse(flow.mayRemove)
+
+        await flow.addMore()
+        XCTAssertEqual(flow.page, .confirm)
+        XCTAssertEqual(flow.left, 10)
+        flow.back()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(flow.left, 70)
+        await flow.addMore()
+        await flow.create()
+        await flow.addMore()
+        await flow.create()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(flow.left, 0)
+        XCTAssertEqual(chapters.count, 1)
+        let chapter = try await reading()
+        XCTAssertEqual(chapter.photos.count, 130)
+        XCTAssertEqual(chapter.entries.map(\.text).sorted(), ["Same", "Same", "Start"])
+    }
+
+    func testAPhotoThatCannotBeLoadedStaysOutAndIsNamed() async throws {
+        size = { $0 == "p1" ? nil : 1_000 }
+        let flow = await confirmed()
+        XCTAssertEqual(flow.choice.failed, ["p1"])
+        XCTAssertEqual(flow.round?.photos, ["p2", "p3"])
+        XCTAssertEqual(flow.round?.words, ["w-c", "w-p2"], "Its words don't go without it")
+        await flow.create()
+        XCTAssertEqual(flow.left, 1)
+        await flow.addMore()
+        XCTAssertEqual(flow.page, .ready)
+        size = { _ in 1_000 }
+        await flow.addMore()
+        XCTAssertEqual(flow.choice.failed, [])
+        await flow.create()
+        let chapter = try await reading()
+        XCTAssertEqual(chapter.photos.count, 3)
+        XCTAssertEqual(chapter.entries.count, 3)
+    }
+
+    // MARK: Calling it off
+
+    func testCancelWhilePreparingGoesBackAndSendsNothing() async {
+        let flow = flow()
+        await flow.begin()
+        whilePreparing = {
+            XCTAssertEqual(flow.page, .preparing(done: 0, total: 3))
+            flow.cancel()
+        }
+        await flow.next()
+        XCTAssertEqual(flow.page, .choose)
+        XCTAssertFalse(flow.isDone)
+        flow.cancel()
+        XCTAssertTrue(flow.isDone)
+        assertNothingWasSent()
+    }
+
+    func testClosingThePageStopsWhatWasNotSent() async {
+        let flow = await confirmed()
+        whileAsked = { flow.close() }
+        await flow.create()
+        assertNothingWasSent()
+        await flow.create()
+        assertNothingWasSent()
+    }
+
+    func testCancelAfterTheChapterWasMadeSaysSoAndCanGoOnInIt() async throws {
+        let flow = await confirmed()
+        var asked = 0
+        whileAsked = {
+            asked += 1
+            if asked == 2 { flow.cancel() }
+        }
+        await flow.create()
+        XCTAssertEqual(flow.page, .notAdded)
+        XCTAssertTrue(flow.mayRemove)
+        XCTAssertEqual(cloud.sent.count, 0)
+        flow.tryAgain()
+        XCTAssertEqual(flow.page, .confirm)
+        await flow.create()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(chapters.count, 1)
+        XCTAssertEqual(server.contents.count, 9)
+    }
+
+    // MARK: iCloud doesn't answer, or says no
+
+    func testAnUnansweredSetupOffersLookAndRemove() async {
+        cloud.deliveries = [.answerLost]
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .unfinished)
+        XCTAssertEqual(interrupted().map(\.isEmpty), [true])
+        let steps = cloud.steps
+        await flow.check()
+        XCTAssertEqual(flow.page, .unfinished)
+        XCTAssertEqual(cloud.steps, steps, "Looking sends nothing")
+        await flow.remove()
+        XCTAssertTrue(flow.isDone)
+        XCTAssertEqual(interrupted(), [])
+    }
+
+    func testASetupThatStandsAfterAllWaitsForThePerson() async {
+        cloud.deliveries = [.now, .now, .answerLost]
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .unfinished)
+        await flow.check()
+        XCTAssertEqual(flow.page, .confirm)
+        XCTAssertTrue(flow.stands)
+        XCTAssertEqual(cloud.sent.count, 0)
+        await flow.create()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(chapters.count, 1)
+    }
+
+    func testAnUnansweredPostIsNotCalledSentOrLost() async throws {
+        cloud.deliveries = [.now, .now, .now, .answerLost]
+        cloud.meanwhile = { if self.cloud.sent.count == 2 { self.server.isReachable = false } }
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.hasLanded)
+        XCTAssertEqual(interrupted().map(\.isEmpty), [false])
+        await flow.check()
+        XCTAssertEqual(flow.page, .notKnown)
+        server.isReachable = true
+        await flow.check()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(cloud.sent.count, 2, "The post once, and what settles it")
+        let chapter = try await reading()
+        XCTAssertEqual(chapter.photos.count, 3)
+    }
+
+    /// Nobody knows whether something of the person's is in it by now.
+    func testTheChapterIsNotTakenAwayWhileThePostIsNotKnown() async {
+        cloud.deliveries = [.now, .now, .now, .never]
+        cloud.meanwhile = { if self.cloud.sent.count == 2 { self.server.isReachable = false } }
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.mayRemove)
+        let steps = cloud.steps
+        await flow.remove()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.isRemoving)
+        XCTAssertFalse(flow.isDone)
+        XCTAssertEqual(cloud.steps, steps, "Nothing was asked of iCloud")
+        server.isReachable = true
+        XCTAssertFalse(server.isStopped)
+        await flow.check()
+        XCTAssertEqual(flow.page, .notAdded)
+        XCTAssertTrue(flow.mayRemove, "The look has shown that nothing is in it")
+        await flow.remove()
+        XCTAssertTrue(flow.isDone)
+        XCTAssertTrue(server.isStopped)
+    }
+
+    func testARefusedPostLeavesTheWayOpen() async {
+        let flow = await confirmed()
+        cloud.answering = { _ in FriendAnswer(records: [:], whole: .storageFull) }
+        cloud.deliveries = [.now, .now, .now, .never]
+        await flow.create()
+        XCTAssertNotEqual(flow.page, .ready)
+        XCTAssertEqual(flow.trouble, .storageFull)
+        XCTAssertEqual(server.contents.count, 3)
+    }
+
+    func testAnotherAccountMakesNothing() async {
+        cloud.me = "_other"
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .notAdded)
+        XCTAssertFalse(flow.stands)
+        assertNothingWasSent()
+    }
+
+    private func interrupted() -> [FriendInterruptedStart] {
+        ((try? journal.contents()).map { FriendInterruptedStart.all(in: $0) }) ?? []
+    }
+
+    // MARK: What the first review found
+
+    func testALaterReadThatFailsLosesNothingThatWasChosen() async {
+        photos = (1...70).map { "p\($0)" }
+        let flow = await confirmed()
+        await flow.create()
+        await flow.addMore()
+        isReadable = false
+        await flow.create()
+        XCTAssertEqual(flow.page, .unread)
+        flow.cancel()
+        XCTAssertEqual(flow.page, .ready)
+        XCTAssertEqual(flow.left, 10)
+        isReadable = true
+        await flow.addMore()
+        await flow.create()
+        XCTAssertEqual(flow.left, 0)
+    }
+
+    func testAFailedReadAfterTheChapterWasMadeLeadsBackToTheChoice() async {
+        let flow = await confirmed()
+        var asked = 0
+        whileAsked = {
+            asked += 1
+            if asked == 2 { self.isReadable = false }
+        }
+        await flow.create()
+        XCTAssertEqual(flow.page, .unread)
+        flow.cancel()
+        XCTAssertEqual(flow.page, .notAdded)
+        flow.tryAgain()
+        XCTAssertEqual(flow.page, .choose)
+        XCTAssertEqual(flow.choice.chosenPhotos, ["p1", "p2", "p3"])
+        XCTAssertTrue(flow.mayGoOn)
+    }
+
+    func testNothingAddedIsOnlySaidWhileItIsCertain() async {
+        let flow = await confirmed()
+        XCTAssertTrue(flow.isNothingThere)
+        await flow.create()
+        XCTAssertFalse(flow.isNothingThere)
+    }
+
+    func testAFailedReadIsNoChange() async {
+        let flow = await confirmed()
+        isReadable = false
+        await flow.create()
+        XCTAssertFalse(flow.hasNewWords)
+        isReadable = true
+        await flow.read()
+        XCTAssertEqual(flow.page, .choose)
+        XCTAssertFalse(flow.hasNewWords, "Every word is the same")
+    }
+
+    func testARemovalWithoutAnAnswerIsNeverLeftWithoutAWord() async {
+        for arrives in [true, false] {
+            let flow = await confirmed()
+            var asked = 0
+            whileAsked = {
+                asked += 1
+                if asked == 2 { flow.cancel() }
+            }
+            await flow.create()
+            XCTAssertEqual(flow.page, .notAdded)
+            cloud.deliveries = [arrives ? .answerLost : .never]
+            await flow.remove()
+            XCTAssertEqual(flow.page, .unfinished)
+            XCTAssertFalse(flow.isDone)
+            await flow.check()
+            XCTAssertEqual(flow.page, .unfinished, "Looking finds no note of it")
+            XCTAssertFalse(flow.isDone)
+            flow.tryAgain()
+            XCTAssertEqual(flow.page, .unfinished, "Nothing goes into a chapter that may still vanish")
+            await flow.remove()
+            XCTAssertTrue(flow.isDone)
+            XCTAssertTrue(server.isStopped)
+        }
+    }
 }
