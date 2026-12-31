@@ -26,13 +26,15 @@ public enum FriendEntry: Equatable, Sendable {
 @MainActor
 public final class FriendEntering<Cloud: FriendLinkCloud, Source: FriendChapterSource> {
     public let account: String
+    private let journal: FriendJournal
     private let cloud: Cloud
     private let source: (FriendChapterZone) -> Source
     public private(set) var isOpen = true
 
-    /// - Parameter account: the verified account.
-    public init(account: String, cloud: Cloud, source: @escaping (FriendChapterZone) -> Source) {
+    /// - Parameter account: the verified account that `journal` was opened for.
+    public init(account: String, journal: FriendJournal, cloud: Cloud, source: @escaping (FriendChapterZone) -> Source) {
         self.account = account
+        self.journal = journal
         self.cloud = cloud
         self.source = source
     }
@@ -45,12 +47,20 @@ public final class FriendEntering<Cloud: FriendLinkCloud, Source: FriendChapterS
         await speaking { try await entry(try await look(at: link).meaning) }
     }
 
-    /// Goes in, after the person said so, if they may.
+    /// Goes in, after the person said so, if they may. Then ask
+    /// `FriendDeparture.standing` whether something of an earlier stay comes
+    /// first.
     public func accept(_ link: FriendChapterLink) async -> FriendEntry {
         await speaking {
             let told = try await look(at: link)
             guard case .invited(let zone) = told.meaning else { return try await entry(told.meaning) }
             try Task.checkCancellation()
+            // First, so that the question isn't lost if the app ends here. An
+            // older wish to leave is over: they are out, and want in.
+            let before = try journal.contents().actions.filter {
+                [.enter, .leave, .comeBack].contains($0.kind) && $0.zone == zone && $0.person == account
+            }
+            try journal.begin(FriendAction(.enter, in: zone, person: account), insteadOf: before)
             var why: FriendSendTrouble?
             do { try await cloud.accept(told.invitation) } catch { why = FriendSendTrouble(error) }
             // Lost or not, the link says whether it worked.

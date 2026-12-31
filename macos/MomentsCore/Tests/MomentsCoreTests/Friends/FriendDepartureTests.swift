@@ -202,6 +202,12 @@ final class FriendDepartureTests: XCTestCase {
                 if case .done = first {} else {
                     guard case .notKnown = first else { return XCTFail("\(first) \(step)") }
                     var outcome = try await finish(anna)
+                    // Nothing had happened yet: an old wish isn't sent again.
+                    if (delivery, step) == (.never, 0) {
+                        XCTAssertEqual(outcome, .changed)
+                        XCTAssertEqual(photos(of: anna).count, 2)
+                        outcome = try await leave(anna)
+                    }
                     // With the record closed it can't tell whether they came
                     // back, so they are asked once more.
                     if (delivery, step) == (.answerLost, 2) || (delivery, step) == (.never, 3) {
@@ -293,7 +299,7 @@ final class FriendDepartureTests: XCTestCase {
         XCTAssertEqual(offline, .notKnown(.asked, why: .wait(seconds: 0)))
         server.isReachable = true
         open(anna)
-        clouds[anna]!.meanwhile = { [journals, anna] in journals[anna]?.close() }
+        clouds[anna]!.beforePage = { [journals, anna] in journals[anna]?.close() }
         let outcome = await departure(anna).finish(try XCTUnwrap(unfinished(anna).first))
         XCTAssertEqual(outcome, .outdated)
         XCTAssertEqual(photos(of: anna).count, 1)

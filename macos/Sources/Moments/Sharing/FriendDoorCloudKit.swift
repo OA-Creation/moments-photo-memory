@@ -42,7 +42,8 @@ struct FriendDoorCloudKit: FriendDoorCloud {
                 members: Self.guests(in: share).enumerated().map { (index: Int, person: CKShare.Participant) -> FriendMember in
                     FriendMember(
                         id: index, account: Self.accountName(person.userIdentity, me: account), name: Self.name(person.userIdentity),
-                        isIn: person.acceptanceStatus == .accepted
+                        // Unknown isn't out: nobody loses photos for it.
+                        isIn: ![.pending, .removed].contains(person.acceptanceStatus)
                     )
                 }
             )
