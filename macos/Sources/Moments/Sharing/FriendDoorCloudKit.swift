@@ -87,9 +87,9 @@ struct FriendDoorCloudKit: FriendDoorCloud {
         return [share]
     }
 
-    func request(_ saves: [FriendSave]) throws -> [CKRecord] { try sink.request(saves) }
+    func request(_ saves: [FriendSave]) throws -> [CKRecord] { try sink.request(saves, deleting: []).saves }
 
-    func send(_ request: [CKRecord]) async -> FriendAnswer { await sink.send(request) }
+    func send(_ request: [CKRecord]) async -> FriendAnswer { await sink.send(.init(saves: request)) }
 
     /// The share is the very one the asker was read from.
     @available(macOS 26.0, iOS 26.0, *)

@@ -46,14 +46,21 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
         return FriendReadPage(items: items, deleted: page.deleted, members: nil, token: page.token, moreComing: page.moreComing)
     }
 
+    /// Deletions stand in a request under this type.
+    static let deletion = "deleted"
+
+    func request(_ saves: [FriendSave], deleting names: [String]) throws -> [FriendSave] {
+        saves + names.map { FriendSave(type: Self.deletion, name: $0, systemFields: nil, fields: [:]) }
+    }
+
     func request(_ saves: [FriendSave]) throws -> [FriendSave] { saves }
 
     func send(_ saves: [FriendSave]) async -> FriendAnswer {
         sent.append(saves)
-        let result = server.send(.init(sender: me, saves: saves.map { save in
+        let result = server.send(.init(sender: me, saves: saves.filter { $0.type != Self.deletion }.map { save in
             .init(type: save.type, name: save.name, tag: save.systemFields.flatMap { Int(String(decoding: $0, as: UTF8.self)) },
                   fields: save.fields)
-        }), deliveries.isEmpty ? .now : deliveries.removeFirst())
+        }, deletes: saves.filter { $0.type == Self.deletion }.map(\.name)), deliveries.isEmpty ? .now : deliveries.removeFirst())
         tickets.append(result.ticket)
         var answer = FriendAnswer(records: [:], whole: nil)
         switch result.answer {

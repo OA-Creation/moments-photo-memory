@@ -148,6 +148,7 @@ public enum FriendSendTrouble: Error, Equatable, Sendable {
 /// every record in it was refused, so only the records count.
 public struct FriendAnswer: Equatable, Sendable {
     public enum Record: Equatable, Sendable {
+        /// Saved, or deleted, as asked.
         case saved
         case refused(FriendSendTrouble)
     }
@@ -179,12 +180,17 @@ public protocol FriendChapterSink {
 
     /// Makes the whole request before anything is noted or sent. Throws if a
     /// picture is missing or an old version can't be understood; it never
-    /// makes a new record instead.
-    func request(_ saves: [FriendSave]) throws -> Request
+    /// makes a new record instead. `names` are deleted in it, whatever their
+    /// version is by then.
+    func request(_ saves: [FriendSave], deleting names: [String]) throws -> Request
 
     /// Sends it once, all or nothing, each record only over the version it
     /// quotes.
     func send(_ request: Request) async -> FriendAnswer
+}
+
+extension FriendChapterSink {
+    func request(_ saves: [FriendSave]) throws -> Request { try request(saves, deleting: []) }
 }
 
 /// What became of a post.
