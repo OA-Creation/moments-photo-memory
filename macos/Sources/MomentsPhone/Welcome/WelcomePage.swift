@@ -105,6 +105,9 @@ struct WelcomePage: View {
 /// personal chapters sync automatically from the Mac on the same iCloud
 /// account alongside partner invite links.
 struct NoSharedChaptersView: View {
+    /// On the Chapters page: whoever has no chapter yet can still join a
+    /// friend's.
+    var showsFriends = false
     @Environment(PhoneStatus.self) private var status: PhoneStatus?
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
 
@@ -165,6 +168,10 @@ struct NoSharedChaptersView: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 24)
+                        if showsFriends, FriendChaptersHost.shared.isShown {
+                            FriendChaptersSection()
+                                .padding(.bottom, 32)
+                        }
                     }
                     .padding(.horizontal, PhoneMetrics.textInset)
                     .frame(maxWidth: .infinity, minHeight: proxy.size.height)
