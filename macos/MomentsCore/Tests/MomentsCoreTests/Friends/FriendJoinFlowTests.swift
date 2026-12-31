@@ -105,6 +105,7 @@ final class FriendJoinFlowTests: XCTestCase {
     }
 
     /// Waits like a slow lookup, until the test lets it go.
+    @MainActor
     private final class Gate {
         private var waiting: [CheckedContinuation<Void, Never>] = []
         private var isOpen = false
