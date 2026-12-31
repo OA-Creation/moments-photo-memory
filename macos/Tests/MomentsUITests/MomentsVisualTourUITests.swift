@@ -2424,7 +2424,16 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         app.terminate()
         launch(["-MomentsFriendDemo", "empty", "-MomentsFriendStartDemo", "interrupted"])
-        friendShelf("45", "和朋友共享：没做完的两张卡", when: "friends.start.unknown")
+        find("sidebar.trips")?.click()
+        if let shelf = find("trips.shelf", timeout: 20) {
+            for _ in 0 ..< 12 where find("friends.start.unknown", timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }
+        }
+        if find("friends.start.unknown") != nil {
+            settle(0.6)
+            shot("45", "和朋友共享：没做完的两张卡")
+        } else {
+            missing("45", "和朋友共享：没做完的两张卡", "「和朋友的篇章」下面没有这两张卡")
+        }
     }
 
     private func openStart(_ state: String) {

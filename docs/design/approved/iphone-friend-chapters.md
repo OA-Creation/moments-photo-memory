@@ -3,9 +3,10 @@
 maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择，没有提别的意见，也没有单独写一句外观可以。
 四个选择：照片按拍摄时间排；以前写的字一开始都勾上；退出时「也删掉我写的字」一开始关着；名字用「和朋友的篇章」「用链接加入」「从我的篇章里带」「我写过的字」。
 后来改过的页，maple 2026-12-30 看过同意。
+样稿图名字以 28、29、33 开头的，是 maple 2026-12-31 对后来补画的 20 处一起答的「都按推荐」（总协调的聊天，cmsg_015tdHUkRYFe7z8So3mFxjbr7p27PArjWtamkKdVPQTSbq）。
 样稿图在 `/mnt/project-files/design/approved-mockups/friend-chapters/`，`zh`、`en`、`de` 三种文字各一套；全部文字在同一处的 `texts.json`。
 图里的人、照片和字都是编的。
-真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`people-approved`、`left-list`。
+真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`left-list`。
 实测过了、样子没变才做；要变的，改好先给 maple 看。
 截图看不出、但一样要做到的：移除别人的字，只有开始篇章的人能做；没加进去的字不会自己重发；照片点了才存；名单里少了人，不自己移除照片。
 Mac 的清单在 `docs/design/approved/mac-friend-chapters.md`。
@@ -20,11 +21,10 @@ Mac 的清单在 `docs/design/approved/mac-friend-chapters.md`。
 | iphone-friend-chapters.join-link-wrong | 用链接加入 · 链接不对 | 格子下写「这不是篇章链接」和「请朋友从 Moments 里再复制一次」；按钮变淡 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p06.jpg | 13-08 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
 | iphone-friend-chapters.asked | 申请之后 | 卡片写哪天申请的，不写「等待同意」；写明看不出有没有拒绝；「看看同意了没有」「再申请一次」「不再显示」三个都看得见 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p03.jpg | 13-04 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
 | iphone-friend-chapters.asked-unknown | 申请 · 不知道发出去没有 | 卡片写「不知道申请发出去没有」，「看一下」和「再申请一次」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p43.jpg | 13-05 | — 只有样子，发版前看截图 |
-| iphone-friend-chapters.accepted | 同意以后，再打开链接 | 写谁同意了、能做什么、里面的人看得到什么、照片不会自己进「时刻」；按钮「加入」，下面「以后再说」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p04.jpg | 13-09 | `MomentsPhoneUITests/FriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
+| iphone-friend-chapters.accepted | 同意以后，再打开链接 | 标题「加入这个篇章？」；写能做什么、里面的人看得到什么、照片不会自己进「时刻」；按钮「加入」，下面「以后再说」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p1.jpg | 13-09 | `MomentsPhoneUITests/FriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
 | iphone-friend-chapters.list | 篇章页 · 有朋友的篇章 | 「和朋友的篇章」下一张卡片：封面、名字、照片数、人数和小脸；下面一行「用链接加入…」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p05.jpg | 13-10 | `MomentsPhoneUITests/FriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
 | iphone-friend-chapters.list-request | 篇章页 · 有人想加入 | 同一张卡片上多一个标记「有人想加入」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p07.jpg | 13-03 | — 只有样子，发版前看截图 |
 | iphone-friend-chapters.people-request | 篇章里的人 · 有人想加入 | 想加入的人排最上面，有名字和邮箱或电话，「不同意」「同意」并排；一句提醒先确认认识；下面是已经在里面的人 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p08.jpg | 13-33 | `MomentsPhoneUITests/FriendPeopleUITests/testLettingSomebodyIn` |
-| iphone-friend-chapters.people-approved | 篇章里的人 · 同意了还没进来 | 「已经同意的人」单独一块，写还没进来、请对方再打开一次链接 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p42.jpg | 13-36 | `MomentsPhoneUITests/FriendPeopleUITests/testNothingIsSaidThatIsNotKnown` |
 | iphone-friend-chapters.read | 打开篇章 | 封面写日期范围、天数、照片数和谁开始的；「写几句…」「加照片…」「从我的篇章里带…」三个按钮都看得见；照片按拍摄的日子排，日期是标题，右边写几张 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p09.jpg | 13-11 | `MomentsPhoneUITests/FriendChaptersUITests/testReadingAChapter`、`MomentsPhoneUITests/FriendWritingUITests/testWritingAboutTheChapter` |
 | iphone-friend-chapters.talk | 照片和大家写的字 | 照片下一行小字：几点拍的、谁加的；再下面是大家写的字，有小脸和名字，自己的字右边有铅笔；最后「写几句…」。不同人拍的按时间排在一起 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p10.jpg | 13-12 | `MomentsPhoneUITests/FriendChaptersUITests/testReadingAChapter`、`MomentsPhoneUITests/FriendWritingUITests/testWritingUnderAPhotoThenChangingAndDeleting` |
 | iphone-friend-chapters.no-date | 没有日期的照片 | 篇章最后一块，标题「没有日期」和张数；照片下只写谁加的 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p48.jpg | 13-13 | `MomentsPhoneUITests/FriendChaptersUITests/testReadingAChapter` |
@@ -67,3 +67,12 @@ Mac 的清单在 `docs/design/approved/mac-friend-chapters.md`。
 | iphone-friend-chapters.photo-removed-dark | 照片已移除 · 深色 | 和浅色同样的内容 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/d2.jpg | 13-14 | `MomentsPhoneUITests/FriendChaptersUITests/testReadingAChapter` |
 | iphone-friend-chapters.people-request-dark | 有人想加入 · 深色 | 和浅色同样的内容 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/d3.jpg | 13-33 | `MomentsPhoneUITests/FriendPeopleUITests/testLettingSomebodyIn` |
 | iphone-friend-chapters.bring-dark | 从我的篇章里带 · 深色 | 和浅色同样的内容 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/d4.jpg | 13-50 | `MomentsPhoneUITests/FriendBringUITests/testBringingWordsAndPhotos` |
+| iphone-friend-chapters.asked-looked | 申请之后 · 看过了 | 卡片下面写现在还没有看到同意，也说明看不出有没有拒绝；只有读完整了才这样写 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p2.jpg | 13-36 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
+| iphone-friend-chapters.join-link-closed | 用链接加入 · 链接打不开 | 格子下写「这个链接打不开了」和可以怎么做 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p3.jpg | 13-55 | `MomentsPhoneUITests/FriendChaptersUITests/testLinksThatDontOpen` |
+| iphone-friend-chapters.join-link-newer | 用链接加入 · 要先更新 | 格子下写「先更新 Moments，再加入」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p4.jpg | 13-56 | `MomentsPhoneUITests/FriendChaptersUITests/testLinksThatDontOpen` |
+| iphone-friend-chapters.offline-earlier | 没联网 · 上次看是前几天 | 写的是哪一天看到的样子，不写成今天 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p6.jpg | 13-57 | `MomentsPhoneUITests/FriendChaptersUITests/testOffline` |
+| iphone-friend-chapters.leave-no-photos | 退出前 · 没有加过照片 | 不提照片；字会留下、以后不能再改 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p7b.jpg | — 和「退出前」同一页，只少一句 | `MomentsTests/FriendChaptersHostTests/testLeavingSaysNothingOfPhotosWithoutAny` |
+| iphone-friend-chapters.nameless | 读不到名字的朋友 | 写「一位朋友」，小脸是一个人形 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-p8.jpg | 13-58 | `MomentsPhoneUITests/FriendChaptersUITests/testNoNameAndANewerApp` |
+| iphone-friend-chapters.words-to-start | 字没有加进去 · 照片没了 | 没有「再试一次」和铅笔，改成「不放在照片下面，写在篇章开头」；点了才加，只加一次 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-p1.jpg | 13-59 | `MomentsPhoneUITests/FriendWritingUITests/testWordsWithoutTheirPhotoGoToTheStart` |
+| iphone-friend-chapters.write-full | 写几句 · 开始的人 iCloud 满了 | 格子下一块带感叹号的说明：谁的空间满了、要等对方腾出空间、字还在这里；「再试一次」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-p2.jpg | 13-26 | `MomentsPhoneUITests/FriendWritingUITests/testTheStartersICloudIsFull` |
+| iphone-friend-chapters.remove-unknown | 不知道有没有移除 | 写照片可能还在篇章里、联网后再试一次；「取消」「再试一次」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-p3.jpg | 13-60 | `MomentsPhoneUITests/FriendWritingUITests/testAPhotoThatMayNotHaveBeenRemoved` |

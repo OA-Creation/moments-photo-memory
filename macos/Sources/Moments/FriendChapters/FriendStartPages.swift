@@ -294,7 +294,7 @@ struct FriendStartOmissionsSheet: View {
         }
         if omissions.privateTexts > 0 {
             facts.append(.init(
-                id: "private", symbol: "eye.slash", title: String(localized: "\(omissions.privateTexts) private texts", table: "Friends"),
+                id: "private", symbol: "pencil", title: String(localized: "\(omissions.privateTexts) private texts", table: "Friends"),
                 detail: String(localized: "Private words are never shown to friends.", table: "Friends")
             ))
         }

@@ -3,9 +3,10 @@
 maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择，没有提别的意见，也没有单独写一句外观可以。
 四个选择：照片按拍摄时间排；以前写的字一开始都勾上；退出时「也删掉我写的字」一开始关着；名字用「和朋友的篇章」「用链接加入」「从我的篇章里带」「我写过的字」。
 后来改过的页，maple 2026-12-30 看过同意。
+样稿图名字以 28、29、33 开头的，是 maple 2026-12-31 对后来补画的 20 处一起答的「都按推荐」（总协调的聊天，cmsg_015tdHUkRYFe7z8So3mFxjbr7p27PArjWtamkKdVPQTSbq）。
 样稿图在 `/mnt/project-files/design/approved-mockups/friend-chapters/`，`zh`、`en`、`de` 三种文字各一套；全部文字在同一处的 `texts.json`。
 图里的人、照片和字都是编的。
-真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`people-approved`、`left-list`。
+真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`left-list`。
 实测过了、样子没变才做；要变的，改好先给 maple 看。
 截图看不出、但一样要做到的：移除别人的字，只有开始篇章的人能做；没加进去的字不会自己重发；照片点了才存；名单里少了人，不自己移除照片。
 实际改到别的文件时，把文件加进下面这一行。
@@ -31,3 +32,15 @@ maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择
 | mac-friend-chapters.remove-person | 移出一个人前 | 问一次，写明那个人加的照片会移除、字会留下、已经存下的收不回来 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m14.jpg | 21-30 | `MomentsUITests/MomentsFriendPeopleUITests/testPuttingSomebodyOut` |
 | mac-friend-chapters.stop | 停止共享前 | 问一次，写明共享的篇章永久删掉、几张照片和所有人的字都没有、先存想留的、自己的篇章不变 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m15.jpg | 21-32 | `MomentsUITests/MomentsFriendEndUITests/testStopping` |
 | mac-friend-chapters.stop-unknown | 停止没有完成 | 写不确定停了没有、朋友可能还看得到，和「看一下」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m17.jpg | 21-33 | `MomentsUITests/MomentsFriendEndUITests/testAStopWithoutAnAnswer` |
+| mac-friend-chapters.join-older | macOS 15 | 「和朋友的篇章」里写用链接加入要 macOS 26，也可以在 iPhone 上加入 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-m4.jpg | 21-39 | `MomentsUITests/MomentsFriendChaptersUITests/testAnOlderMacSaysWhereToJoin` |
+| mac-friend-chapters.accepted | 同意以后，再打开链接 | 标题「加入这个篇章？」，内容和 iPhone 一样 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/28-m10.jpg | 21-06 | `MomentsUITests/MomentsFriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
+| mac-friend-chapters.my-words-restored | 这些字都是你写的吗 · 从备份恢复以后 | 问一次，写明备份看不出每段字是谁写的；两个按钮不变 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m1.jpg | 21-40 | `MomentsUITests/MomentsFriendChaptersUITests/testWhoseWordsIsAskedAfterARestoreToo` |
+| mac-friend-chapters.rounds | 朋友会看到什么 · 一次加不完 | 写先加几张照片几段字；写一次最多 60 张、剩下几张以后再点一下 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m2.jpg | 21-41 | `MomentsUITests/MomentsFriendChaptersUITests/testMorePhotosWaitForAnotherClick` |
+| mac-friend-chapters.rounds-ready | 篇章做好了 · 还有照片没加 | 一张卡片写还有几张没加，可以现在加也可以先发链接；「接着加…」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m2b.jpg | 21-42 | `MomentsUITests/MomentsFriendChaptersUITests/testMorePhotosWaitForAnotherClick` |
+| mac-friend-chapters.interrupted | 没做完的新篇章 | 两张卡片：里面还是空的写移除它不影响自己的篇章；不知道加进去没有的写看一下就知道、不会重新加一遍 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m3.jpg | 21-45 | `MomentsUITests/MomentsFriendChaptersUITests/testStartsThatWereCutOffSayWhatIsThere` |
+| mac-friend-chapters.own-full | 没有做成 · 自己的 iCloud 满了 | 写大约要多少空间、在系统设置里腾出来、选的都还在；左下角写还没有加进篇章 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m4.jpg | 21-43 | `MomentsUITests/MomentsFriendChaptersUITests/testAFullICloudSaysWhatToDo` |
+| mac-friend-chapters.not-loaded | 有照片加载不了 | 写几张现在加载不了，这次先不加，下面的字一起等 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m5.jpg | 21-44 | `MomentsUITests/MomentsFriendChaptersUITests/testAPhotoThatCannotBeLoadedIsCounted` |
+| mac-friend-chapters.not-included-kinds | 没带进来的 · 分开写 | 对方的照片、只给自己看的字、还没同步好的字各一行，各有原因 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/29-m6.jpg | 21-09 | `MomentsUITests/MomentsFriendChaptersUITests/testWhatStaysOutIsNamed` |
+| mac-friend-chapters.write | 写几句 | 一个弹出的框：格子、谁看得到的小字、「关闭」「加进篇章」；⌘↩ 也能加 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-m5.jpg | 21-19 | `MomentsUITests/MomentsFriendWritingUITests/testWritingAboutTheChapter` |
+| mac-friend-chapters.edit | 改自己的字 | 同一个框，下面一行红字「删除这段字…」；「关闭」「完成」 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-m6.jpg | 21-20 | `MomentsUITests/MomentsFriendWritingUITests/testWordsChangedElsewhere` |
+| mac-friend-chapters.write-full | 写几句 · 开始的人 iCloud 满了 | 和 iPhone 同一块带感叹号的说明 | 2026-12-31 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/33-p2.jpg | 21-46 | `MomentsUITests/MomentsFriendWritingUITests/testWordsThatNeedAnotherPlaceOrMoreRoom` |
