@@ -64,6 +64,7 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     func request(_ saves: [FriendSave]) throws -> [FriendSave] { saves }
 
     func send(_ saves: [FriendSave]) async -> FriendAnswer {
+        FriendRequestCheck.check(saves)
         sent.append(saves)
         await beforeSend()
         let result = server.send(.init(sender: me, saves: saves.filter { $0.type != Self.deletion }.map { save in
@@ -125,6 +126,7 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     }
 
     func createShare(with saves: [FriendSave]) async throws {
+        FriendRequestCheck.check(saves)
         try await step("share") {
             server.send(.init(sender: me, saves: [Server.share([], tag: nil)] + saves.map {
                 .init(type: $0.type, name: $0.name, tag: nil, fields: $0.fields)
