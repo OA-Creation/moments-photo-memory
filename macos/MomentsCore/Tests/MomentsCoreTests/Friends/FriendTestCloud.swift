@@ -16,6 +16,8 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     var answering: ((FriendAnswer) -> FriendAnswer)?
     /// Runs while a request is under way.
     var meanwhile: () async -> Void = {}
+    /// Runs right before a request reaches iCloud.
+    var beforeSend: () async -> Void = {}
     var unread: Set<String> = []
     /// Nor does iCloud say who made them.
     var unreadHaveNoCreator = false
@@ -60,6 +62,7 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
 
     func send(_ saves: [FriendSave]) async -> FriendAnswer {
         sent.append(saves)
+        await beforeSend()
         let result = server.send(.init(sender: me, saves: saves.filter { $0.type != Self.deletion }.map { save in
             .init(type: save.type, name: save.name, tag: save.systemFields.flatMap { Int(String(decoding: $0, as: UTF8.self)) },
                   fields: save.fields)

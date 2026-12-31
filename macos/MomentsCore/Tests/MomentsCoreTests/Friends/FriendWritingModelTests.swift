@@ -1,0 +1,573 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// Whatever a person typed is on their device before it is sent and after
+/// anything that can go wrong; the page says only what is known; nothing goes
+/// out twice.
+@MainActor
+final class FriendWritingModelTests: XCTestCase {
+    private typealias Server = FriendTestServer
+    private static let zoneName = "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE"
+    private let anna = "_anna", starter = "_starter"
+    private var root: URL!
+    private var server: Server!
+    private var cloud: FriendTestCloud!
+    private var senders: [String: FriendSender<FriendTestCloud, FriendTestCloud>] = [:]
+    private var isDiskFull = false
+    private var photo: FriendPhotoID!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("FriendWritingModelTests-\(UUID().uuidString)")
+        server = Server(owner: starter, members: [anna])
+        for person in [starter, anna] {
+            server.send(.init(sender: starter, saves: [
+                .init(type: "Trip", name: FriendRecordName.writer(account: person, zoneName: Self.zoneName), tag: nil,
+                      fields: ["name": .string(FriendWriting.admitted().stored)])
+            ]))
+        }
+        cloud = FriendTestCloud(server, me: anna)
+        photo = try await addPhoto(by: starter)
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    // MARK: Helpers
+
+    private func zone(_ person: String) -> FriendChapterZone {
+        FriendChapterZone(zoneName: Self.zoneName, zoneOwnerName: starter, database: person == starter ? .privateDatabase : .sharedDatabase)!
+    }
+
+    private func words(_ device: String, _ person: String) -> MyWriting {
+        var disk = MyWritingDisk.live
+        let write = disk.write
+        disk.write = { [weak self] data, file in
+            if MainActor.assumeIsolated({ self?.isDiskFull == true }) { throw CocoaError(.fileWriteOutOfSpace) }
+            try write(data, file)
+        }
+        return MyWriting(root: root.appendingPathComponent("words-\(device)"), accountID: person, disk: disk)
+    }
+
+    /// One in each app, as in the host.
+    private func sender(_ person: String, device: String = "phone") -> FriendSender<FriendTestCloud, FriendTestCloud> {
+        if let known = senders[person + device] { return known }
+        let cloud = person == anna && device == "phone" ? cloud! : FriendTestCloud(server, me: person)
+        let made = FriendSender(
+            zone: zone(person), account: person,
+            journal: FriendJournal(root: root.appendingPathComponent("journal-\(device)"), accountID: person),
+            writing: words(device, person), source: cloud, sink: cloud
+        )
+        senders[person + device] = made
+        return made
+    }
+
+    /// The app was closed or killed, and is opened again.
+    private func restart() { senders = [:] }
+
+    private func open(_ person: String? = nil, device: String = "phone") async -> FriendReadingModel {
+        let person = person ?? anna
+        let sender = sender(person, device: device)
+        let model = FriendReadingModel(
+            card: FriendShelfCard(zone: zone(person), title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false),
+            tools: FriendReadingTools(
+                read: { try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
+            )
+        )
+        await model.refresh()
+        await rest(model)
+        return model
+    }
+
+    private func rest(_ model: FriendReadingModel) async {
+        for _ in 0 ..< 400 where model.writing?.isWorking == true { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private func addPhoto(by person: String) async throws -> FriendPhotoID {
+        let sender = sender(person, device: "other")
+        let seen = try await sender.read()
+        let id = FriendPhotoID.newGroup([.taken("20261129T101200")], period: seen.reading.writers[person]!.period)[0]
+        let picture = SyncAssetRef(sha256: "a", byteCount: 1, pixelWidth: 1, pixelHeight: 1)
+        guard case .added = try await sender.post(FriendPost(photos: [.init(id: id, picture: picture)], words: []), seen: seen) else {
+            throw CocoaError(.featureUnsupported)
+        }
+        return id
+    }
+
+    /// Another device, or another person, writes, changes or takes out.
+    private func elsewhere(_ person: String, _ text: String, _ target: FriendPost.Words.Target) async throws {
+        let sender = sender(person, device: "other")
+        let outcome = try await sender.post(
+            FriendPost(photos: [], words: [.init(writingID: UUID().uuidString, text: text, target: target)]), seen: try await sender.read()
+        )
+        XCTAssertEqual(outcome, .added(notThereNow: []))
+    }
+
+    private func takeOutElsewhere(_ person: String, _ name: String) async throws {
+        let sender = sender(person, device: "other")
+        let outcome = try await sender.takeOut([name], seen: try await sender.read())
+        XCTAssertEqual(outcome, .takenOut)
+    }
+
+    private func texts(_ model: FriendReadingModel) -> [String] {
+        ((model.page?.opening ?? []) + (model.page?.days.flatMap(\.photos).flatMap(\.words) ?? [])).map(\.text)
+    }
+
+    private func onServer() async throws -> [String] { try await sender(starter, device: "look").read().reading.entries.map(\.text) }
+
+    private func kept(device: String = "phone") throws -> [MyWriting.Entry] { try sender(anna, device: device).writing.contents().entries }
+
+    /// Opens the field, types and sends.
+    @discardableResult
+    private func write(_ text: String, in model: FriendReadingModel, at photo: FriendPhotoID?) async throws -> FriendWordsEditor {
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = text
+        await editor.send()?.value
+        await rest(model)
+        return editor
+    }
+
+    private func mine(_ model: FriendReadingModel) throws -> FriendChapterPage.Words {
+        try XCTUnwrap(((model.page?.opening ?? []) + (model.page?.days.flatMap(\.photos).flatMap(\.words) ?? [])).first { $0.writer == .me })
+    }
+
+    // MARK: Writing
+
+    func testNewWordsStandAtTheirPlaceAndTheFieldCloses() async throws {
+        let model = await open()
+        XCTAssertEqual(model.writing?.mayWrite, true)
+        let editor = try await write("Red leaves", in: model, at: photo)
+        XCTAssertTrue(editor.isDone)
+        XCTAssertNil(model.writing?.editor)
+        try await write("Autumn", in: model, at: nil)
+        XCTAssertEqual(model.page?.opening.map(\.text), ["Autumn"])
+        XCTAssertEqual(texts(model), ["Autumn", "Red leaves"])
+        XCTAssertEqual(model.writing?.unsent, [])
+        XCTAssertEqual(try kept().map { $0.submissions.map(\.outcome) }, [[.added], [.added]])
+        XCTAssertNil(try kept().first { $0.draft != nil })
+    }
+
+    func testADraftSurvivesClosingAndAKilledAppAtItsPlace() async throws {
+        var model = await open()
+        model.writing?.write(at: photo)
+        model.writing?.editor?.text = "Half a sen"
+        // Typed, and the app was killed: only the pause while typing saved it.
+        for _ in 0 ..< 200 where (try? kept().first?.draft) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        restart()
+        model = await open()
+        XCTAssertEqual(model.writing?.unsent, [], "Nobody asked to add it")
+        model.writing?.write(at: nil)
+        XCTAssertEqual(model.writing?.editor?.text, "")
+        model.writing?.closeEditor()
+        model.writing?.write(at: photo)
+        XCTAssertEqual(model.writing?.editor?.text, "Half a sen")
+        model.writing?.editor?.text = "Half a sentence"
+        // The whole page closes, at once.
+        model.close()
+        restart()
+        model = await open()
+        model.writing?.write(at: photo)
+        XCTAssertEqual(model.writing?.editor?.text, "Half a sentence")
+        XCTAssertEqual(try kept().count, 1)
+        let sent = try await onServer()
+        XCTAssertEqual(sent, [])
+    }
+
+    func testAnEmptiedFieldLetsTheDraftGoAndAPendingSaveBringsNothingBack() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Oh"
+        editor.keep()
+        editor.text = ""
+        model.writing?.closeEditor()
+        XCTAssertEqual(try kept(), [])
+        try await write("Sent", in: model, at: photo)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(try kept().first?.draft, "The save came after sending")
+    }
+
+    func testAnotherAccountLeavesTheDraftWithItsOwn() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        model.writing?.editor?.text = "Anna's words"
+        sender(anna).writing.close()
+        model.close(forgetting: true)
+        XCTAssertEqual(try words("phone", starter).contents().entries, [])
+        XCTAssertEqual(try words("phone", anna).contents().entries.first?.draft?.text, "Anna's words")
+    }
+
+    // MARK: Not sent
+
+    func testOfflineTheWordsStayAndGoOnlyWhenAsked() async throws {
+        var model = await open()
+        server.isReachable = false
+        try await write("Later", in: model, at: photo)
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.notAdded])
+        XCTAssertEqual(model.writing?.unsent(at: photo).map(\.text), ["Later"])
+        XCTAssertEqual(cloud.sent.count, 0)
+        server.isReachable = true
+        restart()
+        model = await open()
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Later"], "It was lost with the app")
+        var sent = try await onServer()
+        XCTAssertEqual(sent, [], "It went by itself")
+        let words = try XCTUnwrap(model.writing?.unsent.first)
+        await model.writing?.tryAgain(words)
+        XCTAssertNil(model.writing?.editor)
+        XCTAssertEqual(texts(model), ["Later"])
+        XCTAssertEqual(model.writing?.unsent, [])
+        sent = try await onServer()
+        XCTAssertEqual(sent, ["Later"])
+    }
+
+    func testOnAPageSeenBeforeOnlyWithoutANetworkOneCanStillWrite() async throws {
+        let before = await open()
+        server.isReachable = false
+        let sender = sender(anna)
+        let model = FriendReadingModel(card: before.card, tools: FriendReadingTools(
+            read: { try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
+        ), earlier: before.seen)
+        await model.refresh()
+        XCTAssertEqual(model.writing?.mayWrite, true)
+        try await write("Offline", in: model, at: photo)
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Offline"])
+    }
+
+    func testAFullDiskSendsNothingAndKeepsTheWordsInTheField() async throws {
+        let model = await open()
+        isDiskFull = true
+        let editor = try await write("Precious", in: model, at: photo)
+        XCTAssertTrue(editor.isNotKept)
+        XCTAssertEqual(editor.text, "Precious")
+        XCTAssertNotNil(model.writing?.editor)
+        XCTAssertEqual(cloud.sent.count, 0)
+        model.writing?.closeEditor()
+        model.writing?.write(at: photo)
+        XCTAssertEqual(model.writing?.editor?.text, "Precious")
+        isDiskFull = false
+        await model.writing?.editor?.send()?.value
+        XCTAssertEqual(texts(model), ["Precious"])
+    }
+
+    func testClosingThePageStopsWhatWasNotSentYet() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Stop"
+        let sending = editor.send()
+        model.close()
+        await sending?.value
+        XCTAssertEqual(cloud.sent.count, 0)
+        restart()
+        let next = await open()
+        XCTAssertEqual(next.writing?.unsent.map(\.text), ["Stop"])
+        XCTAssertEqual(next.writing?.unsent.map(\.state), [.notAdded])
+    }
+
+    // MARK: Not known
+
+    func testALostAnswerIsLookedAfterAndNeverSentAgain() async throws {
+        var model = await open()
+        cloud.deliveries = [.answerLost, .never]
+        try await write("Did it?", in: model, at: photo)
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.unanswered])
+        XCTAssertFalse(model.writing!.mayTryAgain(model.writing!.unsent[0]))
+        restart()
+        // The page looks by itself what became of it.
+        model = await open()
+        XCTAssertEqual(model.writing?.unsent, [])
+        XCTAssertEqual(texts(model), ["Did it?"])
+        let sent = try await onServer()
+        XCTAssertEqual(sent, ["Did it?"])
+        XCTAssertEqual(cloud.sent.filter { $0.contains { $0.type == "Memory" } }.count, 1)
+    }
+
+    func testAPostThatNeverCameIsSaidAfterACheck() async throws {
+        let model = await open()
+        cloud.deliveries = [.never, .never]
+        try await write("Lost", in: model, at: photo)
+        let words = try XCTUnwrap(model.writing?.unsent.first)
+        XCTAssertEqual(words.state, .unanswered)
+        await model.writing?.check(words)
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.notAdded])
+        XCTAssertEqual(texts(model), [])
+    }
+
+    func testAnotherDeviceWritingAtTheSameTimeIsNotCalledNeverAdded() async throws {
+        let model = await open()
+        cloud.beforePage = {}
+        let other = sender(anna, device: "other")
+        // Between the look and the request.
+        var isFirst = true
+        cloud.answering = nil
+        let place = photo!
+        model.writing?.write(at: place)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "From the phone"
+        let seen = try await other.read()
+        cloud.beforeSend = {
+            guard isFirst else { return }
+            isFirst = false
+            _ = try? await other.post(
+                FriendPost(photos: [], words: [.init(writingID: "x", text: "From the Mac", target: .newUnder(place))]), seen: seen
+            )
+        }
+        await editor.send()?.value
+        XCTAssertEqual(texts(model), ["From the Mac"])
+        XCTAssertEqual(model.writing?.unsent.map(\.state), [.notThere])
+        let words = try XCTUnwrap(model.writing?.unsent.first)
+        await model.writing?.tryAgain(words)
+        XCTAssertEqual(texts(model).sorted(), ["From the Mac", "From the phone"])
+        XCTAssertEqual(model.writing?.unsent, [])
+    }
+
+    func testAFullICloudSaysSoAndKeepsTheWords() async throws {
+        let model = await open()
+        server.isStorageFull = true
+        let editor = try await write("No room", in: model, at: photo)
+        guard case .full = editor.stage else { return XCTFail("\(editor.stage)") }
+        XCTAssertNotNil(model.writing?.editor)
+        model.writing?.closeEditor()
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["No room"])
+        XCTAssertNil(try kept().first?.draft)
+        server.isStorageFull = false
+        await model.writing?.check(try XCTUnwrap(model.writing?.unsent.first))
+        let words = try XCTUnwrap(model.writing?.unsent.first)
+        await model.writing?.tryAgain(words)
+        XCTAssertEqual(texts(model), ["No room"])
+    }
+
+    // MARK: Changing one's own words
+
+    func testAChangeReplacesThemAndKeepsBothVersionsHere() async throws {
+        let model = await open()
+        try await write("One", in: model, at: photo)
+        model.writing?.edit(try mine(model))
+        let editor = try XCTUnwrap(model.writing?.editor)
+        XCTAssertEqual(editor.text, "One")
+        editor.text = "Two"
+        await editor.send()?.value
+        XCTAssertEqual(texts(model), ["Two"])
+        let sent = try await onServer()
+        XCTAssertEqual(sent, ["Two"])
+        XCTAssertEqual(try kept().map { $0.submissions.map(\.text) }, [["One", "Two"]])
+        XCTAssertNil(try kept().first?.draft)
+    }
+
+    func testAnUnchangedOneClosesAndKeepsNothing() async throws {
+        try await elsewhere(anna, "Mine", .newUnder(photo))
+        let model = await open()
+        model.writing?.edit(try mine(model))
+        XCTAssertNil(model.writing?.editor?.send())
+        XCTAssertNil(model.writing?.editor)
+        XCTAssertEqual(try kept(), [])
+        XCTAssertEqual(cloud.sent.count, 0)
+    }
+
+    func testOthersWordsCanNotBeChanged() async throws {
+        try await elsewhere(starter, "Theirs", .newUnder(photo))
+        let model = await open()
+        let theirs = try XCTUnwrap(model.page?.days.first?.photos.first?.words.first)
+        XCTAssertFalse(model.writing!.mayEdit(theirs))
+        model.writing?.edit(theirs)
+        XCTAssertNil(model.writing?.editor)
+        XCTAssertFalse(model.writing!.mayTakeOut(try XCTUnwrap(model.page?.days.first?.photos.first)))
+    }
+
+    func testChangedElsewhereBothAreShownAndThePersonChooses() async throws {
+        try await elsewhere(anna, "Old", .newUnder(photo))
+        for choosesMine in [true, false] {
+            let model = await open()
+            let words = try mine(model)
+            model.writing?.edit(words)
+            let editor = try XCTUnwrap(model.writing?.editor)
+            editor.text = "Mine \(choosesMine)"
+            try await elsewhere(anna, "Theirs \(choosesMine)", .edit(words.id))
+            await editor.send()?.value
+            XCTAssertEqual(editor.stage, .compare(inChapter: "Theirs \(choosesMine)"))
+            XCTAssertNotNil(model.writing?.editor)
+            var sent = try await onServer()
+            XCTAssertEqual(sent, ["Theirs \(choosesMine)"], "It was overwritten without a word")
+            if choosesMine { editor.useMine() } else { editor.keepTheirs() }
+            await rest(model)
+            XCTAssertNil(model.writing?.editor)
+            sent = try await onServer()
+            XCTAssertEqual(sent, [choosesMine ? "Mine true" : "Theirs false"])
+            XCTAssertEqual(model.writing?.unsent, [])
+            XCTAssertTrue(try kept().flatMap(\.submissions).contains { $0.text == "Mine \(choosesMine)" }, "The person's version is gone")
+            model.close()
+        }
+    }
+
+    func testChangedElsewhereInTheSameMomentAlsoAsks() async throws {
+        try await elsewhere(anna, "Old", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Mine"
+        cloud.beforeSend = { [cloud] in
+            cloud?.beforeSend = {}
+            try? await self.elsewhere(self.anna, "Theirs", .edit(words.id))
+        }
+        await editor.send()?.value
+        XCTAssertEqual(editor.stage, .compare(inChapter: "Theirs"))
+        // Left without an answer: the pencil shows both again.
+        model.writing?.closeEditor()
+        let next = await open()
+        next.writing?.edit(try mine(next))
+        XCTAssertEqual(next.writing?.editor?.text, "Mine")
+        XCTAssertEqual(next.writing?.editor?.stage, .compare(inChapter: "Theirs"))
+    }
+
+    func testADraftOfAChangeWaitsBehindThePencil() async throws {
+        try await elsewhere(anna, "Old", .newUnder(photo))
+        var model = await open()
+        model.writing?.edit(try mine(model))
+        model.writing?.editor?.text = "Old and new"
+        model.writing?.closeEditor()
+        restart()
+        model = await open()
+        XCTAssertEqual(texts(model), ["Old"])
+        model.writing?.edit(try mine(model))
+        XCTAssertEqual(model.writing?.editor?.text, "Old and new")
+        XCTAssertEqual(model.writing?.editor?.stage, .writing)
+    }
+
+    func testWordsTakenOutWhileTheyWereChangedStayHere() async throws {
+        try await elsewhere(anna, "Old", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "New"
+        try await takeOutElsewhere(starter, words.id)
+        await editor.send()?.value
+        XCTAssertEqual(texts(model), [])
+        XCTAssertEqual(model.writing?.unsent(at: photo).map(\.text), ["New"])
+        // Not by one press: the person sees first that they would be new words.
+        await model.writing?.tryAgain(try XCTUnwrap(model.writing?.unsent.first))
+        XCTAssertNil(try XCTUnwrap(model.writing?.editor).record)
+        let sent = try await onServer()
+        XCTAssertEqual(sent, [])
+    }
+
+    // MARK: The photo went
+
+    func testThePhotoWentBeforeTheyWereSent() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Under it"
+        try await takeOutElsewhere(starter, photo.name)
+        await editor.send()?.value
+        XCTAssertTrue(editor.isDone)
+        XCTAssertEqual(model.page?.days.first?.photos.map(\.look), [.removed], "Its words have no place")
+        XCTAssertEqual(model.writing?.unsent(at: photo).map(\.text), ["Under it"])
+        XCTAssertEqual(model.writing?.removedMeanwhile(photo), false)
+        XCTAssertFalse(model.writing!.mayTryAgain(model.writing!.unsent[0]))
+        XCTAssertEqual(cloud.sent.count, 0)
+    }
+
+    func testThePhotoWentRightAfterTheyWereAdded() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Under it"
+        cloud.meanwhile = { [cloud] in
+            cloud?.meanwhile = {}
+            try? await self.takeOutElsewhere(self.starter, self.photo.name)
+        }
+        await editor.send()?.value
+        XCTAssertEqual(texts(model), ["Under it"])
+        XCTAssertEqual(model.page?.days.first?.photos.map(\.look), [.removed])
+        XCTAssertEqual(model.writing?.removedMeanwhile(photo), true)
+    }
+
+    func testADraftWhosePhotoWentIsShownInItsPlace() async throws {
+        var model = await open()
+        model.writing?.write(at: photo)
+        model.writing?.editor?.text = "Half"
+        model.close()
+        try await takeOutElsewhere(starter, photo.name)
+        restart()
+        model = await open()
+        XCTAssertEqual(model.writing?.unsent(at: photo).map(\.text), ["Half"])
+        XCTAssertEqual(model.page?.days.first?.photos.map(\.look), [.removed])
+        XCTAssertEqual(model.page?.photoCount, 0)
+    }
+
+    // MARK: Taking out
+
+    func testDeletingOnesWordsKeepsACopyAlsoOfThoseFromAnotherDevice() async throws {
+        try await elsewhere(anna, "From the Mac", .newUnder(photo))
+        try await elsewhere(starter, "Theirs", .newUnder(photo))
+        let model = await open()
+        model.writing?.edit(try mine(model))
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "From the Mac, longer"
+        editor.deleteFromChapter()
+        XCTAssertNil(model.writing?.editor)
+        await rest(model)
+        XCTAssertEqual(texts(model), ["Theirs"])
+        XCTAssertEqual(model.writing?.unsent, [])
+        XCTAssertEqual(Set(try kept().flatMap(\.submissions).map(\.text)), ["From the Mac", "From the Mac, longer"])
+        let sent = try await onServer()
+        XCTAssertEqual(sent, ["Theirs"])
+    }
+
+    func testWithoutACopyNothingIsDeleted() async throws {
+        try await elsewhere(anna, "From the Mac", .newUnder(photo))
+        let model = await open()
+        model.writing?.edit(try mine(model))
+        isDiskFull = true
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        XCTAssertNotNil(model.writing?.trouble)
+        XCTAssertEqual(texts(model), ["From the Mac"])
+    }
+
+    func testOnesOwnPhotoGoesAndEverybodysWordsStay() async throws {
+        let mine = try await addPhoto(by: anna)
+        try await elsewhere(starter, "Lovely", .newUnder(mine))
+        let model = await open()
+        let shown = try XCTUnwrap(model.page?.pictures.first { $0.photo == mine })
+        XCTAssertTrue(model.writing!.mayTakeOut(shown))
+        model.writing?.takeOut(mine.name)
+        await rest(model)
+        XCTAssertEqual(model.page?.pictures.map(\.photo), [photo])
+        XCTAssertEqual(texts(model), ["Lovely"])
+        XCTAssertNil(model.writing?.trouble)
+        XCTAssertNil(model.writing?.removedMeanwhile(mine))
+    }
+
+    func testAPhotoThatMayStillBeThereIsNotCalledRemoved() async throws {
+        let mine = try await addPhoto(by: anna)
+        var model = await open()
+        cloud.deliveries = [.never]
+        cloud.beforePage = {}
+        cloud.meanwhile = { self.server.isReachable = false }
+        model.writing?.takeOut(mine.name)
+        await rest(model)
+        XCTAssertEqual(model.writing?.trouble?.name, mine.name)
+        XCTAssertTrue(model.page!.pictures.contains { $0.photo == mine })
+        cloud.meanwhile = {}
+        server.isReachable = true
+        // The next opening goes on with what the person confirmed.
+        restart()
+        model = await open()
+        XCTAssertFalse(model.page!.pictures.contains { $0.photo == mine })
+    }
+
+    func testTheChapterClosedWhileWriting() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Still mine"
+        server.stop()
+        await editor.send()?.value
+        XCTAssertTrue(model.isGone)
+        XCTAssertTrue(try kept().contains { $0.submissions.last?.text == "Still mine" })
+    }
+}
