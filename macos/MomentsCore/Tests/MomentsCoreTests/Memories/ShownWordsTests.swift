@@ -80,6 +80,23 @@ final class ShownWordsTests: XCTestCase {
         let layout = "com.apple.keylayout.US"
         XCTAssertNil(shown.look(at: "ni hao", hasMarkedText: true, inputSource: layout, typed: "ni hao"))
         XCTAssertEqual(shown.look(at: "n", hasMarkedText: false, inputSource: layout, typed: "ni hao"), "n")
+
+        // One after the other, the rest still marked.
+        shown = ShownWords()
+        for text in ["ni hao", "ni ha", "i ha"] {
+            XCTAssertNil(shown.look(at: text, hasMarkedText: true, inputSource: layout, typed: "ni hao"))
+            XCTAssertEqual(shown.words("ni hao"), text)
+        }
+        XCTAssertEqual(shown.look(at: "", hasMarkedText: false, inputSource: layout, typed: "ni hao"), "")
+    }
+
+    /// Also one that comes right after letters were deleted.
+    func testAPredictionAddsToWhatTheBindingHas() {
+        var shown = ShownWords()
+        for (typed, text) in [("see", "see you"), ("ni ha", "ni happy"), ("", "a"), ("ab", "b")] {
+            _ = shown.look(at: text, hasMarkedText: true, inputSource: "com.apple.keylayout.US", typed: typed)
+            XCTAssertEqual(shown.words(typed), text.count > typed.count ? typed : text)
+        }
     }
 
     func testNothingIsLeftWhereNothingWasComposed() {

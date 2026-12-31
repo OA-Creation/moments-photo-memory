@@ -31,10 +31,17 @@ public struct ShownWords: Equatable, Sendable {
     public mutating func look(at text: String, hasMarkedText: Bool, inputSource: String?, typed: String) -> String? {
         let wasComposing = isComposing
         look(at: text, hasMarkedText: hasMarkedText, inputSource: inputSource)
-        // The binding has it already, so it is no prediction.
-        if hasMarkedText, text == typed { composed = text }
+        // Nothing the binding doesn't have, so it is no prediction.
+        if hasMarkedText, Self.isLeft(text, of: typed) { composed = text }
         self.typed = isComposing ? typed : nil
         return wasComposing && !hasMarkedText && text != typed ? text : nil
+    }
+
+    /// The same, or with letters deleted.
+    private static func isLeft(_ text: String, of all: String) -> Bool {
+        var rest = text[...]
+        for letter in all where letter == rest.first { rest.removeFirst() }
+        return rest.isEmpty
     }
 
     /// The person went to another field. The letters stay on the screen, so
