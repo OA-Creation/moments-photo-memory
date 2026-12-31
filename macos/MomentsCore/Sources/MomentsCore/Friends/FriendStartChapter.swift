@@ -31,10 +31,13 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
     private let source: Source
     private let findLink: (FriendChapterZone) async -> URL?
 
-    /// - Parameter zone: of a chapter from before; nil for a new one.
+    /// - Parameters:
+    ///   - zone: of a chapter from before; nil for a new one.
+    ///   - sender: the one that every page of the app uses for that chapter.
     public init?(
-        zone: FriendChapterZone?, account: String, journal: FriendJournal, writing: MyWriting,
-        source: (FriendChapterZone) -> Source, host: (FriendChapterZone) -> Host, sink: (FriendChapterZone) -> Sink,
+        zone: FriendChapterZone?, account: String, journal: FriendJournal,
+        source: (FriendChapterZone) -> Source, host: (FriendChapterZone) -> Host,
+        sender: (FriendChapterZone) -> FriendSender<Source, Sink>?,
         link: @escaping (FriendChapterZone) async -> URL?
     ) {
         if let zone {
@@ -44,9 +47,8 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
         } else { return nil }
         self.journal = journal
         self.source = source(maker.zone)
-        sender = FriendSender(
-            zone: maker.zone, account: account, journal: journal, writing: writing, source: self.source, sink: sink(maker.zone)
-        )
+        guard let sender = sender(maker.zone) else { return nil }
+        self.sender = sender
         findLink = link
     }
 

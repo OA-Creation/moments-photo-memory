@@ -40,12 +40,19 @@ final class FriendChaptersHost {
     private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
 
-    /// Who is signed in, with the one journal of that account.
+    typealias Sender = FriendSender<FriendChapterCloud, FriendChapterCloudSink>
+
+    /// Who is signed in, with the one journal of that account and what it
+    /// wrote on this device.
     struct Account {
         let container: CKContainer
         let id: String
         let journal: FriendJournal
+        let writing: MyWriting
     }
+    /// One for a chapter in the whole app, or one page would settle what
+    /// another is still sending.
+    @ObservationIgnored private var senders: [FriendChapterZone: Sender] = [:]
     @ObservationIgnored private(set) var signedIn: Account?
     /// Somebody else, or nobody, is signed in now.
     @ObservationIgnored var accountChanged: () -> Void = {}
@@ -123,6 +130,8 @@ final class FriendChaptersHost {
         guard accountID != account else { return }
         notes?.close()
         signedIn?.journal.close()
+        signedIn?.writing.close()
+        senders = [:]
         account = accountID
         notes = nil
         signedIn = nil
@@ -133,14 +142,34 @@ final class FriendChaptersHost {
         let notes = FriendRequestNotes(root: FriendRequestNotes.root(besideLibrary: library), accountID: now.id)
         let journal = FriendJournal(root: FriendJournal.root(besideLibrary: library), accountID: now.id)
         self.notes = notes
-        signedIn = Account(container: now.container, id: now.id, journal: journal)
+        let writing = MyWriting(root: MyWriting.root(besideLibrary: library), accountID: now.id)
+        let account = Account(container: now.container, id: now.id, journal: journal, writing: writing)
+        signedIn = account
         let cloud = FriendShelfCloudKit(container: now.container)
         let pictures = FriendPictureFiles(caches: .cachesDirectory, account: now.id)
         pictures.removeOtherAccounts()
         use(
             Self.tools(cloud: cloud, account: now.id, notes: notes, journal: journal, pictures: pictures),
-            reading: { (zone: FriendChapterZone) -> FriendReadingTools in cloud.readingTools(for: zone, account: now.id, files: pictures) }
+            reading: { [weak self] (zone: FriendChapterZone) -> FriendReadingTools in
+                cloud.readingTools(for: zone, account: now.id, files: pictures, sender: self?.sender(of: zone, for: account))
+            }
         )
+    }
+
+    /// The chapter's one sender. Nil if somebody else is signed in by now.
+    func sender(of zone: FriendChapterZone, for account: Account) -> Sender? {
+        guard let signedIn, signedIn.journal === account.journal else { return nil }
+        if let known = senders[zone] { return known }
+        let container: CKContainer = account.container
+        let sender = Sender(
+            zone: zone, account: account.id, journal: account.journal, writing: account.writing,
+            source: FriendShelfCloudKit(container: container).source(of: zone),
+            sink: FriendChapterCloudSink(container: container, zone: zone, account: account.id) { (picture: SyncAssetRef) -> URL? in
+                FriendStepPictures.shared.file(for: picture)
+            }
+        )
+        senders[zone] = sender
+        return sender
     }
 
     private static func tools(

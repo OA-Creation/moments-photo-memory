@@ -69,8 +69,12 @@ final class FriendStartFlowTests: XCTestCase {
             },
             newChapter: {
                 let chapter = Chapter(
-                    zone: nil, account: self.me, journal: self.journal, writing: self.writing, source: { _ in self.cloud },
-                    host: { _ in self.cloud }, sink: { _ in self.cloud }, link: { _ in URL(string: "https://example.com/link") }
+                    zone: nil, account: self.me, journal: self.journal, source: { _ in self.cloud }, host: { _ in self.cloud },
+                    sender: { zone in
+                        FriendSender(
+                            zone: zone, account: self.me, journal: self.journal, writing: self.writing, source: self.cloud, sink: self.cloud
+                        )
+                    }, link: { _ in URL(string: "https://example.com/link") }
                 )
                 if let chapter { self.chapters.append(chapter) }
                 return chapter

@@ -35,7 +35,6 @@ final class FriendStarting {
     @ObservationIgnored var madeUp: ((_ chapterID: String, _ container: ModelContainer) -> FriendStartTools)?
 
     @ObservationIgnored private let host: FriendChaptersHost
-    @ObservationIgnored private var writing: MyWriting?
     @ObservationIgnored private var chapters: [FriendChapterZone: Chapter] = [:]
 
     init(host: FriendChaptersHost) {
@@ -52,10 +51,6 @@ final class FriendStarting {
         // Nothing of the account before stays on screen.
         interrupted = []
         chapters = [:]
-        writing?.close()
-        writing = host.signedIn.map {
-            MyWriting(root: MyWriting.root(besideLibrary: MomentsPersistence.defaultStoreFolder()), accountID: $0.id)
-        }
         showInterrupted()
     }
 
@@ -113,20 +108,16 @@ final class FriendStarting {
     /// - Parameter zone: nil for a new one.
     private func chapter(_ zone: FriendChapterZone?) -> Chapter? {
         if let zone, let known = chapters[zone] { return known }
-        guard let account = host.signedIn, let writing else { return nil }
+        guard let account = host.signedIn else { return nil }
         let container = account.container, id = account.id
         let shelf = FriendShelfCloudKit(container: container)
         let chapter = Chapter(
-            zone: zone, account: id, journal: account.journal, writing: writing,
+            zone: zone, account: id, journal: account.journal,
             source: { (zone: FriendChapterZone) -> FriendChapterCloud in shelf.source(of: zone) },
             host: { (zone: FriendChapterZone) -> FriendChapterCloudHost in
                 FriendChapterCloudHost(container: container, zone: zone, account: id)
             },
-            sink: { (zone: FriendChapterZone) -> FriendChapterCloudSink in
-                FriendChapterCloudSink(container: container, zone: zone, account: id) { (picture: SyncAssetRef) -> URL? in
-                    FriendStepPictures.shared.file(for: picture)
-                }
-            },
+            sender: { (zone: FriendChapterZone) -> FriendChaptersHost.Sender? in self.host.sender(of: zone, for: account) },
             link: { (zone: FriendChapterZone) async -> URL? in try? await shelf.share(of: zone).link?.url }
         )
         if let chapter { chapters[chapter.zone] = chapter }
