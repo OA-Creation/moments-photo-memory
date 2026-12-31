@@ -979,6 +979,7 @@ final class SharingController {
         pendingPhoneDeleted.removeAll()
         unsyncedChanges = SyncLocalChanges()
         if let foreignAccountID {
+            friendAccountSettled?(foreignAccountID)
             onForeignAccountDetected?(foreignAccountID)
         }
     }
@@ -1189,6 +1190,7 @@ final class SharingController {
             if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             phase = .signedOut
             accountProblem = problem
+            if answer == .signedOut { friendAccountSettled?(nil) }
 
         case .keepCurrentAndNoteError:
             noteAccountCheckDiagnosticOnly(caughtError)
@@ -1218,6 +1220,7 @@ final class SharingController {
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
             noteOwnPerson(accountID, root: root)
+            friendAccountSettled?(accountID)
             if case .selectedTrips(let ids) = settings.scope {
                 sharedTripIDs = ids
             } else {
@@ -2697,6 +2700,9 @@ final class SharingController {
     /// Opens the page for a friend chapter's link. Nil while there is none;
     /// then such a link is refused like any unknown one.
     @ObservationIgnored var openFriendLink: ((FriendChapterLink) -> Void)?
+    /// iCloud said for certain who is signed in; nil for nobody. Never while
+    /// it only can't be asked.
+    @ObservationIgnored var friendAccountSettled: ((String?) -> Void)?
 
     /// What `accept` hands on instead of refusing it. To somebody who isn't
     /// in yet iCloud tells no zone name, so this comes before the routing by

@@ -55,6 +55,8 @@ final class FriendChaptersHost {
     @ObservationIgnored private var readingTools: ((FriendChapterZone) -> FriendReadingTools)?
 
     @ObservationIgnored private(set) weak var sharing: SharingController?
+    /// The app's own caches folder.
+    @ObservationIgnored private let caches: URL
     private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
 
@@ -82,13 +84,25 @@ final class FriendChaptersHost {
     /// Somebody else, or nobody, is signed in now.
     @ObservationIgnored var accountChanged: () -> Void = {}
 
+    init(caches: URL = .cachesDirectory) { self.caches = caches }
+
     /// As soon as the app has its `SharingController`, before any link can
     /// arrive.
     func attach(to sharing: SharingController) {
         _ = FriendStepPictures.shared
+        FriendCoverFiles.removeArriving()
         guard FriendChapterFlag.isEnabled else { return }
         self.sharing = sharing
         sharing.openFriendLink = { [weak self] (link: FriendChapterLink) in self?.open(link) }
+        sharing.friendAccountSettled = { [weak self] (id: String?) in self?.settle(id) }
+    }
+
+    /// iCloud said who is signed in now; nil for nobody. Pictures of anybody
+    /// else go at once, whatever page is open.
+    func settle(_ id: String?) {
+        // What still loads for them must not be kept after that.
+        if account != nil { follow() }
+        FriendCoverFiles.removeOthers(in: caches, account: id)
     }
 
     func open(_ link: FriendChapterLink) { openedLink = link }
@@ -241,10 +255,10 @@ final class FriendChaptersHost {
         let account = Account(container: now.container, id: now.id, journal: journal, writing: writing)
         signedIn = account
         let cloud = FriendShelfCloudKit(container: now.container)
-        let pictures = FriendPictureFiles(caches: .cachesDirectory, account: now.id)
-        pictures.removeOtherAccounts()
+        let pictures = FriendPictureFiles(caches: caches, account: now.id)
+        FriendCoverFiles.removeOthers(in: caches, account: now.id)
         use(
-            Self.tools(cloud: cloud, account: now.id, notes: notes, journal: journal, pictures: pictures),
+            Self.tools(cloud: cloud, account: now.id, notes: notes, journal: journal, pictures: pictures, caches: caches),
             reading: { [weak self] (zone: FriendChapterZone) -> FriendReadingTools in
                 cloud.readingTools(
                     for: zone, account: now.id, files: pictures, sender: self?.sender(of: zone, for: account),
@@ -316,21 +330,25 @@ final class FriendChaptersHost {
     }
 
     private static func tools(
-        cloud: FriendShelfCloudKit, account: String, notes: FriendRequestNotes, journal: FriendJournal, pictures: FriendPictureFiles
+        cloud: FriendShelfCloudKit, account: String, notes: FriendRequestNotes, journal: FriendJournal, pictures: FriendPictureFiles,
+        caches: URL
     ) -> FriendChaptersTools {
         let link = FriendLinkCloudKit(container: cloud.container)
-        let covers = FriendCoverFiles(caches: .cachesDirectory, account: account)
-        covers.keepOnly(nil)
+        let covers = FriendCoverFiles(caches: caches, account: account)
         let shelf = FriendShelf(account: account, notes: notes, cloud: cloud)
         let asking = FriendAsking(account: account, notes: notes, cloud: link)
         let entering = FriendEntering(account: account, journal: journal, cloud: link, source: { cloud.source(of: $0) })
         return FriendChaptersTools(
             canAsk: link.canAsk,
             read: { (before: [FriendShelfCard]) async throws -> FriendShelfRead in
+                let untold: Set<String> = journal.chaptersWithNotAdded()
                 let read = try await shelf.read(before: before)
                 if read.isWhole {
-                    covers.keepOnly(Set(read.cards.compactMap(\.cover)))
+                    covers.keepPhotos(Set(read.cards.compactMap(\.cover)))
                     pictures.keepOnly(read.cards.map(\.zone))
+                    // There is no page any more to tell it on. Only those from
+                    // before the read: a chapter may have begun meanwhile.
+                    journal.forgetNotAdded(inChapters: untold.subtracting(read.cards.map(\.zone.zoneName)))
                 }
                 return read
             },

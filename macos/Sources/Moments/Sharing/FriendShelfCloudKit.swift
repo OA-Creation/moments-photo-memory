@@ -65,16 +65,26 @@ struct FriendCoverFiles: Sendable {
 
     static func root(_ caches: URL) -> URL { caches.appending(path: "Friend Covers", directoryHint: .isDirectory) }
 
-    /// Nothing of another account stays, and nothing of a chapter that is
-    /// surely not in the list any more.
-    func keepOnly(_ covers: Set<FriendPhotoID>?) {
+    /// No cover or picture of any account but this one stays; nil if nobody is
+    /// signed in.
+    static func removeOthers(in caches: URL, account: String?) {
         let files = FileManager.default
-        let root = folder.deletingLastPathComponent()
-        for other in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        where other.lastPathComponent != folder.lastPathComponent { try? files.removeItem(at: other) }
-        if let covers { keepPhotos(covers) }
+        for root in [root(caches), FriendPictureFiles.root(caches)] {
+            let own: String? = account.map { SyncStateStore.accountFolder(root: root, accountID: $0).lastPathComponent }
+            for other in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            where other.lastPathComponent != own { try? files.removeItem(at: other) }
+        }
     }
 
+    /// Where a picture is until it is certain that it may be kept. The Mac's
+    /// temporary folder is the same for every app of this person.
+    private static let arriving = FileManager.default.temporaryDirectory
+        .appending(path: "Friend Arriving \(Bundle.main.bundleIdentifier ?? "Moments")", directoryHint: .isDirectory)
+
+    /// At the start of the app: what a killed one left there.
+    static func removeArriving() { try? FileManager.default.removeItem(at: arriving) }
+
+    /// Nothing stays of a photo that is surely not wanted any more.
     func keepPhotos(_ photos: Set<FriendPhotoID>) {
         let files = FileManager.default
         let names = Set(photos.map { file(for: $0).lastPathComponent })
@@ -108,7 +118,8 @@ struct FriendCoverFiles: Sendable {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             // Not in `folder`: `keepPhotos` may clear up there meanwhile.
-            let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .notDirectory)
+            try FileManager.default.createDirectory(at: Self.arriving, withIntermediateDirectories: true)
+            let copy = Self.arriving.appending(path: UUID().uuidString, directoryHint: .notDirectory)
             defer { try? FileManager.default.removeItem(at: copy) }
             try FileManager.default.copyItem(at: source, to: copy)
             // The account may have changed, or the page gone, during the copy.
