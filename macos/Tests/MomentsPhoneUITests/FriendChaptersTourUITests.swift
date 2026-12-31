@@ -186,6 +186,30 @@ final class FriendChaptersTourUITests: PhoneTourCase {
         } else {
             missing("42", "移除别人的字前", "没有问")
         }
+        leaving()
+    }
+
+    /// The chapter that somebody else started: who is in, and the way out.
+    private func leaving() {
+        readTheirs("leaveLost")
+        find("friends.people")?.tap()
+        shot("43", "篇章里的人（朋友看）", when: "friends.people.person", else: "没有写谁在里面")
+        find("friends.people.leave")?.tap()
+        shot("44", "退出前", when: "friends.stay.leave", else: "点了「退出」没有问")
+        find("friends.stay.leave")?.tap()
+        _ = find("friends.stay.card", timeout: 20)
+        find("friends.people.close")?.tap()
+        _ = app.descendants(matching: .any).matching(identifier: "friends.people.sheet").firstMatch.waitForNonExistence(timeout: 10)
+        shot("45", "不确定退出了没有", when: "friends.stay.goOn", else: "没有写不确定")
+        readTheirs("cameBack")
+        shot("46", "以前加的照片还留着吗", when: "friends.stay.keep", else: "没有问")
+    }
+
+    private func readTheirs(_ end: String) {
+        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", "whole", "-MomentsFriendEndDemo", end])
+        _ = openTab("tab.chapters")
+        find("friends.card")?.tap()
+        _ = find("friends.read.back")
     }
 
     private func readMine(_ people: String) {

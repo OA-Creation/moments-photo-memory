@@ -7,8 +7,8 @@ import UIKit
 /// p36 for what is missing, gone or offline): its cover, the words about all
 /// of it, then the photos by day and time, each with who added it and what
 /// everybody wrote, where this person writes (p18 to p23, p33, p34, p38, p44)
-/// and adds photos (p12 to p14, p35), too. Whoever started it has its people
-/// at the top right (`FriendPeopleSheet`).
+/// and adds photos (p12 to p14, p35), too. Its people are at the top right
+/// (`FriendPeopleSheet`).
 struct FriendChapterReadPage: View {
     /// Stays while the page goes away, after the host let go of it.
     @State private var model: FriendReadingModel?
@@ -105,9 +105,11 @@ private struct FriendChapterReadContent: View {
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
         .friendAdding(model, isAsked: $wantsPhotos)
         .friendWriting(model, isOverPhoto: false)
-        .sheet(isPresented: $showsPeople) {
-            if let people = model.people { FriendPeopleSheet(people: people) { showsPeople = false } }
-        }
+        .friendStayQuestion(model, isHere: !showsPeople)
+        .sheet(isPresented: $showsPeople) { FriendPeopleSheet(model: model) { showsPeople = false } }
+        .onChange(of: showsPeople) { (_: Bool, shown: Bool) in if !shown { model.stay?.hideLeaving() } }
+        .onChange(of: model.isGone) { (_: Bool, isGone: Bool) in if isGone { showsPeople = false } }
+        .onDisappear { if !showsPeople, opened == nil { model.stay?.hideLeaving() } }
         .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
@@ -120,6 +122,7 @@ private struct FriendChapterReadContent: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let note { noteCard(note) }
                     if let people = model.people { FriendPeopleCards(people: people, isOnPage: true) }
+                    if let stay = model.stay { FriendStayCards(stay: stay) }
                     if let notice = model.writing?.photoNotice { photoNotice(notice) }
                     if let page = model.page {
                         ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
@@ -212,8 +215,8 @@ private struct FriendChapterReadContent: View {
                 .fixedSize()
                 .accessibilityIdentifier("friends.read.back")
             Spacer(minLength: 0)
-            if let people = model.people {
-                let count: String = FriendWords.people(people.count ?? model.card.people.count)
+            if model.people != nil || model.stay != nil {
+                let count: String = FriendWords.people(model.people?.count ?? model.list?.count ?? model.card.people.count)
                 PhoneGlassButton(count, symbol: "person.2", glass: isCollapsed ? .regular : .onPhoto, iconOnly: isCollapsed) { showsPeople = true }
                     .fixedSize()
                     .accessibilityIdentifier("friends.people")
