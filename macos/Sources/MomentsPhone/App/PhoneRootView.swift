@@ -160,6 +160,10 @@ private struct PhoneSessionView: View {
                     session.syncSharedChapterIDs()
                     session.publishShareInboxContext()
                 }
+                // A friend's link: the Chapters page opens the join page.
+                .onChange(of: FriendChaptersHost.shared.openedLink, initial: true) { (_: FriendChapterLink?, link: FriendChapterLink?) in
+                    if link != nil { router.showChaptersForJoining() }
+                }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in
                     if active == true {
                         session.thumbnails.retryMissingSyncedPreviews()

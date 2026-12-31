@@ -8,21 +8,21 @@ maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择
 真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`people-approved`、`left-list`。
 实测过了、样子没变才做；要变的，改好先给 maple 看。
 截图看不出、但一样要做到的：移除别人的字，只有开始篇章的人能做；没加进去的字不会自己重发；照片点了才存；名单里少了人，不自己移除照片。
-Mac 的清单和 Mac 的页面一起加，已经写好放在 `/mnt/project-files/design/approved-mockups/friend-chapters/mac-friend-chapters.md`。
+Mac 的清单在 `docs/design/approved/mac-friend-chapters.md`。
 实际改到别的文件时，把文件加进下面这一行。
 
-<!-- approved: macos/Sources/MomentsPhone/FriendChapters/*.swift -->
+<!-- approved: macos/Sources/MomentsPhone/FriendChapters/*.swift macos/Sources/Moments/Sharing/FriendChaptersViews.swift -->
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
-| iphone-friend-chapters.list-empty | 篇章页 · 还没有朋友的篇章 | 自己的篇章下面多一块「和朋友的篇章」，里面一行「用链接加入…」；小字写自己的篇章要在 Mac 上开始共享 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p01.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.join-link | 用链接加入 | 一格贴链接；小字写明对方会看到名字和 Apple 账户的邮箱或电话，只用信得过的人发来的链接；按钮「申请加入」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p02.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.join-link-wrong | 用链接加入 · 链接不对 | 格子下写「这不是篇章链接」和「请朋友从 Moments 里再复制一次」；按钮变淡 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p06.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.asked | 申请之后 | 卡片写哪天申请的，不写「等待同意」；写明看不出有没有拒绝；「看看同意了没有」「再申请一次」「不再显示」三个都看得见 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p03.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.asked-unknown | 申请 · 不知道发出去没有 | 卡片写「不知道申请发出去没有」，「看一下」和「再申请一次」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p43.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.accepted | 同意以后，再打开链接 | 写谁同意了、能做什么、里面的人看得到什么、照片不会自己进「时刻」；按钮「加入」，下面「以后再说」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p04.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.list | 篇章页 · 有朋友的篇章 | 「和朋友的篇章」下一张卡片：封面、名字、照片数、人数和小脸；下面一行「用链接加入…」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p05.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| iphone-friend-chapters.list-request | 篇章页 · 有人想加入 | 同一张卡片上多一个标记「有人想加入」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p07.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| iphone-friend-chapters.list-empty | 篇章页 · 还没有朋友的篇章 | 自己的篇章下面多一块「和朋友的篇章」，里面一行「用链接加入…」；小字写自己的篇章要在 Mac 上开始共享 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p01.jpg | 13-01 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
+| iphone-friend-chapters.join-link | 用链接加入 | 一格贴链接；小字写明对方会看到名字和 Apple 账户的邮箱或电话，只用信得过的人发来的链接；按钮「申请加入」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p02.jpg | 13-07 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
+| iphone-friend-chapters.join-link-wrong | 用链接加入 · 链接不对 | 格子下写「这不是篇章链接」和「请朋友从 Moments 里再复制一次」；按钮变淡 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p06.jpg | 13-08 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
+| iphone-friend-chapters.asked | 申请之后 | 卡片写哪天申请的，不写「等待同意」；写明看不出有没有拒绝；「看看同意了没有」「再申请一次」「不再显示」三个都看得见 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p03.jpg | 13-04 | `MomentsPhoneUITests/FriendChaptersUITests/testAskingWithALink` |
+| iphone-friend-chapters.asked-unknown | 申请 · 不知道发出去没有 | 卡片写「不知道申请发出去没有」，「看一下」和「再申请一次」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p43.jpg | 13-05 | — 只有样子，发版前看截图 |
+| iphone-friend-chapters.accepted | 同意以后，再打开链接 | 写谁同意了、能做什么、里面的人看得到什么、照片不会自己进「时刻」；按钮「加入」，下面「以后再说」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p04.jpg | 13-09 | `MomentsPhoneUITests/FriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
+| iphone-friend-chapters.list | 篇章页 · 有朋友的篇章 | 「和朋友的篇章」下一张卡片：封面、名字、照片数、人数和小脸；下面一行「用链接加入…」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p05.jpg | 13-10 | `MomentsPhoneUITests/FriendChaptersUITests/testALinkFromOutsideAsksBeforeGoingIn` |
+| iphone-friend-chapters.list-request | 篇章页 · 有人想加入 | 同一张卡片上多一个标记「有人想加入」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p07.jpg | 13-03 | — 只有样子，发版前看截图 |
 | iphone-friend-chapters.people-request | 篇章里的人 · 有人想加入 | 想加入的人排最上面，有名字和邮箱或电话，「不同意」「同意」并排；一句提醒先确认认识；下面是已经在里面的人 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p08.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | iphone-friend-chapters.people-approved | 篇章里的人 · 同意了还没进来 | 「已经同意的人」单独一块，写还没进来、请对方再打开一次链接 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p42.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | iphone-friend-chapters.read | 打开篇章 | 封面写日期范围、天数、照片数和谁开始的；「写几句…」「加照片…」「从我的篇章里带…」三个按钮都看得见；照片按拍摄的日子排，日期是标题，右边写几张 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/p09.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
