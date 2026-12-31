@@ -20,10 +20,11 @@ final class MomentsNewWindowUITests: XCTestCase {
         app.launch()
         app.activate()
         app.assertForeground()
+        declineToReopenWindows()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments opened no window")
         // The start page as it opens, nothing clicked first.
         XCTAssertTrue(element("sidebar.library").waitForExistence(timeout: timeout), "The start page did not load")
-        XCTAssertEqual(app.windows.count, 1)
+        XCTAssertEqual(app.windows.count, 1, "Windows of an earlier run came back; clear the app's saved state first")
 
         app.typeKey("n", modifierFlags: .command)
         XCTAssertFalse(app.wait(for: .notRunning, timeout: 5), "Command-N ended Moments")
@@ -48,6 +49,20 @@ final class MomentsNewWindowUITests: XCTestCase {
         app.typeKey("m", modifierFlags: .command)
         assertPageCommands(enabled: false, "with the only window minimised")
         XCTAssertEqual(app.state, .runningForeground, "Moments ended or left the foreground")
+
+        // Quit, not terminated: macOS then keeps no minimised window for the
+        // next test's launch.
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: timeout), "Command-Q did not quit Moments")
+    }
+
+    /// After a crash, this test's own on the old code for one, macOS asks at
+    /// the next launch whether to reopen the windows and holds the app until then.
+    private func declineToReopenWindows() {
+        let decline: XCUIElement = app.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH 'Don' AND label ENDSWITH 'Reopen' OR title BEGINSWITH 'Don' AND title ENDSWITH 'Reopen'"))
+            .firstMatch
+        if decline.waitForExistence(timeout: 3) { decline.click() }
     }
 
     private func waitForWindows(_ count: Int, _ message: String) {
