@@ -27,15 +27,31 @@ struct FriendChapterCloudSink: FriendChapterSink {
     }
 
     func request(_ saves: [FriendSave], deleting names: [String]) throws -> Request {
-        Request(
+        #if os(iOS)
+        try Self.checkPhone([], deleting: names, in: zoneID, account: account)
+        #endif
+        return Request(
             saves: try Self.records(saves, in: zoneID, account: account, pictureFile: pictureFile),
             deletes: names.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
         )
     }
 
+    /// Compiled in both apps, asked only on the iPhone.
+    nonisolated static func checkPhone(
+        _ saves: [FriendSave], deleting names: [String], in zoneID: CKRecordZone.ID, account: String
+    ) throws {
+        let isStarter = [account, CKCurrentUserDefaultName].contains(zoneID.ownerName)
+        guard FriendPhoneRule.mayDelete(names, isStarter: isStarter), saves.allSatisfy({ (save: FriendSave) -> Bool in
+            FriendPhoneRule.maySave(save, account: account, zoneName: zoneID.zoneName, isStarter: isStarter)
+        }) else { throw FriendSendTrouble.other("not on iPhone") }
+    }
+
     nonisolated static func records(
         _ saves: [FriendSave], in zoneID: CKRecordZone.ID, account: String, pictureFile: PictureFile
     ) throws -> [CKRecord] {
+        #if os(iOS)
+        try checkPhone(saves, deleting: [], in: zoneID, account: account)
+        #endif
         // The owner of one zone has two spellings. New records take the one of
         // the old versions, or CloudKit might see two zones and split the request.
         let zoneID = saves.lazy.compactMap { save in
