@@ -222,6 +222,20 @@ final class FriendChaptersHostTests: XCTestCase {
         XCTAssertNil(host.closedTitle)
     }
 
+    func testAClosedChapterStillGoingAwayIsForgottenForSomebodyElse() async throws {
+        let zone = try zone("7")
+        let seen: FriendChapterReading = chapter(zone)
+        let host = host(answer: { seen })
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        host.leaveClosed(page, isOnScreen: true)
+        XCTAssertFalse(page.isForgotten)
+        host.use(nil, reading: nil)
+        XCTAssertTrue(page.isForgotten, "Its page may still show")
+        host.pageWentAway(page)
+        XCTAssertNil(host.closedTitle)
+    }
+
     func testAClosedChapterIsNamedOnlyForItsOwnPage() async throws {
         let zone = try zone("7")
         let host = host(answer: { throw FriendReadFailure.notThere })

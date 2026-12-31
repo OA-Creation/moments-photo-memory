@@ -111,6 +111,8 @@ final class FriendChaptersHost {
         self.reading = nil
         FriendReadingImages.shared.clear()
         closedTitle = nil
+        // Its page may still be on the screen.
+        closing?.close(forgetting: true)
         closing = nil
         seen = [:]
         readingTools = reading

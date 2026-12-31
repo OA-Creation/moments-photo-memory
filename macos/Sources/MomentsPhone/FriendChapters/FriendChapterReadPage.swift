@@ -78,7 +78,7 @@ private struct FriendChapterReadContent: View {
         }
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
-        .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = false }) { (photo: FriendOpenedPhoto) in
+        .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
     }
