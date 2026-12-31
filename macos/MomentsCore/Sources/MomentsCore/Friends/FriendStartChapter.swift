@@ -68,7 +68,7 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
     public func send(
         _ step: FriendStep, seen: FriendWholeChapter, isStill: @escaping (FriendChapterWords) async -> Bool
     ) async throws -> FriendPostOutcome {
-        try await sender.send(step, seen: seen, isStill: isStill)
+        told(try await sender.send(step, seen: seen, isStill: isStill))
     }
 
     public func finish() async -> FriendPostOutcome? {
@@ -77,15 +77,22 @@ public final class FriendOwnChapter<Source: FriendChapterSource, Host: FriendCha
             return .notKnown(mayStillAppear: true, why: .ownFiles)
         }
         var last: FriendPostOutcome?
-        for note in notes { last = await sender.finish(note) }
+        for note in notes { last = told(await sender.finish(note)) }
         return last
+    }
+
+    /// The page of the start says it, so the chapter needn't.
+    private func told(_ outcome: FriendPostOutcome) -> FriendPostOutcome {
+        if case .notThere = outcome { sender.forgetAllNotAdded() }
+        return outcome
     }
 
     /// For a start that was interrupted, from the list of chapters. That says
     /// nothing about photos that aren't there, so the chapter does.
     public func finishInterrupted() async {
         guard let notes = try? journal.contents().actions.filter({ $0.zone == zone && $0.kind == .post }) else { return }
-        for note in notes { sender.writing.remember(await sender.finish(note), of: note) }
+        for note in notes { _ = await sender.finish(note) }
+        sender.writing.tellPages()
     }
 
     public func link() async -> URL? { await findLink(zone) }

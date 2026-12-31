@@ -152,6 +152,7 @@ public final class FriendAddFlow: Identifiable {
     }
 
     private func send(_ round: Round) async {
+        wasTold()
         trouble = nil
         wasNever = true
         isCalledOff = false
@@ -196,6 +197,7 @@ public final class FriendAddFlow: Identifiable {
             self.wasNever = wasNever
             trouble = why == .stopped ? nil : why
             page = isCalledOff && wasNever ? .confirm : .notAdded
+            if page == .confirm { wasTold() }
             readAgain()
         case .notKnown(_, let why):
             trouble = why == .stopped ? nil : why
@@ -251,6 +253,10 @@ public final class FriendAddFlow: Identifiable {
         chapter?.closeAdding(self)
     }
 
+    /// This page said that they weren't added, and the person went on from
+    /// there. Until then the chapter would say it.
+    func wasTold() { writing.sender.forgetNotAdded(Set(sent.map(\.name))) }
+
     /// The page went away. What was not sent yet is not sent any more.
     func close() {
         isDone = true
@@ -261,28 +267,8 @@ public final class FriendAddFlow: Identifiable {
 
 // MARK: The chapter's side
 
-/// Photos that somebody wanted in a chapter and that aren't in it, with no
-/// page open that could have told them. In memory, for all pages.
-struct FriendPhotosNotAdded: Equatable {
-    var count: Int
-    var wasNever: Bool
-}
-
 extension FriendAction {
     var photoNames: [String] { records.filter { FriendPhotoID(name: $0) != nil } }
-}
-
-extension MyWriting {
-    /// What became of photos that no open page is waiting for.
-    func remember(_ outcome: FriendPostOutcome, of note: FriendAction) {
-        guard case .notThere(let wasNever, _) = outcome, note.kind == .post, !note.photoNames.isEmpty else { return }
-        remember(photos: note.photoNames.count, wasNever: wasNever, in: note.zoneName)
-    }
-
-    func remember(photos count: Int, wasNever: Bool, in chapterID: String) {
-        let before = photosNotAdded(in: chapterID)
-        setPhotosNotAdded(.init(count: count + (before?.count ?? 0), wasNever: wasNever && before?.wasNever != false), in: chapterID)
-    }
 }
 
 extension FriendWritingModel {
@@ -299,11 +285,15 @@ extension FriendWritingModel {
         if let openPhotos, openPhotos > 0 {
             return hasLooked || page.note != nil && !page.isReading ? PhotoNotice(count: openPhotos, state: .unanswered) : nil
         }
-        return writing.photosNotAdded(in: sender.zone.zoneName).map { PhotoNotice(count: $0.count, state: $0.wasNever ? .notAdded : .notThere) }
+        guard !notAdded.isEmpty else { return nil }
+        return PhotoNotice(count: notAdded.reduce(0) { $0 + $1.photos.count }, state: notAdded.allSatisfy(\.wasNever) ? .notAdded : .notThere)
     }
 
     /// "Hide this" on what wasn't added.
-    public func hidePhotoNotice() { writing.setPhotosNotAdded(nil, in: sender.zone.zoneName) }
+    public func hidePhotoNotice() {
+        sender.forgetNotAdded(Set(notAdded.flatMap(\.photos)))
+        load()
+    }
 
     /// While it isn't known whether earlier photos are there, more of them
     /// could be the same ones.
@@ -318,7 +308,7 @@ extension FriendWritingModel {
         sending lend: @escaping (([FriendStep.Photo]) async throws -> FriendPostOutcome) async throws -> FriendPostOutcome,
         naming: @escaping ([FriendPhotoID]) -> Void
     ) async throws -> FriendPostOutcome {
-        var result: Result<FriendPostOutcome, any Error> = .failure(CancellationError()), count = 0
+        var result: Result<FriendPostOutcome, any Error> = .failure(CancellationError())
         let task = run {
             do {
                 try Task.checkCancellation()
@@ -330,14 +320,11 @@ extension FriendWritingModel {
                 result = .success(try await lend { photos in
                     let post = try FriendStep(photos: photos).post(to: seen.reading, zoneName: sender.zone.zoneName, period: period)
                     naming(post.photos.map(\.id))
-                    count = photos.count
                     return try await sender.post(post, seen: seen)
                 })
                 // Its page is gone: the chapter tells it.
                 guard self.page?.adding == nil else { return }
-                if case .notThere(let wasNever, _) = try result.get() {
-                    self.writing.remember(photos: count, wasNever: wasNever, in: sender.zone.zoneName)
-                }
+                self.load()
                 await self.page?.refresh()
             } catch { result = .failure(error) }
         }

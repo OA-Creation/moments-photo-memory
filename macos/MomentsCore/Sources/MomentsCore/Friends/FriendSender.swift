@@ -179,6 +179,9 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
     /// `finish` comes to the same end.
     private func end(_ action: FriendAction, _ outcome: FriendPostOutcome, wasAdded: Bool?) -> FriendPostOutcome {
         if let wasAdded, !noteWords(of: action, wasAdded: wasAdded) { return outcome }
+        if case .notThere(let wasNever, _) = outcome {
+            do { try journal.noteNotAdded(action, wasNever: wasNever) } catch { return outcome }
+        }
         try? journal.end(action)
         return outcome
     }

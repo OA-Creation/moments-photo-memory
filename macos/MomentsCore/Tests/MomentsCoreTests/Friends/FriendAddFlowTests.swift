@@ -402,7 +402,88 @@ final class FriendAddFlowTests: XCTestCase {
         ))
         await own.finishInterrupted()
         XCTAssertEqual(try sender.notes(), [])
+        restart(as: starter)
         let model = try await open()
+        XCTAssertEqual(model.writing?.photoNotice, .init(count: 2, state: .notAdded))
+    }
+
+    /// The chapter's own look settles it while the page still says that it
+    /// isn't known.
+    func testWhatTheChapterFindsOutBehindTheOpenPageIsTold() async throws {
+        let model = try await open()
+        let flow = try await pick(model, ["20261130T100000"])
+        cloud.deliveries = [.never]
+        cloud.meanwhile = { self.server.isReachable = false }
+        await flow.add()
+        XCTAssertEqual(flow.page, .notKnown)
+        try await rest(model)
+        cloud.meanwhile = {}
+        server.isReachable = true
+        await model.writing?.check()
+        XCTAssertEqual(try sender.notes(), [])
+        flow.cancel()
+        XCTAssertNil(model.adding)
+        XCTAssertEqual(model.writing?.photoNotice, .init(count: 1, state: .notAdded))
+    }
+
+    func testWhatThePageSaidItselfIsNotToldAgain() async throws {
+        let model = try await open()
+        let flow = try await pick(model, ["20261130T100000"])
+        cloud.deliveries = [.never]
+        await flow.add()
+        XCTAssertEqual(flow.page, .notAdded)
+        await flow.tryAgain()
+        XCTAssertNil(model.adding)
+        try await rest(model)
+        XCTAssertEqual(there, 1)
+        XCTAssertNil(model.writing?.photoNotice)
+
+        let second = try await pick(model, ["20261130T100000"])
+        cloud.deliveries = [.never]
+        await second.add()
+        XCTAssertEqual(second.page, .notAdded)
+        second.cancel()
+        XCTAssertNil(model.writing?.photoNotice)
+    }
+
+    func testOtherPhotosDoNotHideThoseThatDidNotArrive() async throws {
+        try await interrupt(.never)
+        server.isReachable = true
+        let model = try await open()
+        let flow = try await pick(model, ["20261201T100000"])
+        await flow.add()
+        XCTAssertNil(model.adding)
+        try await rest(model)
+        XCTAssertEqual(there, 1)
+        XCTAssertEqual(model.writing?.photoNotice, .init(count: 2, state: .notAdded))
+    }
+
+    func testPhotosThatDidNotArriveAreStillNamedAfterAnotherRestart() async throws {
+        try await interrupt(.never)
+        server.isReachable = true
+        var model = try await open()
+        XCTAssertEqual(model.writing?.photoNotice, .init(count: 2, state: .notAdded))
+        model.close()
+        restart()
+        model = try await open()
+        XCTAssertEqual(model.writing?.photoNotice, .init(count: 2, state: .notAdded))
+        model.writing?.hidePhotoNotice()
+        model.close()
+        restart()
+        model = try await open()
+        XCTAssertNil(model.writing?.photoNotice)
+    }
+
+    func testLeavingInTheMiddleIsStillToldAfterARestart() async throws {
+        var model = try await open()
+        let flow = try await pick(model, ["20261130T100000", "20261130T110000"])
+        cloud.deliveries = [.never]
+        cloud.meanwhile = { [flow] in flow.cancel(); flow.cancel(); self.cloud.meanwhile = {} }
+        await flow.add()
+        try await rest(model)
+        model.close()
+        restart()
+        model = try await open()
         XCTAssertEqual(model.writing?.photoNotice, .init(count: 2, state: .notAdded))
     }
 

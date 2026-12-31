@@ -17,6 +17,9 @@ public protocol FriendContributing: AnyObject {
     /// Once, as the person confirmed. When it throws, nothing was sent.
     func takeOut(_ names: Set<String>, seen: FriendWholeChapter) async throws -> FriendTakeOutOutcome
     func look(after action: FriendAction) async -> FriendTakeOutOutcome
+    /// Photos of earlier posts that aren't there, until the person was told.
+    func notAdded() throws -> [FriendJournal.NotAdded]
+    func forgetNotAdded(_ photos: Set<String>)
 }
 
 extension FriendSender: FriendContributing {
@@ -31,6 +34,12 @@ extension FriendSender: FriendContributing {
     public func post(_ post: FriendPost, seen: FriendWholeChapter) async throws -> FriendPostOutcome {
         try await self.post(post, seen: seen, lastCheck: {})
     }
+
+    public func notAdded() throws -> [FriendJournal.NotAdded] { try journal.notAdded(in: zone) }
+
+    public func forgetNotAdded(_ photos: Set<String>) { journal.forgetNotAdded(photos, in: zone) }
+
+    func forgetAllNotAdded() { forgetNotAdded(Set(((try? notAdded()) ?? []).flatMap(\.photos))) }
 }
 
 /// What this person writes and takes out on one open page. Everything they
@@ -101,6 +110,8 @@ public final class FriendWritingModel: MyWritingPage {
     /// How many photos may be in the chapter, or not; nil while the notes
     /// can't be read.
     private(set) var openPhotos: Int?
+    /// Photos that nobody told the person about yet.
+    private(set) var notAdded: [FriendJournal.NotAdded] = []
     /// What may have gone out before the page was opened was looked after.
     private(set) var hasLooked = false
     @ObservationIgnored private var isSettled = false
@@ -204,6 +215,7 @@ public final class FriendWritingModel: MyWritingPage {
         guard isOpen, let notes = try? sender.notes() else { return }
         noted = Set(notes.flatMap(\.targets))
         openPhotos = notes.reduce(0) { $0 + ($1.kind == .post ? $1.photoNames.count : 0) }
+        notAdded = (try? sender.notAdded()) ?? notAdded
         guard let entries = try? writing.contents().entries else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
@@ -344,8 +356,6 @@ public final class FriendWritingModel: MyWritingPage {
             if case .added(let notThereNow) = outcome { found(note.words.filter { !notThereNow.contains($0.record) }) }
             guard !note.photoNames.isEmpty else { continue }
             photos = outcome
-            // An open page of theirs tells it itself.
-            if page?.adding == nil { writing.remember(outcome, of: note) }
         }
         return photos
     }

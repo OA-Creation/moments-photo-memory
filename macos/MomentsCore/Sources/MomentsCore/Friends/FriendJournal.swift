@@ -285,6 +285,49 @@ public final class FriendJournal {
         return try result.get()
     }
 
+    // MARK: Photos that weren't added
+
+    /// Photos of a post that ended without them in the chapter. Kept from the
+    /// moment that is certain until somebody was told.
+    public struct NotAdded: Equatable, Sendable, Codable {
+        public let zoneName: String
+        public let zoneOwnerName: String
+        public let photos: [String]
+        /// They surely never were there.
+        public let wasNever: Bool
+    }
+
+    /// Before `end`: if this throws, `action` must stay.
+    func noteNotAdded(_ action: FriendAction, wasNever: Bool) throws {
+        let photos = action.photoNames
+        guard action.kind == .post, !photos.isEmpty else { return }
+        try check(action)
+        let note = NotAdded(zoneName: action.zoneName, zoneOwnerName: action.zoneOwnerName, photos: photos, wasNever: wasNever)
+        try attempt { try disk.write(JSONEncoder().encode(note), notAddedFile(action.id)) }
+    }
+
+    func notAdded(in zone: FriendChapterZone) throws -> [NotAdded] { try notAddedFiles(in: zone).map(\.note) }
+
+    /// The person was told about these photos.
+    func forgetNotAdded(_ photos: Set<String>, in zone: FriendChapterZone) {
+        for (file, note) in (try? notAddedFiles(in: zone)) ?? [] where !photos.isDisjoint(with: note.photos) { try? disk.remove(file) }
+    }
+
+    private func notAddedFiles(in zone: FriendChapterZone) throws -> [(file: URL, note: NotAdded)] {
+        guard isOpen else { throw Trouble.closed }
+        return try attempt {
+            try disk.list(folder).filter { $0.pathExtension == Self.notAdded }.compactMap { file in
+                guard let note = try? JSONDecoder().decode(NotAdded.self, from: disk.read(file)),
+                      note.zoneName == zone.zoneName, note.zoneOwnerName == zone.zoneOwnerName else { return nil }
+                return (file, note)
+            }
+        }
+    }
+
+    private static let notAdded = "not-added"
+
+    private func notAddedFile(_ id: String) -> URL { folder.appendingPathComponent("\(id).\(Self.notAdded)", isDirectory: false) }
+
     // MARK: Files
 
     private func check(_ action: FriendAction) throws {

@@ -194,6 +194,8 @@ public final class MyWriting {
         for other in memory.pages where other.page !== page { other.page?.wordsChanged() }
     }
 
+    func tellPages() { for each in memory.pages { each.page?.wordsChanged() } }
+
     func tellPages(gone names: Set<String>) { for each in memory.pages { each.page?.wentFromChapter(names) } }
 
     /// Nil if the page that asked is gone.
@@ -203,12 +205,6 @@ public final class MyWriting {
 
     func setDeletion(_ deletion: MyWritingDeletion?, in chapterID: String) {
         memory.deletions[folder.appendingPathComponent(chapterID)] = deletion
-    }
-
-    func photosNotAdded(in chapterID: String) -> FriendPhotosNotAdded? { memory.photosNotAdded[folder.appendingPathComponent(chapterID)] }
-
-    func setPhotosNotAdded(_ photos: FriendPhotosNotAdded?, in chapterID: String) {
-        memory.photosNotAdded[folder.appendingPathComponent(chapterID)] = photos
     }
 
     func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
@@ -494,7 +490,6 @@ public final class MyWritingMemory {
     fileprivate var refused: Set<URL> = []
     @ObservationIgnored fileprivate var pages: [Page] = []
     fileprivate var deletions: [URL: MyWritingDeletion] = [:]
-    fileprivate var photosNotAdded: [URL: FriendPhotosNotAdded] = [:]
 
     public init() {}
 

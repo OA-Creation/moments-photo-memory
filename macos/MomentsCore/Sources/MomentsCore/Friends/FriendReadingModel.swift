@@ -227,6 +227,7 @@ public final class FriendReadingModel {
     /// The page of `flow` went away, however that came.
     public func closeAdding(_ flow: FriendAddFlow) {
         flow.close()
+        if flow.page == .notAdded { flow.wasTold() }
         guard adding === flow else { return }
         adding = nil
         if let first = flow.first { arrived = first }
@@ -235,7 +236,6 @@ public final class FriendReadingModel {
 
     /// iCloud confirmed them: shown at once, and the next read decides.
     func landed(_ photos: [FriendPhotoID]) {
-        writing?.hidePhotoNotice()
         showAgain { reading in photos.reduce(reading) { $0.with(photo: $1) } }
     }
 

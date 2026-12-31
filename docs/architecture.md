@@ -281,7 +281,7 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
 - **What proves it:** `friends.add.fact.size` stands there before anything is sent, and `friends.read.range` counts more photos only after the press. `many`: `friends.add.left` waits for another press.
   `full` and `offline`: the page says that nothing was added and keeps the photos. `lost`: it says that this isn't known, never sends again and only looks; closed, the chapter goes on saying so with `friends.interrupted`, and `friends.add` is off until it is known, because the same photos could be added twice.
 - **Who reads and sends:** `FriendAddFlow` is the page's steps; `FriendAddCopies` loads what was picked and keeps only the clean copies, in memory; `FriendWritingModel` sends them through the chapter's one `FriendSender`, in line with the words → `FriendChapterCloudSink.swift`, with `FriendStepPictures.swift` for the files.
-  A post whose end isn't known is in `FriendJournal`; the chapter's next opening looks after it, and photos that didn't arrive are named by `photoNotice` until the person hides it.
+  A post whose end isn't known is in `FriendJournal`; the chapter's next opening looks after it, and photos that didn't arrive are noted there too, before the post's own note goes, and named by `photoNotice` until the page that sent them said it or the person hides it.
 - **Where it is:** the parts both apps show are in `FriendAddViews.swift`, the pages in each app's `FriendAddSheet.swift`.
 
 ### Asking to join
