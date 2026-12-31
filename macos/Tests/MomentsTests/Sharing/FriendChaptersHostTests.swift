@@ -85,4 +85,29 @@ final class FriendChaptersHostTests: XCTestCase {
         host.takeLink()
         XCTAssertTrue(host.join === page, "The second link goes into the open page")
     }
+
+    func testAPageThatGoesAwayInAnyWaySendsNothingMore() async throws {
+        let host = FriendChaptersHost()
+        var sent = 0
+        host.model.use(FriendChaptersTools(
+            canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { [] }, forget: { _ in },
+            open: { _ in .canAsk }, accept: { _ in .outdated },
+            ask: { _ in
+                try await Task.sleep(for: .seconds(30))
+                sent += 1
+                throw FriendNotAsked.leadsNowhere
+            },
+            picture: { _, _ in nil }
+        ))
+        host.openJoin()
+        let page = try XCTUnwrap(host.join)
+        page.text = "https://www.icloud.com/share/0a1B"
+        let tap = Task { await page.ask() }
+        while !page.isWaiting { await Task.yield() }
+        // As a swipe down does it, by the sheet's binding.
+        host.join = nil
+        await tap.value
+        XCTAssertEqual(sent, 0)
+        XCTAssertFalse(host.model.isJoining)
+    }
 }

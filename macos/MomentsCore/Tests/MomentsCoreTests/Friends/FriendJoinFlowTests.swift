@@ -103,4 +103,104 @@ final class FriendJoinFlowTests: XCTestCase {
         XCTAssertEqual(flow.text, other.url.absoluteString)
         XCTAssertTrue(flow.mayAsk)
     }
+
+    /// Waits like a slow lookup, until the test lets it go.
+    private final class Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        private(set) var arrived = 0
+        func pass() async {
+            arrived += 1
+            if isOpen { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func open() { isOpen = true; waiting.forEach { $0.resume() }; waiting = [] }
+    }
+
+    private func until(_ holds: () -> Bool) async {
+        for _ in 0 ..< 1_000 where !holds() { await Task.yield() }
+        XCTAssertTrue(holds())
+    }
+
+    func testClosingBeforeTheRequestWentOutSendsNothing() async {
+        let gate = Gate()
+        var sent = 0
+        use(ask: { [asked] _ in
+            await gate.pass()
+            try Task.checkCancellation()
+            sent += 1
+            return asked
+        })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        await until { gate.arrived == 1 }
+        flow.close()
+        XCTAssertFalse(model.isJoining, "The next opening doesn't wait for this one")
+        gate.open()
+        await tap.value
+        XCTAssertEqual(sent, 0)
+        XCTAssertNil(model.notice)
+        await flow.ask()
+        XCTAssertEqual(gate.arrived, 1, "A closed page asks nobody")
+    }
+
+    func testNotNowBeforeGoingInKeepsThemOut() async {
+        let gate = Gate()
+        var entered = 0
+        use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in
+            await gate.pass()
+            if Task.isCancelled { return .outdated }
+            entered += 1
+            return .own(zone)
+        })
+        let flow = FriendJoinFlow(model: model)
+        await flow.look(at: link)
+        let tap = Task { await flow.goIn() }
+        await until { gate.arrived == 1 }
+        flow.close()
+        gate.open()
+        await tap.value
+        XCTAssertEqual(entered, 0)
+        XCTAssertEqual(reads, 1, "They may be in all the same: the list looks")
+    }
+
+    func testClosingAfterTheRequestWentOutShowsItOnTheList() async {
+        let gate = Gate()
+        var notes: [FriendRequestNote] = []
+        model.use(FriendChaptersTools(
+            canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { notes }, forget: { _ in },
+            open: { _ in .canAsk }, accept: { _ in .outdated },
+            ask: { _ in
+                notes = [FriendRequestNote(id: "a", askedAt: Date(), isConfirmed: false)]
+                await gate.pass()
+                return .notConfirmed(notes[0], why: .stopped)
+            },
+            picture: { _, _ in nil }
+        ))
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        await until { gate.arrived == 1 }
+        flow.close()
+        gate.open()
+        await tap.value
+        XCTAssertEqual(model.requests, notes)
+    }
+
+    func testASecondLinkIsLookedAtWhileTheFirstStillWaits() async {
+        let gate = Gate()
+        use(open: { [link, zone] opened in
+            if opened == link { await gate.pass(); return .leadsNowhere }
+            return .mayAccept(zone)
+        })
+        let flow = FriendJoinFlow(model: model)
+        let first = Task { await flow.look(at: link) }
+        await until { gate.arrived == 1 }
+        await flow.look(at: other)
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+        XCTAssertFalse(flow.isWaiting)
+        gate.open()
+        await first.value
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+        XCTAssertNil(flow.notice, "The first link's answer says nothing about the second")
+    }
 }

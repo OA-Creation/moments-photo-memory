@@ -4,23 +4,20 @@ import XCTest
 /// page, on made-up chapters.
 final class FriendChaptersTourUITests: PhoneTourCase {
     func test13FriendChapters() {
-        let stops: [(id: String, title: String, state: String, wait: String)] = [
-            ("01", "和朋友的篇章（还没有）", "empty", "friends.startOnMac"),
-            ("02", "和朋友的篇章（有一个）", "list", "friends.card"),
-            ("03", "有人想加入", "asks", "friends.card"),
-            ("04", "申请之后", "asked", "friends.asked"),
-            ("05", "不知道申请发出去没有", "unknown", "friends.unknown"),
-            ("06", "没有读完", "incomplete", "friends.incomplete"),
-        ]
+        let absent = "「篇章」里没有出现「和朋友的篇章」的这个状态"
         begin("13", "和朋友的篇章", scenario: "empty", more: ["-MomentsFriendDemo", "empty"])
-        for (index, stop) in stops.enumerated() {
-            if index > 0 { relaunch(scenario: "empty", more: ["-MomentsFriendDemo", stop.state]) }
-            if openTab("tab.chapters") {
-                shot(stop.id, stop.title, when: stop.wait, else: "「篇章」里没有出现「和朋友的篇章」的这个状态")
-            } else {
-                missing(stop.id, stop.title, "底栏没有「篇章」")
-            }
-        }
+        _ = openTab("tab.chapters")
+        shot("01", "和朋友的篇章（还没有）", when: "friends.startOnMac", else: absent)
+        chapters("list")
+        shot("02", "和朋友的篇章（有一个）", when: "friends.card", else: absent)
+        chapters("asks")
+        shot("03", "有人想加入", when: "friends.card", else: absent)
+        chapters("asked")
+        shot("04", "申请之后", when: "friends.asked", else: absent)
+        chapters("unknown")
+        shot("05", "不知道申请发出去没有", when: "friends.unknown", else: absent)
+        chapters("incomplete")
+        shot("06", "没有读完", when: "friends.incomplete", else: absent)
         relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "empty", "-MomentsFriendDemoLink", "https://www.icloud.com/share/0a7KfDemo"])
         shot("07", "用链接加入", when: "friends.join.whoSees", else: "打开链接后没有出现「用链接加入」")
         relaunch(scenario: "empty", more: ["-MomentsFriendDemo", "empty"])
@@ -46,5 +43,10 @@ final class FriendChaptersTourUITests: PhoneTourCase {
             missing("10", "自己的篇章下面", "自己的篇章下面没有「和朋友的篇章」")
         }
         finish()
+    }
+
+    private func chapters(_ state: String) {
+        relaunch(scenario: "empty", more: ["-MomentsFriendDemo", state])
+        _ = openTab("tab.chapters")
     }
 }

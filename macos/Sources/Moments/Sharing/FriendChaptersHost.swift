@@ -14,8 +14,11 @@ final class FriendChaptersHost {
     let model = FriendChaptersModel()
     /// A link the system handed over, until the join page took it.
     private(set) var openedLink: FriendChapterLink?
-    /// The join page while it is open, over the Chapters page.
-    var join: FriendJoinFlow?
+    /// The join page while it is open, over the Chapters page. However it
+    /// goes away, what it had not sent yet is not sent any more.
+    var join: FriendJoinFlow? {
+        didSet { if oldValue !== join { oldValue?.close() } }
+    }
 
     @ObservationIgnored private weak var sharing: SharingController?
     private var account: String?

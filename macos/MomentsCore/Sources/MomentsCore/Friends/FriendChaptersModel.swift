@@ -86,6 +86,8 @@ public final class FriendChaptersModel {
     /// Goes up with the account, so that nothing of the last one arrives.
     @ObservationIgnored private var era = 0
     @ObservationIgnored private var newestRead = 0
+    /// Goes up with each way in that starts or is let go.
+    @ObservationIgnored private var newestJoin = 0
 
     public init() {}
 
@@ -136,6 +138,14 @@ public final class FriendChaptersModel {
     /// The text in the field changed, or the page closed.
     public func clearNotice() { notice = nil }
 
+    /// Nobody waits for the running way in any more: its answer changes only
+    /// the list, never a page.
+    public func letGo() {
+        newestJoin += 1
+        isJoining = false
+        notice = nil
+    }
+
     /// The page said before who will see what. Looks first: whoever may go in
     /// already doesn't ask.
     public func askToJoin(_ text: String) async -> JoinStep {
@@ -143,64 +153,71 @@ public final class FriendChaptersModel {
         return await joining { tools in
             do {
                 switch try await tools.ask(link) {
-                case .submitted, .notConfirmed: return .asked
-                case .outdated: return .stay
+                case .submitted, .notConfirmed: return .step(.asked)
+                case .outdated: return .step(.stay)
                 }
             } catch FriendNotAsked.meaning(let meaning) {
                 switch meaning {
-                case .isIn, .own: return .isIn
-                case .invited: return .mayAccept(link)
-                case .newerVersion: return self.say(.newerVersion)
-                case .somethingElse, .canAsk: return self.say(.notALink)
+                case .isIn, .own: return .step(.isIn)
+                case .invited: return .step(.mayAccept(link))
+                case .newerVersion: return .say(.newerVersion)
+                case .somethingElse, .canAsk: return .say(.notALink)
                 }
             } catch FriendNotAsked.leadsNowhere {
-                return self.say(.leadsNowhere)
+                return .say(.leadsNowhere)
             } catch FriendSendTrouble.wait {
-                return self.say(.offline)
-            } catch { return self.say(.failed) }
+                return .say(.offline)
+            } catch { return .say(.failed) }
         }
     }
 
     /// A link the system handed over. Sends nothing.
     public func look(at link: FriendChapterLink) async -> JoinStep {
-        await joining { tools in self.step(await tools.open(link), link) }
+        await joining { tools in Self.answer(await tools.open(link), link) }
     }
 
     /// The person's yes to going in.
     public func accept(_ link: FriendChapterLink) async -> JoinStep {
-        await joining { tools in self.step(await tools.accept(link), link) }
+        await joining { tools in Self.answer(await tools.accept(link), link) }
     }
 
-    private func step(_ entry: FriendEntry, _ link: FriendChapterLink) -> JoinStep {
+    private enum JoinAnswer {
+        case step(JoinStep)
+        /// Stays on the page, which says why.
+        case say(JoinNotice)
+    }
+
+    private static func answer(_ entry: FriendEntry, _ link: FriendChapterLink) -> JoinAnswer {
         switch entry {
-        case .isIn, .own: return .isIn
-        case .mayAccept: return .mayAccept(link)
+        case .isIn, .own: .step(.isIn)
+        case .mayAccept: .step(.mayAccept(link))
         // The page to ask from is open already.
-        case .canAsk, .outdated: return .stay
-        case .newerVersion: return say(.newerVersion)
-        case .somethingElse: return say(.notALink)
-        case .leadsNowhere: return say(.leadsNowhere)
-        case .notKnown(.wait?): return say(.offline)
-        case .notKnown: return say(.failed)
+        case .canAsk, .outdated: .step(.stay)
+        case .newerVersion: .say(.newerVersion)
+        case .somethingElse: .say(.notALink)
+        case .leadsNowhere: .say(.leadsNowhere)
+        case .notKnown(.wait?): .say(.offline)
+        case .notKnown: .say(.failed)
         }
     }
 
-    private func say(_ notice: JoinNotice) -> JoinStep {
-        self.notice = notice
-        return .stay
-    }
-
     /// One at a time: a second tap sends nothing.
-    private func joining(_ work: (FriendChaptersTools) async -> JoinStep) async -> JoinStep {
+    private func joining(_ work: (FriendChaptersTools) async -> JoinAnswer) async -> JoinStep {
         guard let tools, !isJoining else { return .stay }
-        let now = era
+        newestJoin += 1
+        let (mine, now) = (newestJoin, era)
         isJoining = true
         notice = nil
-        let step = await work(tools)
-        guard now == era else { notice = nil; return .stay }
-        isJoining = false
+        let answer = await work(tools)
+        guard now == era else { return .stay }
         readRequests()
-        return step
+        if mine == newestJoin { isJoining = false }
+        switch answer {
+        case .step(let step): return step
+        case .say(let why):
+            if mine == newestJoin { notice = why }
+            return .stay
+        }
     }
 
     private func readRequests() { requests = (try? tools?.requests()) ?? requests }

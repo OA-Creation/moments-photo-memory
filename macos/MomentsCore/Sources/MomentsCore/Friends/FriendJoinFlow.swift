@@ -26,10 +26,21 @@ public final class FriendJoinFlow: Identifiable {
     /// Goes up with a link the system hands over, so that an older answer
     /// doesn't close the page.
     @ObservationIgnored private var turn = 0
+    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var running: [Int: Task<FriendChaptersModel.JoinStep, Never>] = [:]
 
     public init(model: FriendChaptersModel, text: String = "") {
         self.model = model
         self.text = text
+    }
+
+    /// The page went away. What was not sent yet is not sent any more, and
+    /// nobody goes in; what was sent stands, and the list shows it.
+    public func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        if !running.isEmpty { model.letGo() }
+        running.values.forEach { $0.cancel() }
     }
 
     /// Under the field, about what is in it.
@@ -48,9 +59,11 @@ public final class FriendJoinFlow: Identifiable {
         await follow { await self.model.askToJoin(text) }
     }
 
-    /// A link the system handed over goes into the field. Sends nothing.
+    /// A link the system handed over goes into the field. Sends nothing, and
+    /// doesn't wait for what is still running about another link.
     public func look(at link: FriendChapterLink) async {
-        turn += 1
+        guard !isClosed else { return }
+        if !running.isEmpty { model.letGo() }
         text = link.url.absoluteString
         page = .paste
         mayAccept = nil
@@ -63,14 +76,18 @@ public final class FriendJoinFlow: Identifiable {
         await follow { await self.model.accept(mayAccept) }
     }
 
-    private func follow(_ work: () async -> FriendChaptersModel.JoinStep) async {
+    /// The work is a task of its own, so that `close` can stop it.
+    private func follow(_ work: @escaping @MainActor () async -> FriendChaptersModel.JoinStep) async {
         // A second tap sends nothing and changes nothing here.
-        guard !model.isJoining else { return }
+        guard !isClosed, !model.isJoining else { return }
         turn += 1
         let mine = turn
         tried = text
-        let step = await work()
-        if mine == turn {
+        let task = Task { await work() }
+        running[mine] = task
+        let step = await task.value
+        running[mine] = nil
+        if mine == turn, !isClosed {
             switch step {
             case .stay:
                 // Not let in any more, and no reason to say: asking helps.
@@ -82,6 +99,7 @@ public final class FriendJoinFlow: Identifiable {
                 page = .beforeGoingIn
             }
         }
-        if step == .isIn { await model.refresh() }
+        // Closed on the way in: whether they are in, only the list can tell.
+        if step == .isIn || isClosed { await model.refresh() }
     }
 }

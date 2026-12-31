@@ -20,8 +20,9 @@ private struct FriendChaptersJoining: ViewModifier {
 }
 
 /// "Join with a link" (approved mock-ups p02, p06), and for whoever may go
-/// in already what that means (p04; without its headline: nobody approved
-/// anything just now, the person left before and comes back).
+/// in already what that means (p04, without its headline "%@ approved you":
+/// a yes lets the person in by itself, so whoever comes here has mostly left
+/// before, and the link doesn't tell which of the two it is).
 struct FriendJoinSheet: View {
     @Bindable var flow: FriendJoinFlow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
