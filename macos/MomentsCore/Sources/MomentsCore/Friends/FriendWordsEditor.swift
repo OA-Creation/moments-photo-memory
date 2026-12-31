@@ -2,6 +2,19 @@
 import Foundation
 import Observation
 
+/// The system's field on the screen. While an input method composes a word,
+/// the field shows letters that its binding gets late, in part or never.
+@MainActor
+public protocol FriendWordsScreen: AnyObject {
+    /// False once it is taken off the screen: what it says then counts no more.
+    var isOnScreen: Bool { get }
+    /// All it shows, also letters that are still being composed. Nil if that
+    /// can't be told.
+    var shown: String? { get }
+    /// The letters stay as they stand; the input method changes them no more.
+    func endComposing()
+}
+
 /// One opening of the field for words: new ones, or a change of the person's
 /// own. It shows and sends; the words themselves belong to `MyWriting`, which
 /// gets every change of the text at once, in every stage and also after the
@@ -20,8 +33,11 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         case full(FriendWritingModel.Unsent.State)
     }
 
-    /// Changed by typing only. Set from here it would break the system's undo.
+    /// For the system's field only, which changes it by typing. `words` says
+    /// what the person wrote.
     public var text: String { didSet { if text != oldValue { textChanged() } } }
+    /// What the field shows, or showed last: this is kept and sent.
+    public private(set) var words: String
     public private(set) var stage = Stage.writing
     /// The words couldn't be stored on this device, so they weren't sent.
     public var isNotKept: Bool { wasRefused || model.writing.isRefused(entryID) }
@@ -48,6 +64,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// Closed while its words were on their way.
     private(set) var isLeft = false
     @ObservationIgnored private var sending: Task<Void, Never>?
+    @ObservationIgnored private weak var screen: (any FriendWordsScreen)?
+    @ObservationIgnored private var hadScreen = false
 
     /// - Parameters:
     ///   - id: the piece of writing in `MyWriting`, a new one or one there.
@@ -61,6 +79,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         entryID = id
         self.place = place
         self.text = text
+        words = text
         base = record
         isNew = record == nil || isGone
         self.original = original
@@ -71,8 +90,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     public var photo: FriendPhotoID? { place.photoID.flatMap(FriendPhotoID.init(name:)) }
     var isInUse: Bool { !isDone && (!isLeft || stage == .sending && sending?.isCancelled == false) }
-    private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var isUnchanged: Bool { record != nil && text == original }
+    private var isBlank: Bool { words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isUnchanged: Bool { record != nil && words == original }
     public var maySend: Bool {
         // New words can't go under a photo that was taken out.
         guard !isBlank, !isDone, record != nil || photo.map(model.isGone) != true else { return false }
@@ -86,14 +105,49 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// Words that were left only on this device are a draft again from the
     /// moment the field opens with them.
-    func beginAgain() { textChanged() }
+    func beginAgain() { report() }
+
+    public func attach(_ screen: any FriendWordsScreen) {
+        self.screen = screen
+        hadScreen = true
+    }
+
+    /// The field shows something else, whether or not its binding says so.
+    public func screenChanged() {
+        guard !isLeft, !isDone, let screen, screen.isOnScreen, let shown = screen.shown else { return }
+        follow(shown)
+    }
 
     /// An input method may finish a word when the button was pressed already,
     /// and also when the field is closed.
     private func textChanged() {
+        let isThere = !isLeft && !isDone && (!hadScreen || screen?.isOnScreen == true)
+        let now = isThere ? screen?.shown ?? text : text
+        // A field that goes away may give up what it was composing. The
+        // person didn't delete that.
+        guard isThere || now.count >= words.count else { return }
+        follow(now)
+    }
+
+    private func follow(_ now: String) {
+        guard now != words else { return }
+        words = now
+        report()
+    }
+
+    /// The last moment at which the field can be asked.
+    private func takeIn() {
+        guard !isLeft, !isDone else { return }
+        if screen?.isOnScreen == true { screen?.endComposing() }
+        screenChanged()
+        // The next field that shows these words begins with `text`.
+        if text != words { text = words }
+    }
+
+    private func report() {
         wasRefused = false
         entryID = model.writing.type(
-            text, id: entryID, by: self, place: place, record: base, replacing: original, follows: submissionID
+            words, id: entryID, by: self, place: place, record: base, replacing: original, follows: submissionID
         )
         // A late word: the next moment may be the answer, or the last one.
         if stage != .writing || isDone { keep() }
@@ -104,6 +158,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// or the iPhone may be locked.
     @discardableResult
     public func keep() -> Bool {
+        screenChanged()
         model.writing.save()
         wasRefused = false
         return !isNotKept
@@ -115,6 +170,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     ///   something else, such as the next photo.
     public func leave(stopsSending: Bool = true) {
         guard !isDone else { return }
+        takeIn()
         isLeft = true
         if stage == .sending {
             keep()
@@ -138,6 +194,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// send, or the words couldn't be stored first.
     @discardableResult
     public func send() -> Task<Void, Never>? {
+        takeIn()
         guard maySend else { return nil }
         if isUnchanged {
             leave()
@@ -196,6 +253,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// the field just stays.
     public func deleteFromChapter() {
         guard mayDelete, let record else { return }
+        takeIn()
         let hasMore = !isUnchanged && !isBlank
         guard !hasMore || keep() else { return }
         if !hasMore { letGo() }
@@ -227,10 +285,10 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             guard let target = try target(in: seen.reading) else { return }
             // With what was finished since the button was pressed. Whatever
             // comes later follows this attempt.
-            let words = FriendPost.Words(writingID: entryID, text: text, target: target)
-            submissionID = words.submissionID
+            let post = FriendPost.Words(writingID: entryID, text: words, target: target)
+            submissionID = post.submissionID
             guard keep() else { throw MyWriting.Trouble.other }
-            await took(try await model.sender.post(FriendPost(photos: [], words: [words]), seen: seen), sent: words.text)
+            await took(try await model.sender.post(FriendPost(photos: [], words: [post]), seen: seen), sent: post.text)
         } catch {
             switch error {
             case let trouble as MyWriting.Trouble where trouble != .closed: couldNotKeep()
@@ -253,10 +311,10 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         guard let record else {
             // The same piece of writing got there another way.
             let entry = try model.writing.contents().entries.first { $0.id == entryID }
-            if let there = entry?.submissions.last(where: { $0.outcome == .added && $0.text == text })?.record,
-               let words = chapter.entries.first(where: { $0.name == there && $0.text == text }) {
+            if let there = entry?.submissions.last(where: { $0.outcome == .added && $0.text == words })?.record,
+               let found = chapter.entries.first(where: { $0.name == there && $0.text == words }) {
                 try setAside(isThere: true)
-                model.landed(words)
+                model.landed(found)
                 end()
                 return nil
             }
@@ -265,7 +323,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             return .newUnder(photo)
         }
         guard let entry = chapter.entries.first(where: { $0.name == record }) else { throw FriendNotSent.entryGone }
-        if entry.text == text {
+        if entry.text == words {
             // Changed to the same on another device.
             try setAside(isThere: true)
             model.landed(entry)

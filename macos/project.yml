@@ -253,6 +253,8 @@ targets:
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmPlayerTests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmWorkshopTests.swift
       - path: Tests/MomentsTests/Sharing/WordsKeptOnLeavingTests.swift
+      # The systems' own fields differ in what they tell while composing.
+      - path: Tests/MomentsTests/Sharing/FriendWordsFieldTests.swift
       - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:

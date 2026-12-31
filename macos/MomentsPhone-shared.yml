@@ -171,6 +171,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendStayViews.swift
       - path: Sources/Moments/Sharing/FriendStepPictures.swift
       - path: Sources/Moments/Sharing/FriendWordsOffer.swift
+      - path: Sources/Moments/Sharing/FriendWordsProbe.swift
       - path: Sources/Moments/Sharing/FriendWritingDemo.swift
       - path: Sources/Moments/Sharing/FriendWritingViews.swift
       - path: Sources/Moments/Sharing/InvitationCard.swift

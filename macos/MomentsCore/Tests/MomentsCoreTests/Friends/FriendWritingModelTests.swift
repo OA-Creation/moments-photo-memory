@@ -1239,12 +1239,139 @@ final class FriendWritingModelTests: XCTestCase {
         let next = writing.newWords(at: photo)
         next.text = "Once more"
         old.text = "Once"
+        // It loses nothing either.
+        old.text = "On"
+        old.text = ""
         XCTAssertEqual(Set(try everything()), ["Once", "Once more"])
         XCTAssertEqual(writing.unsent.map(\.text), ["Once"])
         await next.send()?.value
         await rest(model)
         let there = try await onServer()
         XCTAssertEqual(there, ["Once more"])
+    }
+
+    // MARK: Letters an input method is still composing
+
+    /// The system's field: its binding hears late, in part or never of what is
+    /// being composed.
+    private final class Screen: FriendWordsScreen {
+        var isOnScreen = true
+        var letters: String? = ""
+        private(set) var hasEnded = false
+        var shown: String? { letters }
+        func endComposing() { hasEnded = true }
+    }
+
+    private func compose(_ letters: String, binding: String, in field: FriendWordsEditor) -> Screen {
+        let screen = Screen()
+        field.attach(screen)
+        field.text = binding
+        screen.letters = letters
+        field.screenChanged()
+        return screen
+    }
+
+    /// Seen on the Mac: the field showed "nihao", the draft held "ni" or
+    /// nothing at all.
+    func testLettersStillBeingComposedStayWhenTheFieldCloses() async throws {
+        for binding in ["", "ni"] {
+            let model = await open(), writing = try XCTUnwrap(model.writing)
+            writing.write(at: photo)
+            let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: binding, in: field)
+            writing.closeEditor()
+            XCTAssertTrue(screen.hasEnded)
+            // The field gives up what it was composing while it goes away.
+            screen.letters = ""
+            field.screenChanged()
+            field.text = "n"
+            field.text = ""
+            model.close()
+            restart()
+            XCTAssertEqual(try everything(), ["nihao"], "The binding said \"\(binding)\"")
+            let next = await open()
+            next.writing?.write(at: photo)
+            XCTAssertEqual(next.writing?.editor?.text, "nihao")
+            // Emptied by the person: let go.
+            next.writing?.editor?.text = ""
+            next.writing?.closeEditor()
+            XCTAssertEqual(try everything(), [])
+        }
+    }
+
+    /// The field is gone before anybody can ask it, as with the next photo or
+    /// a sheet pulled down.
+    func testLettersStayWhenTheFieldIsGoneBeforeItIsLeft() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo), screen = compose("Once nihao", binding: "Once ", in: field)
+        screen.isOnScreen = false
+        screen.letters = ""
+        field.screenChanged()
+        field.text = "Once"
+        field.text = ""
+        field.leave(stopsSending: false)
+        model.close()
+        restart()
+        XCTAssertEqual(try everything(), ["Once nihao"])
+    }
+
+    /// The chapter closes under it, the app goes to the background or ends.
+    func testLettersStayWhateverEndsTheField() async throws {
+        for end in ["the page closes", "the app is left"] {
+            let model = await open(), writing = try XCTUnwrap(model.writing)
+            writing.write(at: photo)
+            let field = try XCTUnwrap(writing.editor), screen = Screen()
+            field.attach(screen)
+            // Nothing told the editor of them.
+            screen.letters = end
+            if end == "the page closes" { model.close() } else { field.keep() }
+            restart()
+            XCTAssertTrue(try everything().contains(end))
+        }
+    }
+
+    func testLettersStillBeingComposedAreSentAsTheyStand() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let field = try XCTUnwrap(writing.editor)
+        XCTAssertFalse(field.maySend)
+        _ = compose("nihao", binding: "", in: field)
+        XCTAssertTrue(field.maySend)
+        await field.send()?.value
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["nihao"])
+        XCTAssertNil(try kept().first { $0.draft != nil })
+    }
+
+    /// Choosing another word, or none, is typing like any other.
+    func testWhatThePersonComposesOverOrDeletesIsNotKept() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: "ni", in: field)
+        screen.letters = "你好"
+        field.text = "你好"
+        field.keep()
+        XCTAssertEqual(try everything(), ["你好"])
+        screen.letters = "你"
+        field.screenChanged()
+        writing.closeEditor()
+        XCTAssertEqual(try everything(), ["你"])
+    }
+
+    /// The field on the page stays there for the next words.
+    func testTheNextFieldTakesNothingFromTheOneBefore() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo), screen = compose("Sent", binding: "Sent", in: field)
+        await field.send()?.value
+        await rest(model)
+        let next = writing.newWords(at: photo)
+        screen.letters = "Another"
+        field.screenChanged()
+        screen.letters = nil
+        next.attach(screen)
+        next.screenChanged()
+        next.leave()
+        XCTAssertEqual(try everything(), ["Sent"])
     }
 
     func testWordsThatCantBeReadNowAreNotDeletedWithoutACopy() async throws {

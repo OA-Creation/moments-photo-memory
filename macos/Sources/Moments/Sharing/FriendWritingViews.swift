@@ -180,6 +180,7 @@ struct FriendWordsField: View {
             .scrollContentBackground(.hidden)
             .focused(isFocused)
             .disabled(editor.stage != .writing)
+            .background { FriendWordsProbe(editor: editor).accessibilityHidden(true) }
             .padding(10)
             .frame(minHeight: minHeight)
             .background(Paper.well, in: RoundedRectangle(cornerRadius: radius, style: .continuous))

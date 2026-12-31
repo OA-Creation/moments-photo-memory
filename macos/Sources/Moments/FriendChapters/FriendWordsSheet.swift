@@ -35,7 +35,7 @@ struct FriendWordsSheet: View {
     var body: some View {
         PaperSheet(FriendWords.title(editor)) {
             if case .compare(let inChapter) = editor.stage {
-                ScrollView { FriendWordsCompare(inChapter: inChapter, mine: editor.text, radius: PaperRadius.control, titleFont: .caption) }
+                ScrollView { FriendWordsCompare(inChapter: inChapter, mine: editor.words, radius: PaperRadius.control, titleFont: .caption) }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 140, radius: PaperRadius.control)
@@ -132,7 +132,7 @@ struct FriendWordsInlineField: View {
                 FriendWordsField(editor: editor, isFocused: isFocused, minHeight: 84, radius: PaperRadius.control)
                     .frame(maxHeight: 84)
                     .overlay(alignment: .topLeading) {
-                        if editor.text.isEmpty {
+                        if editor.words.isEmpty {
                             Text(verbatim: FriendWords.writeMore)
                                 .font(PaperType.memory)
                                 .foregroundStyle(Paper.muted)

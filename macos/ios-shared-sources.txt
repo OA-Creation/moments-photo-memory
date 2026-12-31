@@ -219,6 +219,7 @@ Sharing/FriendStartCopies.swift
 Sharing/FriendStayViews.swift
 Sharing/FriendStepPictures.swift
 Sharing/FriendWordsOffer.swift
+Sharing/FriendWordsProbe.swift
 Sharing/FriendWritingDemo.swift
 Sharing/FriendWritingViews.swift
 Sharing/InvitationCard.swift

@@ -269,6 +269,7 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
   `goneBefore`: the words aren't in the chapter, and `friends.unsent.toStart` puts them at its start, once.
 - **Who reads and sends:** `FriendWritingModel` (what isn't in the chapter, taking out) and `FriendWordsEditor` (one field) work through the chapter's one `FriendSender`, which `FriendChaptersHost` keeps for the whole app → `FriendChapterCloudSink.swift`.
   `MyWriting`, one for each account, owns the words from the first letter on: a field reports every change with `type` and only shows them; `MyWriting` alone saves (within 0.4 s, and again while the disk refuses).
+  SwiftUI's binding (`text`) leaves out letters an input method is still composing, so `FriendWordsProbe` behind the field reports what the field shows, and `FriendWordsEditor.words` is what is kept, sent and compared; once the field closed or left the screen, nothing late shortens it.
   What was typed after a text had gone out `follows` that submission, so what it is to replace is worked out from the outcome and not carried over by anyone.
   What may have gone out is in `FriendJournal` and is settled with `finish`, never sent again. `FriendWordsRandomTests` walks through random orders of all of this; extend it with any new event.
 - **Where it is:** the parts both apps show are in `FriendWritingViews.swift`, the sheets in `FriendWriteSheet.swift` (iPhone) and `FriendWordsSheet.swift` (Mac).

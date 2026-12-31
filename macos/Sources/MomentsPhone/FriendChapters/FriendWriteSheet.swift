@@ -66,7 +66,7 @@ struct FriendWriteSheet: View {
     @ViewBuilder
     private var page: some View {
         if case .compare(let inChapter) = editor.stage {
-            FriendWordsCompare(inChapter: inChapter, mine: editor.text, radius: PhoneRadius.field, titleFont: .footnote)
+            FriendWordsCompare(inChapter: inChapter, mine: editor.words, radius: PhoneRadius.field, titleFont: .footnote)
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 150, radius: PhoneRadius.field)
