@@ -141,8 +141,8 @@ extension FriendTestCloud: FriendDoorCloud {
             askers: Server.names(share.record.fields["askers"]).sorted().enumerated().map {
                 FriendAsker(id: $0, account: hidesAccounts ? nil : $1, name: "Name of \($1)", contact: nil)
             },
-            members: Server.names(share.record.fields["members"]).sorted().map {
-                FriendMember(account: hidesAccounts ? nil : $0, name: nil, isIn: true)
+            members: Server.names(share.record.fields["members"]).sorted().enumerated().map {
+                FriendMember(id: $0, account: hidesAccounts ? nil : $1, name: nil, isIn: true)
             }
         )
     }
@@ -155,6 +155,11 @@ extension FriendTestCloud: FriendDoorCloud {
 
     func refusal(of asker: FriendAsker, in share: Server.Version) throws -> [FriendSave] {
         [Self.answer(Self.person(asker, in: share), in: share, members: Server.names(share.record.fields["members"]))]
+    }
+
+    func removal(of member: FriendMember, in share: Server.Version, saving writer: FriendSave?) throws -> [FriendSave] {
+        let members = Server.names(share.record.fields["members"])
+        return [Self.answer("", in: share, members: members.subtracting([members.sorted()[member.id]]))] + [writer].compactMap { $0 }
     }
 
     private static func person(_ asker: FriendAsker, in share: Server.Version) -> String {

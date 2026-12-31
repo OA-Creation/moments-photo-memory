@@ -50,6 +50,11 @@ public struct FriendWriting: Equatable, Sendable {
         FriendWriting(state: .open, period: FriendRecordName.newRandom(), isUsed: false)
     }
 
+    /// The first record, for somebody who is put out before they had one.
+    static func removed() -> FriendWriting {
+        FriendWriting(state: .closed(.removed), period: FriendRecordName.newRandom(), isUsed: false)
+    }
+
     /// iCloud calls the account that is signed in by this name.
     static let currentUser = "__defaultOwner__"
 
