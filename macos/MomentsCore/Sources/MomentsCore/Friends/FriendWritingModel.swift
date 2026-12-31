@@ -72,6 +72,8 @@ public final class FriendWritingModel {
     public private(set) var unsent: [Unsent] = []
     /// This person's stay is open, by the last read.
     public private(set) var mayWrite = false
+    /// The words that are being written in a sheet.
+    public private(set) var editor: FriendWordsEditor?
     public private(set) var isWorking = false
     public var trouble: Trouble?
     /// Being taken out just now.
@@ -85,6 +87,8 @@ public final class FriendWritingModel {
     @ObservationIgnored private var isSettled = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var last: Task<Void, Never>?
+    /// Words that this device couldn't store, while the page is open.
+    @ObservationIgnored private var held: [FriendWordsEditor] = []
 
     init(sender: any FriendContributing) { self.sender = sender }
 
@@ -229,6 +233,95 @@ public final class FriendWritingModel {
         }.value
     }
 
+    // MARK: Writing
+
+    /// New words under a photo, or about the whole chapter: goes on with what
+    /// was typed there and never added.
+    public func write(at photo: FriendPhotoID?, isOverPhoto: Bool = false) {
+        open(newWords(at: photo, isOverPhoto: isOverPhoto))
+    }
+
+    /// For a field that stands on the page itself.
+    public func newWords(at photo: FriendPhotoID?, isOverPhoto: Bool = false) -> FriendWordsEditor {
+        let place = MyWriting.Place(chapterID: zoneName, photoID: photo?.name)
+        if let index = held.firstIndex(where: { $0.place == place && $0.record == nil }) { return held.remove(at: index).again(isOverPhoto) }
+        let waiting = try? writing.contents().entries.first {
+            $0.submissions.isEmpty && $0.draft?.record == nil && $0.draft?.place == place
+        }
+        return FriendWordsEditor(
+            model: self, id: waiting?.id ?? UUID().uuidString, place: place, text: waiting?.draft?.text ?? "", isKept: waiting != nil,
+            isOverPhoto: isOverPhoto
+        )
+    }
+
+    /// The person's own words in the chapter.
+    public func edit(_ words: FriendChapterPage.Words, isOverPhoto: Bool = false) {
+        guard mayEdit(words), let entry = page?.reading?.entries.first(where: { $0.name == words.id }) else { return }
+        if let index = held.firstIndex(where: { $0.record == words.id }) { return open(held.remove(at: index).again(isOverPhoto)) }
+        if let shown = unsent.first(where: { $0.record == words.id }) { return open(shown, isOverPhoto: isOverPhoto) }
+        let known = known(words.id)
+        let draft = known?.draft?.record == words.id ? known?.draft : nil
+        open(FriendWordsEditor(
+            model: self, id: known?.id ?? Self.id(of: words.id, in: zoneName), place: place(of: entry), text: draft?.text ?? entry.text,
+            isKept: draft != nil, record: words.id, original: draft?.replacing ?? entry.text, now: entry.text, isOverPhoto: isOverPhoto
+        ))
+    }
+
+    /// Words that aren't in the chapter, to go on writing.
+    public func open(_ words: Unsent, isOverPhoto: Bool = false) {
+        guard words.state != .unanswered else { return }
+        open(field(for: words, isOverPhoto: isOverPhoto))
+    }
+
+    private func field(for words: Unsent, isOverPhoto: Bool) -> FriendWordsEditor {
+        let place = MyWriting.Place(chapterID: zoneName, photoID: words.photo?.name)
+        let entry = page?.reading?.entries.first { $0.name == words.record }
+        let isGone = isGone(words)
+        return FriendWordsEditor(
+            model: self, id: words.id, place: place, text: words.text, isKept: true, wasTried: true,
+            record: isGone ? nil : words.record, original: isGone ? nil : words.replacing, now: entry?.text, isOverPhoto: isOverPhoto
+        )
+    }
+
+    /// What they were to replace was taken out. Then they would be new words.
+    private func isGone(_ words: Unsent) -> Bool {
+        guard let record = words.record, let reading = page?.reading else { return false }
+        return !reading.names.contains(record)
+    }
+
+    /// Whether another try can work: words under a photo need the photo, and
+    /// those that were to replace others need these.
+    public func mayTryAgain(_ words: Unsent) -> Bool {
+        guard mayWrite, words.state != .unanswered, let reading = page?.reading else { return false }
+        return words.photo.map { reading.state(of: $0) != .removed || words.record != nil && !isGone(words) } ?? true
+    }
+
+    /// The same words once more, as the person asks. Where they have to see
+    /// something first, the field opens.
+    public func tryAgain(_ words: Unsent, isOverPhoto: Bool = false) async {
+        guard isOpen, mayTryAgain(words), editor == nil else { return }
+        let field = field(for: words, isOverPhoto: isOverPhoto)
+        guard field.stage == .writing, !isGone(words) else { return open(field) }
+        await field.send()?.value
+        if !field.isDone { open(field) }
+    }
+
+    private func open(_ editor: FriendWordsEditor) {
+        guard isOpen, self.editor == nil else { return }
+        self.editor = editor
+    }
+
+    /// The sheet went away, however that came.
+    public func closeEditor() {
+        let old = editor
+        editor = nil
+        old?.leave()
+    }
+
+    func isOver(_ editor: FriendWordsEditor) { if self.editor === editor { self.editor = nil } }
+    /// It can't be stored now: it stays in memory for the next opening.
+    func hold(_ editor: FriendWordsEditor) { held.append(editor) }
+
     func known(_ record: String) -> MyWriting.Entry? {
         try? writing.contents().entries.first { entry in
             entry.draft?.record == record || entry.submissions.contains { $0.record == record }
@@ -327,6 +420,7 @@ public final class FriendWritingModel {
     /// typed is kept for the account that typed it.
     func close() {
         guard isOpen else { return }
+        closeEditor()
         isOpen = false
         for task in tasks.values { task.cancel() }
     }
