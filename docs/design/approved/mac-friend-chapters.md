@@ -14,13 +14,13 @@ maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
-| mac-friend-chapters.entry | 自己的篇章 · 入口 | 右上角「共享」旁边多一个「和朋友共享…」，不藏进菜单 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m01.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.pick | 和朋友共享 · 挑照片和字 | 每张照片和每段字都有勾，字写全；一开始都勾上；「看看哪些没带进来…」；写几张照片几段字 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m02.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.not-included | 没带进来的 | 逐条写没带进来的东西和原因：对方的、封起来的字、视频 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m03.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.name | 朋友会看到什么 | 给朋友看的名字；几张照片几段字、副本带拍摄日期和时间但不带地点；占多少 iCloud 空间；谁看得到；自己的篇章不变；按钮「做成共享的篇章」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m04.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.my-words-question | 这里的字都是你写的吗 | 和 iPhone 同一个问题 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m16.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.preparing | 正在准备照片 | 进度条，写第几张、还没有加进篇章；「取消」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m05.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.ready | 篇章做好了 | 写要先申请、同意了才进来；链接；「以后再发」「复制链接」「发送…」；后面的篇章按日子排 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m06.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.entry | 自己的篇章 · 入口 | 右上角「共享」旁边多一个「和朋友共享…」，不藏进菜单 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m01.jpg | 21-07 | `MomentsUITests/MomentsFriendChaptersUITests/testWithoutTheSwitchAChapterHasNoFriendsButton`、`MomentsUITests/MomentsFriendChaptersUITests/testStartingAChapter` |
+| mac-friend-chapters.pick | 和朋友共享 · 挑照片和字 | 每张照片和每段字都有勾，字写全；一开始都勾上；「看看哪些没带进来…」；写几张照片几段字 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m02.jpg | 21-08 | `MomentsUITests/MomentsFriendChaptersUITests/testStartingAChapter` |
+| mac-friend-chapters.not-included | 没带进来的 | 逐条写没带进来的东西和原因：对方的、封起来的字、视频 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m03.jpg | 21-09 | `MomentsUITests/MomentsFriendChaptersUITests/testWhatStaysOutIsNamed` |
+| mac-friend-chapters.name | 朋友会看到什么 | 给朋友看的名字；几张照片几段字、副本带拍摄日期和时间但不带地点；占多少 iCloud 空间；谁看得到；自己的篇章不变；按钮「做成共享的篇章」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m04.jpg | 21-10 | `MomentsUITests/MomentsFriendChaptersUITests/testStartingAChapter` |
+| mac-friend-chapters.my-words-question | 这里的字都是你写的吗 | 和 iPhone 同一个问题 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m16.jpg | 21-12 | `MomentsUITests/MomentsFriendChaptersUITests/testWhoseWordsIsAskedFirst` |
+| mac-friend-chapters.preparing | 正在准备照片 | 进度条，写第几张、还没有加进篇章；「取消」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m05.jpg | 21-13 | `MomentsUITests/MomentsFriendChaptersUITests/testCancellingWhilePreparingGoesBack` |
+| mac-friend-chapters.ready | 篇章做好了 | 写要先申请、同意了才进来；链接；「以后再发」「复制链接」「发送…」；后面的篇章按日子排 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m06.jpg | 21-11 | `MomentsUITests/MomentsFriendChaptersUITests/testStartingAChapter` |
 | mac-friend-chapters.join | 用链接加入 | 贴链接的格子和同一段小字；「取消」「申请加入」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m07.jpg | 21-02 | `MomentsUITests/MomentsFriendChaptersUITests/testAskingWithALink` |
 | mac-friend-chapters.people-request | 有人想加入 | 从右上角弹出，内容和 iPhone 一样，最下面「停止共享…」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m08.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | mac-friend-chapters.read | 打开篇章 | 日期是标题，照片排成格子，每张下写几点拍的、谁加的，再下面是字 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m09.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
