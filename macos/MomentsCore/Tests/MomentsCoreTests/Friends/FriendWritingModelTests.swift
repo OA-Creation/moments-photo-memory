@@ -1257,9 +1257,18 @@ final class FriendWritingModelTests: XCTestCase {
     private final class Screen: FriendWordsScreen {
         var isOnScreen = true
         var letters: String? = ""
-        private(set) var hasEnded = false
         var shown: String? { letters }
-        func endComposing() { hasEnded = true }
+    }
+
+    /// As traced on a Mac (macOS 27) when the composing ends while a button is
+    /// being heard: the letters go and come again, then SwiftUI puts back what
+    /// its binding had.
+    private func takesBack(_ screen: Screen, _ binding: String, in field: FriendWordsEditor) {
+        for now in [binding, screen.letters, binding] {
+            screen.letters = now
+            field.screenChanged()
+        }
+        field.text = binding
     }
 
     private func compose(_ letters: String, binding: String, in field: FriendWordsEditor) -> Screen {
@@ -1279,7 +1288,8 @@ final class FriendWritingModelTests: XCTestCase {
             writing.write(at: photo)
             let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: binding, in: field)
             writing.closeEditor()
-            XCTAssertTrue(screen.hasEnded)
+            XCTAssertEqual([field.words, field.text], ["nihao", "nihao"])
+            takesBack(screen, binding, in: field)
             // The field gives up what it was composing while it goes away.
             screen.letters = ""
             field.screenChanged()
@@ -1336,13 +1346,59 @@ final class FriendWritingModelTests: XCTestCase {
         writing.write(at: photo)
         let field = try XCTUnwrap(writing.editor)
         XCTAssertFalse(field.maySend)
-        _ = compose("nihao", binding: "", in: field)
-        XCTAssertTrue(field.maySend)
+        for binding in ["", "ni", "n"] {
+            if writing.editor == nil { writing.write(at: photo) }
+            let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: binding, in: field)
+            XCTAssertTrue(field.maySend)
+            let task = try XCTUnwrap(field.send(), binding)
+            // The field is off now, and gives up more.
+            takesBack(screen, binding, in: field)
+            XCTAssertEqual(field.words, "nihao", binding)
+            cloud.beforeSend = { [unowned self] in takesBack(screen, "", in: field) }
+            await task.value
+            await rest(model)
+            // Also the second and the third in the same start of the app.
+            XCTAssertTrue(field.isDone, binding)
+            XCTAssertNil(writing.editor, binding)
+            XCTAssertNil(try kept().first { $0.draft != nil }, binding)
+            cloud.beforeSend = {}
+        }
+        let there = try await onServer()
+        XCTAssertEqual(there, ["nihao", "nihao", "nihao"])
+    }
+
+    /// It couldn't be stored: nothing goes out, and the field works again with
+    /// all that it showed.
+    func testLettersStayWhenTheyCantBeSent() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: "ni", in: field)
+        XCTAssertNotNil(field.send())
+        takesBack(screen, "ni", in: field)
+        isDiskFull = true
+        await rest(model)
+        XCTAssertEqual(field.stage, .writing)
+        XCTAssertTrue(field.isNotKept)
+        XCTAssertEqual([field.words, field.text], ["nihao", "nihao"])
+        isDiskFull = false
+        screen.letters = "nihao!"
+        field.screenChanged()
         await field.send()?.value
         await rest(model)
         let there = try await onServer()
-        XCTAssertEqual(there, ["nihao"])
-        XCTAssertNil(try kept().first { $0.draft != nil })
+        XCTAssertEqual(there, ["nihao!"])
+    }
+
+    /// Escape: the system takes back what was being composed, as in every
+    /// field of the Mac.
+    func testWhatEscapeTakesBackIsNotKept() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let field = try XCTUnwrap(writing.editor), screen = compose("nihao", binding: "ni", in: field)
+        screen.letters = "ni"
+        field.screenChanged()
+        writing.closeEditor()
+        XCTAssertEqual(try everything(), ["ni"])
     }
 
     /// Choosing another word, or none, is typing like any other.

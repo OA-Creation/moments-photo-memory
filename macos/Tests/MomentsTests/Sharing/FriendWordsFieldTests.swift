@@ -1,4 +1,4 @@
-import MomentsCore
+@testable import MomentsCore
 import SwiftUI
 import XCTest
 #if os(iOS)
@@ -81,7 +81,7 @@ final class FriendWordsFieldTests: XCTestCase {
     /// The page of the made-up chapter, with a field open at its start.
     private func open(above: CGFloat = 0) async throws -> (writing: FriendWritingModel, editor: FriendWordsEditor, field: FriendWordsSystemField) {
         let zone: FriendChapterZone = try XCTUnwrap(FriendChapterZone(
-            zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_jonas", database: .sharedDatabase
+            zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_demo", database: .sharedDatabase
         ))
         let demo = FriendReadingDemo("whole", zone: zone, end: FriendEndDemo(nil))
         let card = FriendShelfCard(zone: zone, title: "Card", photos: 1, cover: nil, people: [], isMine: false, someoneAsks: false)
@@ -89,13 +89,19 @@ final class FriendWordsFieldTests: XCTestCase {
         addTeardownBlock { @MainActor in withExtendedLifetime((demo, model)) {} }
         await model.refresh()
         let writing: FriendWritingModel = try XCTUnwrap(model.writing)
-        try await wait(until: "the chapter can be written in") { writing.mayWrite && !writing.isWorking }
+        XCTAssertNotNil(model.page, "The made-up chapter wasn't read")
+        try await wait(until: "this person may write in the chapter") { writing.mayWrite }
+        try await wait(until: "nothing else is going on in the chapter") { !writing.isWorking }
         writing.write(at: nil)
         let editor: FriendWordsEditor = try XCTUnwrap(writing.editor)
         put(editor, above: above)
         try await wait(until: "the field is there") { find(in: root()) != nil }
         let field: FriendWordsSystemField = try XCTUnwrap(find(in: root()))
+        #if os(iOS)
         _ = field.becomeFirstResponder()
+        #else
+        window.makeFirstResponder(field)
+        #endif
         // The probe looks for the field on the next turn.
         try await Task.sleep(for: .milliseconds(100))
         return (writing, editor, field)
@@ -107,7 +113,7 @@ final class FriendWordsFieldTests: XCTestCase {
         XCTAssertTrue(isComposing(field), "This test needs a field that composes")
         XCTAssertEqual(editor.words, "nihao")
         writing.closeEditor()
-        XCTAssertFalse(isComposing(field), "The input method could still change them")
+        XCTAssertEqual(text(field), "nihao")
         // What it may do late.
         compose("", in: field)
         writing.write(at: nil)
@@ -154,5 +160,89 @@ final class FriendWordsFieldTests: XCTestCase {
         writing.closeEditor()
         writing.write(at: nil)
         XCTAssertEqual(writing.editor?.text, "nihao")
+    }
+
+    // MARK: As a person types, with SwiftUI's own updates in between
+
+    private func composeSlowly(_ letters: String, in field: FriendWordsSystemField) async throws {
+        for end in 1 ... letters.count {
+            compose(String(letters.prefix(end)), in: field)
+            try await Task.sleep(for: .milliseconds(120))
+        }
+    }
+
+    /// Nobody closes anything: does the field itself keep what it showed?
+    func testTheFieldKeepsTheLettersWhenComposingEnds() async throws {
+        let (_, editor, field) = try await open()
+        try await composeSlowly("nihao", in: field)
+        XCTAssertEqual(text(field), "nihao", "While composing")
+        field.unmarkText()
+        XCTAssertEqual(text(field), "nihao", "Right after")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(text(field), "nihao", "Later")
+        XCTAssertEqual(editor.words, "nihao")
+    }
+
+    func testLettersTypedSlowlyAreKeptWhenTheFieldCloses() async throws {
+        let (writing, _, field) = try await open()
+        try await composeSlowly("nihao", in: field)
+        writing.closeEditor()
+        try await Task.sleep(for: .milliseconds(400))
+        writing.write(at: nil)
+        XCTAssertEqual(writing.editor?.text, "nihao")
+    }
+
+    /// All of them reach the chapter, or none.
+    func testLettersTypedSlowlyAreSentWhole() async throws {
+        let (writing, editor, field) = try await open()
+        try await composeSlowly("nihao", in: field)
+        let sending: Task<Void, Never>? = editor.send()
+        XCTAssertNotNil(sending)
+        await sending?.value
+        XCTAssertTrue(editor.isDone, "The field stays open: \(editor.stage)")
+        let mine: [String] = writing.page?.reading?.entries.filter { $0.writer == "_me" }.map(\.text) ?? []
+        XCTAssertTrue(mine.contains("nihao"), "\(mine)")
+    }
+
+    // MARK: What comes after a click
+
+    /// Traced on macOS 27: when the composing ends while a button is being
+    /// heard, SwiftUI puts back what its binding had. It does so only inside a
+    /// real click, so this plays its part. The proof is by hand, with a real
+    /// input method.
+    private func takesBack(_ binding: String, in field: FriendWordsSystemField) {
+        field.unmarkText()
+        #if os(iOS)
+        field.text = binding
+        #else
+        field.string = binding
+        #endif
+    }
+
+    func testNothingAfterTheClickShortensWhatWasShown() async throws {
+        for (words, letters) in [("", "nihao"), ("ni", "hao")] {
+            let (writing, editor, field) = try await open()
+            if !words.isEmpty { field.insertText(words) }
+            try await composeSlowly(letters, in: field)
+            XCTAssertEqual(editor.words, "nihao")
+            writing.closeEditor()
+            takesBack(words, in: field)
+            try await Task.sleep(for: .milliseconds(300))
+            writing.write(at: nil)
+            XCTAssertEqual(writing.editor?.text, "nihao", "After \"\(words)\"")
+        }
+    }
+
+    func testNothingAfterTheClickShortensWhatIsSent() async throws {
+        let (writing, editor, field) = try await open()
+        field.insertText("ni")
+        try await composeSlowly("hao", in: field)
+        let sending: Task<Void, Never>? = editor.send()
+        XCTAssertNotNil(sending)
+        takesBack("ni", in: field)
+        await sending?.value
+        XCTAssertTrue(editor.isDone, "The field stays open: \(editor.stage)")
+        let mine: [String] = writing.page?.reading?.entries.filter { $0.writer == "_me" }.map(\.text) ?? []
+        XCTAssertTrue(mine.contains("nihao"), "\(mine)")
     }
 }

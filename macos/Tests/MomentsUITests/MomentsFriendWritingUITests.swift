@@ -114,6 +114,18 @@ final class MomentsFriendWritingUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [isEmpty], timeout: timeout), .completed, "The field is not ready for the next words")
     }
 
+    /// Two texts in one start of the app: the second sheet closes, too.
+    func testWritingTwice() {
+        read("whole")
+        for words in ["The first", "The second"] {
+            expect("friends.write.chapter").click()
+            type(words)
+            expect("friends.write.send").click()
+            XCTAssertTrue(element("friends.write.sheet").waitForNonExistence(timeout: timeout), "The sheet stays: \(words)")
+            XCTAssertTrue(saying("friends.read.words", words).waitForExistence(timeout: timeout), "Missing: \(words)")
+        }
+    }
+
     func testADraftSurvivesQuitting() {
         read("whole")
         expect("friends.write.chapter").click()

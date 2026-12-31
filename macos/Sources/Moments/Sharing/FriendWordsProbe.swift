@@ -66,11 +66,6 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     }
 
     #if os(iOS)
-    func endComposing() {
-        guard shown != nil, let field, field.markedTextRange != nil else { return }
-        field.unmarkText()
-    }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
         lookSoon()
@@ -90,12 +85,6 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     private static func text(of field: Field) -> String { field.text ?? "" }
     private static func place(of field: Field) -> CGRect { field.convert(field.bounds, to: nil) }
     #else
-    func endComposing() {
-        guard shown != nil, let field, field.hasMarkedText() else { return }
-        field.unmarkText()
-        field.inputContext?.discardMarkedText()
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         lookSoon()

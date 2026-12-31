@@ -151,6 +151,9 @@ struct FriendWordsInlineField: View {
                 FriendWordsField(editor: editor, isFocused: isFocused, minHeight: 84, radius: PaperRadius.control)
                     .frame(maxHeight: 84)
                     .overlay(alignment: .topLeading) { FriendWordsPrompt(editor: editor) }
+                    // For the next words a new one: this may still be
+                    // composing letters that were sent.
+                    .id(editor.id)
                 FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption, radius: PaperRadius.control)
                 FriendSendButton(editor: editor)
             }

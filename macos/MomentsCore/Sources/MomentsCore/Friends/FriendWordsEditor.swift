@@ -11,8 +11,6 @@ public protocol FriendWordsScreen: AnyObject {
     /// All it shows, also letters that are still being composed. Nil if that
     /// can't be told.
     var shown: String? { get }
-    /// The letters stay as they stand; the input method changes them no more.
-    func endComposing()
 }
 
 /// One opening of the field for words: new ones, or a change of the person's
@@ -66,9 +64,12 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private weak var screen: (any FriendWordsScreen)?
     @ObservationIgnored private var hadScreen = false
-    /// The field itself said what it showed when it closed. No later word is
-    /// from the person.
+    /// The field itself said what it showed when a button was pressed.
+    @ObservationIgnored private var saidAll = false
+    /// It did when it closed. No later word is from the person.
     @ObservationIgnored private var hasAll = false
+    /// Nobody can type while the words are on their way, or wait for an answer.
+    private var isOff: Bool { stage != .writing && saidAll }
 
     /// - Parameters:
     ///   - id: the piece of writing in `MyWriting`, a new one or one there.
@@ -117,14 +118,14 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// The field shows something else, whether or not its binding says so.
     public func screenChanged() {
-        guard !isLeft, !isDone, let screen, screen.isOnScreen, let shown = screen.shown else { return }
+        guard !isLeft, !isDone, !isOff, let screen, screen.isOnScreen, let shown = screen.shown else { return }
         follow(shown)
     }
 
     /// An input method may finish a word when the button was pressed already,
     /// and also when the field is closed.
     private func textChanged() {
-        guard !hasAll else { return }
+        guard !hasAll, !isOff else { return }
         let isThere = !isLeft && !isDone && (!hadScreen || screen?.isOnScreen == true)
         let now = isThere ? screen?.shown ?? text : text
         // A field that goes away may give up what it was composing. The
@@ -139,11 +140,15 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         report()
     }
 
-    /// The last moment at which the field can be asked.
+    /// A button is pressed, or the field goes: what it shows at this moment is
+    /// what counts, and nothing that comes later. The input method is left
+    /// alone: when its composing is ended here, the system takes the letters
+    /// out and puts them in again, and SwiftUI puts back what the binding had.
     private func takeIn() {
-        guard !isLeft, !isDone else { return }
-        if screen?.isOnScreen == true { screen?.endComposing() }
-        screenChanged()
+        guard !isLeft, !isDone, !isOff else { return }
+        let shown = screen?.isOnScreen == true ? screen?.shown : nil
+        if let shown { follow(shown) }
+        saidAll = shown != nil
         // The next field that shows these words begins with `text`.
         if text != words { text = words }
     }
@@ -175,7 +180,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     public func leave(stopsSending: Bool = true) {
         guard !isDone else { return }
         takeIn()
-        if !isLeft { hasAll = screen?.isOnScreen == true && screen?.shown != nil }
+        if !isLeft { hasAll = saidAll }
         isLeft = true
         if stage == .sending {
             keep()
@@ -288,8 +293,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             try await model.finishBefore(base)
             let seen = try await model.sender.read()
             guard let target = try target(in: seen.reading) else { return }
-            // With what was finished since the button was pressed. Whatever
-            // comes later follows this attempt.
+            // What the field showed when the button was pressed. If it couldn't
+            // say, also what was finished since; the rest follows this attempt.
             let post = FriendPost.Words(writingID: entryID, text: words, target: target)
             submissionID = post.submissionID
             guard keep() else { throw MyWriting.Trouble.other }
@@ -305,6 +310,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// The field stays, and says so.
     private func couldNotKeep() {
+        // The field was off, and its binding may have got less meanwhile.
+        if text != words { text = words }
         stage = .writing
         wasRefused = true
     }
