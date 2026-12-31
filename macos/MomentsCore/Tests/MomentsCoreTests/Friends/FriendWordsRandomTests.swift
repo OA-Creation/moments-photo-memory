@@ -274,10 +274,19 @@ private final class Walk {
         if Set(all).count != all.count { fail("\(when): the same words twice") }
     }
 
+    /// What is still to be deleted can't be changed.
+    private func checkPencils(_ page: FriendReadingModel) {
+        let there = confirmed.intersection(onServer.map(\.name))
+        for words in Self.words(on: page) where there.contains(words.id) && page.writing?.mayEdit(words) == true {
+            fail("Being deleted, and can be changed: \(words.text)")
+        }
+    }
+
     /// Every open piece of writing is in a row, or in the field where one
     /// would look for it. Closes the sheet.
     private func checkSeen(_ page: FriendReadingModel) {
         guard let writing = page.writing, let shown = page.page else { return }
+        checkPencils(page)
         writing.closeEditor()
         saved()
         gather()
@@ -412,6 +421,9 @@ private final class Walk {
         case 82 ..< 85:
             server.isStorageFull.toggle()
             log.append("iCloud full \(server.isStorageFull)")
+            guard server.isStorageFull else { return }
+            await openField(page, writing)
+            if let field = pick(fields) { type(in: field) }
             await send()
         case 85 ..< 88: server.isReachable.toggle(); log.append("reachable \(server.isReachable)")
         case 88 ..< 91:
@@ -528,7 +540,7 @@ private final class Walk {
             }
         case .full(let state):
             note("full")
-            await onTheWay("full, \(state)", savesFirst: true) { if field.mayCheck { await field.check() } else { await field.send()?.value } }
+            await onTheWay("full, \(state)", savesFirst: field.mayCheck || field.maySend) { if field.mayCheck { await field.check() } else { await field.send()?.value } }
         case .sending: return
         }
         if field.isDone { note("added") }
@@ -557,18 +569,19 @@ private final class Walk {
         guard killed == nil, chance(45) else { return }
         log.append("  \(when) the request:")
         look()
-        switch Int.random(in: 0 ..< 12, using: &random) {
+        switch Int.random(in: 0 ..< 14, using: &random) {
         case 0 ..< 5: late()
         case 5: autosave()
         case 6:
             if let page = pick(pages), let writing = page.writing, let field = pick(fields) { leave(field, writing: writing) }
-        case 7:
-            if !pages.isEmpty { closePage(0) }
+        case 7: if !pages.isEmpty { closePage(0) }
+        case 12, 13:
             // Back again before it is over, and on with the same words.
-            guard pages.isEmpty, chance(70) else { return }
+            while !pages.isEmpty { closePage(0) }
             await openPage(resting: false)
+            note("back meanwhile")
+            checkPencils(pages[0])
             if let writing = pages[0].writing, let words = pick(Self.words(on: pages[0]).filter(writing.mayEdit)) {
-                note("back meanwhile")
                 writing.edit(words)
                 gather()
                 if let field = pick(fields) { type(in: field) }

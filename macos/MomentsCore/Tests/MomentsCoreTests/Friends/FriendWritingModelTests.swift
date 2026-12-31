@@ -1236,6 +1236,22 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// The answer to new words is lost, and they stand in the chapter: changed
+    /// now, they would be two rows, and both could be added.
+    func testNewWordsWithoutAnAnswerCantBeChangedYet() async throws {
+        let page = await open()
+        cloud.deliveries = [.answerLost, .never]
+        try await write("Mine", in: page, at: photo)
+        await rest(page)
+        XCTAssertEqual(texts(page), ["Mine"])
+        let row = try XCTUnwrap(page.writing?.unsent.first)
+        XCTAssertEqual(row.state, .unanswered)
+        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), false)
+        await page.writing?.check(row)
+        XCTAssertEqual(page.writing?.unsent, [])
+        XCTAssertEqual(page.writing?.mayEdit(try mine(page)), true)
+    }
+
     /// Confirmed without a network, and the app ends: the wish is noted, no
     /// page offers to change the words, and it is carried out later.
     func testADeletionConfirmedOfflineIsCarriedOutAfterARestart() async throws {

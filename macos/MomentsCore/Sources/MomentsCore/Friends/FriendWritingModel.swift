@@ -59,6 +59,8 @@ public final class FriendWritingModel: MyWritingPage {
         public let record: String?
         public let state: State
         let replacing: String?
+        /// The record they went out as, if they did.
+        let sentAs: String?
     }
 
     /// Why something may not have been taken out.
@@ -137,7 +139,7 @@ public final class FriendWritingModel: MyWritingPage {
     /// The person's own words, while nothing is open about them.
     public func mayEdit(_ words: FriendChapterPage.Words) -> Bool {
         words.writer == .me && mayWrite && takingOut?.contains(words.id) == false
-            && !unsent.contains { $0.record == words.id && $0.state == .unanswered }
+            && !unsent.contains { $0.sentAs == words.id && $0.state == .unanswered }
     }
 
     public func mayTakeOut(_ photo: FriendChapterPage.Photo) -> Bool {
@@ -204,7 +206,7 @@ public final class FriendWritingModel: MyWritingPage {
         func words(_ state: Unsent.State, _ text: String, _ place: MyWriting.Place, _ record: String?, _ replacing: String?) -> Unsent {
             Unsent(
                 id: entry.id, text: text, photo: place.photoID.flatMap(FriendPhotoID.init(name:)), record: replacing == nil ? nil : record,
-                state: state, replacing: replacing
+                state: state, replacing: replacing, sentAs: last?.record
             )
         }
         if let last, last.outcome == .notKnown, open.contains(last.id) {
@@ -261,9 +263,9 @@ public final class FriendWritingModel: MyWritingPage {
         if let record = draft.record {
             guard takingOut?.contains(record) == false,
                   reading.entries.contains(where: { $0.name == record && $0.writer == reading.me }) else { return false }
-            // The pencil waits for the answer about other words of theirs.
+            // The pencil waits for the answer about these words.
             let sent = entries.compactMap(\.submissions.last).filter { $0.outcome == .notKnown && open.contains($0.id) }
-            guard !sent.contains(where: { $0.record == record && $0.replacing != nil }) else { return false }
+            guard !sent.contains(where: { $0.record == record }) else { return false }
         } else if let photo = draft.place.photoID {
             guard reading.photos.contains(where: { $0.id.name == photo }) else { return false }
         }
