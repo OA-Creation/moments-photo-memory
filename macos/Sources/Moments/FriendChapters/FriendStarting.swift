@@ -1,5 +1,6 @@
 // high-risk: sharing: starts chapters with friends on the Mac, from the library and into iCloud
 import CloudKit
+import CoreGraphics
 import MomentsCore
 import Observation
 import SwiftData
