@@ -915,6 +915,19 @@ final class SharingController {
             .joined()
     }
 
+    /// For ``FriendWordsOffer``: every zone of the library, read now. Nil
+    /// while sharing is not running for the account that is signed in, or when
+    /// that changed on the way.
+    func readForFriendWords(_ keys: Set<SyncRecordKey>) async -> FriendWordsRead? {
+        guard FriendChapterFlag.isEnabled, let account = accounts?.currentAccountID, !isForeignAccount(account) else { return nil }
+        let engines = activeEngines
+        var zones: [FriendWordsRead.Zone] = []
+        for engine in engines { zones += await engine.readForFriendWords(keys) }
+        guard accounts?.currentAccountID == account, !isForeignAccount(account),
+              engines.map(ObjectIdentifier.init) == activeEngines.map(ObjectIdentifier.init) else { return nil }
+        return FriendWordsRead(zones: zones, isSharing: settings.role != nil)
+    }
+
     private var enforcesSingleAccount: Bool {
         #if !os(macOS)
         return true
