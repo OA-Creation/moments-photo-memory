@@ -205,6 +205,8 @@ Sharing/FriendSavedPictures.swift
 Sharing/FriendShelfCloudKit.swift
 Sharing/FriendStepPictures.swift
 Sharing/FriendWordsOffer.swift
+Sharing/FriendWritingDemo.swift
+Sharing/FriendWritingViews.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift
 Sharing/NotificationCategories.swift

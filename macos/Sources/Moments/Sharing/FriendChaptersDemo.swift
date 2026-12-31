@@ -11,7 +11,9 @@ import UniformTypeIdentifiers
 /// leaves `FriendChapterFlag` off, so CloudKit is never called.
 ///
 /// `-MomentsFriendReadDemo <state>` says how the chapter reads once its card
-/// is opened (`FriendReadingDemo`).
+/// is opened, and what happens to words that are written there
+/// (`FriendReadingDemo`). `-MomentsFriendKeepWriting` keeps what was written
+/// before the last start.
 ///
 /// What a pasted link does is told by its last part: `demo-yes` may go in,
 /// `demo-gone` leads nowhere, `demo-offline` isn't reached, `demo-newer` is

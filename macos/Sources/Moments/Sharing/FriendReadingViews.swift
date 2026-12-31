@@ -143,14 +143,16 @@ extension FriendWords {
         }
     }
 
-    static func note(_ note: FriendReadingModel.Note) -> (symbol: String, title: String, detail: String?) {
+    static func note(_ note: FriendReadingModel.Note, mayWrite: Bool = false) -> (symbol: String, title: String, detail: String?) {
         let missing = String(localized: "Not everything loaded. Some may be missing.", table: "Friends")
         switch note {
         case .missing: return ("info.circle", missing, nil)
         case .newerVersion: return ("info.circle", String(localized: "Update Moments to keep syncing"), nil)
         case .offlineSince(let date):
             let time: String = date.formatted(date: .omitted, time: .shortened)
-            return ("clock", String(localized: "Offline. This is how it looked today at \(time)", table: "Friends"), nil)
+            let detail: String? = mayWrite
+                ? String(localized: "You can write now and add it by hand once you’re online.", table: "Friends") : nil
+            return ("clock", String(localized: "Offline. This is how it looked today at \(time)", table: "Friends"), detail)
         // Not seen today: no time is claimed.
         case .offline: return ("info.circle", String(localized: "No connection"), missing)
         }
@@ -342,8 +344,18 @@ struct FriendWordsRow: View {
     let words: FriendChapterPage.Words
     let faceSide: CGFloat
     let nameFont: Font
+    /// Only for the person's own words.
+    var onEdit: (() -> Void)?
 
     var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            row
+            if let onEdit { FriendPencil(action: onEdit) }
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         let name: String? = FriendWords.name(words.writer)
         let isMe: Bool = words.writer == .me
         HStack(alignment: .top, spacing: 10) {
@@ -363,7 +375,8 @@ struct FriendWordsRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: faceSide, alignment: .leading)
         }
-        .padding(.horizontal, 4)
+        .padding(.leading, 4)
+        .padding(.trailing, onEdit == nil ? 4 : 0)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("friends.read.words")
     }

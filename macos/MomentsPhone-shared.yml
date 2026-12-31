@@ -157,6 +157,8 @@ targets:
       - path: Sources/Moments/Sharing/FriendShelfCloudKit.swift
       - path: Sources/Moments/Sharing/FriendStepPictures.swift
       - path: Sources/Moments/Sharing/FriendWordsOffer.swift
+      - path: Sources/Moments/Sharing/FriendWritingDemo.swift
+      - path: Sources/Moments/Sharing/FriendWritingViews.swift
       - path: Sources/Moments/Sharing/InvitationCard.swift
       - path: Sources/Moments/Sharing/InvitationCardView.swift
       - path: Sources/Moments/Sharing/NotificationCategories.swift

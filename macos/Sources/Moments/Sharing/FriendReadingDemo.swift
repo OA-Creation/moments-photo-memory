@@ -1,17 +1,18 @@
 #if DEBUG
-// high-risk: sharing: a made-up chapter with friends to read in UI tests and screenshots, never iCloud
+// high-risk: sharing: a made-up chapter with friends to read and write in, for UI tests and screenshots, never iCloud
 import Foundation
 import MomentsCore
 
 /// The chapter of the approved mock-ups: 16 photos by Mia, Jonas and me.
-/// Its records go through the same reading as those from iCloud.
+/// Its records go through the same reading and sending as those of iCloud.
 @MainActor
 final class FriendReadingDemo {
     enum State: String {
         case whole
         /// One photo wasn't read, and one picture can't be had.
         case missing
-        /// The first read is whole, every later one finds no network.
+        /// The first read is whole, every later one finds no network. So
+        /// words are surely not sent.
         case offline
         /// Never read, and no network.
         case never
@@ -24,40 +25,56 @@ final class FriendReadingDemo {
         case nameless
         /// 60 more photos, to scroll.
         case many
+        /// Mia's iCloud has no space for more words.
+        case full
+        /// The first words arrive, but iCloud's answer doesn't.
+        case lost
+        /// One's own words are changed on another device once they are shown.
+        case changed
+        /// A photo is taken out while words under it are on their way.
+        case gone
     }
 
     static let launchArgument = "-MomentsFriendReadDemo"
 
     private let state: State
     private let zone: FriendChapterZone
-    private var reads = 0
+    private let cloud: FriendWritingDemo
+    private let reader: FriendChapterReader<FriendWritingDemo>
+    private let sender: FriendSender<FriendWritingDemo, FriendWritingDemo>
     private var records: [FriendStoredRecord] = []
     /// By name of the photo.
     private var pictures: [String: Int] = [:]
     private var lost: FriendPhotoID?
 
     init(_ state: String?, zone: FriendChapterZone) {
-        self.state = state.flatMap(State.init) ?? .whole
+        let state: State = state.flatMap(State.init) ?? .whole
+        self.state = state
         self.zone = zone
+        let cloud = FriendWritingDemo(state)
+        self.cloud = cloud
+        reader = FriendChapterReader(zone: zone, account: "_me", source: cloud)
+        let folder: URL = FriendWritingDemo.folder()
+        sender = FriendSender(
+            zone: zone, account: "_me",
+            journal: FriendJournal(root: folder.appending(path: "journal", directoryHint: .isDirectory), accountID: "_me"),
+            writing: MyWriting(root: folder.appending(path: "words", directoryHint: .isDirectory), accountID: "_me"),
+            source: cloud, sink: cloud
+        )
         fill()
+        cloud.fill(records)
     }
 
     var tools: FriendReadingTools {
         FriendReadingTools(
             read: { () async throws -> FriendChapterReading in
-                self.reads += 1
-                switch self.state {
-                case .offline where self.reads > 1: throw FriendReadFailure.wait(seconds: 1)
-                case .never: throw FriendReadFailure.wait(seconds: 1)
-                case .closed: throw FriendReadFailure.notThere
-                case .account:
+                if self.state == .account {
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(2))
                         FriendChaptersHost.shared.demoAccountID = "_somebodyElse"
                     }
-                default: break
                 }
-                return FriendChapterReading(records: self.records, zoneName: self.zone.zoneName, me: "_me", starter: "_demo")
+                return try await self.reader.read().reading
             },
             names: { () async -> [String: String] in
                 self.state == .nameless ? [:] : [
@@ -69,13 +86,16 @@ final class FriendReadingDemo {
                 return FriendChaptersDemo.picture(self.pictures[photo.name] ?? 0)
             },
             keepOnly: { (_: Set<FriendPhotoID>) in },
-            close: {}
+            close: {},
+            sender: sender
         )
     }
 
     private func fill() {
         func say(_ chinese: String, _ other: String) -> String { FriendChaptersDemo.say(chinese, other) }
         add("Trip", "chapter1", by: "_demo", ["name": .string(say("京都的秋天", "Autumn in Kyoto"))])
+        add("Trip", FriendRecordName.writer(account: "_me", zoneName: zone.zoneName), by: "_demo",
+            ["name": .string(FriendWriting.admitted().stored)])
         write(say("第一次在秋天来，走到哪里都是红的。", "First time here in autumn. Red wherever we walked."), by: "_demo")
         for minute in 0 ..< 3 { photo("20261127T1\(minute)1500", by: "_demo") }
         photo("20261128T093000", by: "_jonas")
@@ -109,14 +129,16 @@ final class FriendReadingDemo {
             add("Memory", "entry2_" + String(repeating: "c", count: 32), by: "_jonas")
         case .many:
             for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
-        case .whole, .offline, .never, .closed, .account, .nameless: break
+        case .whole, .offline, .never, .closed, .account, .nameless, .full, .lost, .changed, .gone: break
         }
     }
 
     private func id(_ time: String) -> FriendPhotoID {
-        let group: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        return FriendPhotoID(name: "photo1_\(String(repeating: "a", count: 32))_\(group)_1_\(time)")!
+        FriendPhotoID(name: "photo1_\(String(repeating: "a", count: 32))_\(random(time))_1_\(time)")!
     }
+
+    /// The same at each start, so that a draft finds its place again.
+    private func random(_ of: String) -> String { String(FilmHash.sha256Hex(Data(of.utf8)).prefix(32)) }
 
     @discardableResult
     private func photo(_ time: String, by account: String) -> FriendPhotoID {
@@ -129,7 +151,7 @@ final class FriendReadingDemo {
     private func write(_ text: String, by account: String, under photo: FriendPhotoID? = nil) {
         var fields: [String: SyncValue] = ["text": .string(text)]
         if let photo { fields["mediaID"] = .string(photo.name) }
-        add("Memory", FriendRecordName.newEntry(), by: account, fields)
+        add("Memory", "entry1_" + random("words \(records.count)"), by: account, fields)
     }
 
     private func add(_ type: String, _ name: String, by account: String, _ fields: [String: SyncValue] = [:]) {
