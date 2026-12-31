@@ -192,29 +192,10 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
         _ action: FriendAction, mayStillAppear: Bool, _ first: FriendSendTrouble? = nil,
         _ work: () async throws -> FriendPostOutcome
     ) async -> FriendPostOutcome {
-        let trouble: FriendSendTrouble
-        do { return try await work() } catch let error as FriendJournal.Trouble {
-            if error == .closed || error == .changed { return .outdated }
-            trouble = .ownFiles
-        } catch let error as FriendSendTrouble {
-            trouble = error
-        } catch let error as FriendReadFailure {
-            switch error {
-            case .notThere: trouble = .noAccess
-            case .wait(let seconds): trouble = .wait(seconds: seconds)
-            case .wrongAccount: trouble = .wrongAccount
-            case .outdated: return .outdated
-            case .other(let text): trouble = .other(text)
-            case .tokenExpired, .stuck, .nothingThere: trouble = .other("read \(error)")
-            }
-        } catch is CancellationError {
-            trouble = .stopped
-        } catch is MyWriting.Trouble {
-            trouble = .ownFiles
-        } catch {
-            trouble = .other(FriendErrorLog.text(for: error))
+        do { return try await work() } catch {
+            guard let trouble = FriendSendTrouble(error) else { return .outdated }
+            return .notKnown(mayStillAppear: mayStillAppear, why: .telling([first, trouble].compactMap { $0 }))
         }
-        return .notKnown(mayStillAppear: mayStillAppear, why: .telling([first, trouble].compactMap { $0 }))
     }
 
     // MARK: The request
