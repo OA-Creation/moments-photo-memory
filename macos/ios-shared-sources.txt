@@ -190,6 +190,7 @@ Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
 Sharing/FriendChapterCloud.swift
+Sharing/FriendChapterCloudSink.swift
 Sharing/FriendSavedPictures.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift
