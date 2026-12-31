@@ -49,12 +49,12 @@ public final class FriendJoinFlow: Identifiable {
 
     /// Whether "Ask to join" can be tapped.
     public var mayAsk: Bool {
-        model.canAsk && !model.isJoining && notice != .notALink && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.canAsk && !isDone && !model.isJoining && notice != .notALink && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The page said before what the starter will see. One tap, one request.
     public func ask() async {
-        guard mayAsk else { return }
+        guard page == .paste, mayAsk else { return }
         let text = text
         await follow { await self.model.askToJoin(text) }
     }
@@ -66,13 +66,15 @@ public final class FriendJoinFlow: Identifiable {
         if !running.isEmpty { model.letGo() }
         text = link.url.absoluteString
         page = .paste
+        // The page is about this link now, if it was still there to take it.
+        isDone = false
         mayAccept = nil
         await follow { await self.model.look(at: link) }
     }
 
     /// The person's yes to going in.
     public func goIn() async {
-        guard let mayAccept, !model.isJoining else { return }
+        guard let mayAccept, !isDone, !model.isJoining else { return }
         await follow { await self.model.accept(mayAccept) }
     }
 
@@ -83,23 +85,26 @@ public final class FriendJoinFlow: Identifiable {
         turn += 1
         let mine = turn
         tried = text
-        let task = Task { await work() }
+        let task = friendPageWork(work) {
+            self.running[mine] = nil
+            if mine == self.turn, !self.isClosed { self.show($0) }
+        }
         running[mine] = task
         let step = await task.value
-        running[mine] = nil
-        if mine == turn, !isClosed {
-            switch step {
-            case .stay:
-                // Not let in any more, and no reason to say: asking helps.
-                if model.notice == nil { page = .paste; mayAccept = nil }
-            case .asked: isDone = true
-            case .isIn: isDone = true
-            case .mayAccept(let link):
-                mayAccept = link
-                page = .beforeGoingIn
-            }
-        }
         // Closed on the way in: whether they are in, only the list can tell.
+        // Not part of the task, which `close` may have called off.
         if step == .isIn || isClosed { await model.refresh() }
+    }
+
+    private func show(_ step: FriendChaptersModel.JoinStep) {
+        switch step {
+        case .stay:
+            // Not let in any more, and no reason to say: asking helps.
+            if model.notice == nil { page = .paste; mayAccept = nil }
+        case .asked, .isIn: isDone = true
+        case .mayAccept(let link):
+            mayAccept = link
+            page = .beforeGoingIn
+        }
     }
 }

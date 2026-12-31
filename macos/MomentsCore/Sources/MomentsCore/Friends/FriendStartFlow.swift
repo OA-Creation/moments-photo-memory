@@ -335,7 +335,7 @@ public final class FriendStartFlow: Identifiable {
 
     /// Back to the confirmation, where the person decides again.
     public func tryAgain() {
-        guard page == .notAdded, !isWorking else { return }
+        guard page == .notAdded, !isWorking, !isDone else { return }
         if round == nil { goBack() } else { page = .confirm }
     }
 
@@ -380,13 +380,10 @@ public final class FriendStartFlow: Identifiable {
 
     /// One thing at a time, in a task of its own, so that `cancel` can stop it.
     private func run(_ work: @escaping @MainActor () async -> Void) async {
-        guard !isClosed, running == nil else { return }
-        // It ends together with the page that `work` shows last: a click on
-        // that page may come before whoever waits here goes on.
-        let task = Task {
-            await work()
-            running = nil
-            isWorking = false
+        guard !isClosed, !isDone, running == nil else { return }
+        let task = friendPageWork(work) {
+            self.running = nil
+            self.isWorking = false
         }
         running = task
         isWorking = true

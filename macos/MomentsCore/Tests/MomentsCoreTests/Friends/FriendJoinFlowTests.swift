@@ -140,6 +140,59 @@ final class FriendJoinFlowTests: XCTestCase {
         XCTAssertEqual(gate.arrived, 1, "A closed page asks nobody")
     }
 
+    /// Clicks the moment the page stops waiting, before whoever waited goes on.
+    private func clickAgain(
+        _ flow: FriendJoinFlow, _ gate: Gate, arrived: Int, _ click: @escaping @MainActor () async -> Void
+    ) async throws {
+        let first = Task { await click() }
+        try await wait(until: "the first click is under way") { gate.arrived == arrived }
+        XCTAssertTrue(flow.isWaiting)
+        gate.open()
+        try await wait(until: "the page waits no more") { !flow.isWaiting }
+        await click()
+        await first.value
+        await click()
+    }
+
+    func testASecondClickNeverSendsASecondRequest() async throws {
+        let gate = Gate()
+        use(ask: { [asked] _ in
+            await gate.pass()
+            return asked
+        })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.ask() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(flow.isDone)
+        XCTAssertFalse(flow.mayAsk)
+    }
+
+    func testASecondClickNeverGoesInTwice() async throws {
+        let gate = Gate()
+        use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in
+            await gate.pass()
+            return .own(zone)
+        })
+        let flow = FriendJoinFlow(model: model)
+        await flow.look(at: link)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.goIn() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(flow.isDone)
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testASecondClickOnAskNeverAsksWhereTheyMayGoIn() async throws {
+        let gate = Gate()
+        use(ask: { [zone] _ in
+            await gate.pass()
+            throw FriendNotAsked.meaning(.invited(zone))
+        })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.ask() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+    }
+
     func testNotNowBeforeGoingInKeepsThemOut() async throws {
         let gate = Gate()
         var entered = 0
