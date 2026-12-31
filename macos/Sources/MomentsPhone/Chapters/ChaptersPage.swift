@@ -48,7 +48,7 @@ struct ChaptersPage: View {
 
         Group {
             if state == .noSharedChapters {
-                NoSharedChaptersView()
+                NoSharedChaptersView(showsFriends: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Paper.canvas.ignoresSafeArea())
             } else if mode == .recap {
@@ -64,6 +64,7 @@ struct ChaptersPage: View {
                     )
             }
         }
+        .friendChaptersJoining()
         .navigationTitle("Chapters")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -326,6 +327,13 @@ struct ChaptersPage: View {
                     }
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
+
+                // Search and filter look through the own library only.
+                if trimmedSearchText.isEmpty, !filter.isActive, FriendChaptersHost.shared.isShown {
+                    FriendChaptersSection()
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .padding(.top, 8)
+                }
             }
             .padding(.top, 8)
             .padding(.bottom, 32)

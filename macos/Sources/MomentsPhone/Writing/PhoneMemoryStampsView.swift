@@ -95,14 +95,17 @@ struct PhoneWritingRitualState: Equatable, Sendable {
     }
 }
 
-private struct PhoneStampFlowLayout: Layout {
+/// Children left to right, on a new line when one is full.
+struct PhoneStampFlowLayout: Layout {
     var spacing: CGFloat = 6
+    /// Between the lines; the same as `spacing` if nil.
+    var rowSpacing: CGFloat?
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW: CGFloat = (proposal.width.map { $0.isFinite && $0 > 0 ? $0 : .infinity }) ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, usedW: CGFloat = 0
         for view in subviews {
             let s = view.sizeThatFits(.unspecified)
-            if x > 0 && x + s.width > maxW { x = 0; y += rowH + spacing; rowH = 0 }
+            if x > 0 && x + s.width > maxW { x = 0; y += rowH + (rowSpacing ?? spacing); rowH = 0 }
             usedW = max(usedW, x + s.width); x += s.width + spacing; rowH = max(rowH, s.height)
         }
         return CGSize(width: maxW.isFinite ? maxW : usedW, height: y + rowH)
@@ -112,7 +115,7 @@ private struct PhoneStampFlowLayout: Layout {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for view in subviews {
             let s = view.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + s.width > limit { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            if x > bounds.minX && x + s.width > limit { x = bounds.minX; y += rowH + (rowSpacing ?? spacing); rowH = 0 }
             view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
             x += s.width + spacing; rowH = max(rowH, s.height)
         }
