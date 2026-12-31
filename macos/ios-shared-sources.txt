@@ -191,6 +191,7 @@ Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
 Sharing/FriendChapterCloud.swift
 Sharing/FriendChapterCloudSink.swift
+Sharing/FriendDoorCloudKit.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendSavedPictures.swift
 Sharing/InvitationCard.swift
