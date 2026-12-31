@@ -1,0 +1,33 @@
+# Mac · 和朋友的篇章
+
+maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择，没有提别的意见，也没有单独写一句外观可以。
+四个选择：照片按拍摄时间排；以前写的字一开始都勾上；退出时「也删掉我写的字」一开始关着；名字用「和朋友的篇章」「用链接加入」「从我的篇章里带」「我写过的字」。
+后来改过的页，maple 2026-12-30 看过同意。
+样稿图在 `/mnt/project-files/design/approved-mockups/friend-chapters/`，`zh`、`en`、`de` 三种文字各一套；全部文字在同一处的 `texts.json`。
+图里的人、照片和字都是编的。
+真实 iCloud 实测以后可能要改这几行：`join-link`、`join-link-wrong`、`asked`、`asked-unknown`、`accepted`、`list-request`、`people-request`、`people-request-dark`、`people-approved`、`left-list`。
+实测过了、样子没变才做；要变的，改好先给 maple 看。
+截图看不出、但一样要做到的：移除别人的字，只有开始篇章的人能做；没加进去的字不会自己重发；照片点了才存；名单里少了人，不自己移除照片。
+实际改到别的文件时，把文件加进下面这一行。
+
+<!-- approved: macos/Sources/Moments/FriendChapters/*.swift macos/Sources/Moments/Sharing/FriendChaptersViews.swift -->
+
+| 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
+|---|---|---|---|---|---|---|
+| mac-friend-chapters.entry | 自己的篇章 · 入口 | 右上角「共享」旁边多一个「和朋友共享…」，不藏进菜单 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m01.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.pick | 和朋友共享 · 挑照片和字 | 每张照片和每段字都有勾，字写全；一开始都勾上；「看看哪些没带进来…」；写几张照片几段字 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m02.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.not-included | 没带进来的 | 逐条写没带进来的东西和原因：对方的、封起来的字、视频 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m03.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.name | 朋友会看到什么 | 给朋友看的名字；几张照片几段字、副本带拍摄日期和时间但不带地点；占多少 iCloud 空间；谁看得到；自己的篇章不变；按钮「做成共享的篇章」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m04.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.my-words-question | 这里的字都是你写的吗 | 和 iPhone 同一个问题 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m16.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.preparing | 正在准备照片 | 进度条，写第几张、还没有加进篇章；「取消」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m05.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.ready | 篇章做好了 | 写要先申请、同意了才进来；链接；「以后再发」「复制链接」「发送…」；后面的篇章按日子排 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m06.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.join | 用链接加入 | 贴链接的格子和同一段小字；「取消」「申请加入」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m07.jpg | 21-02 | `MomentsUITests/MomentsFriendChaptersUITests/testAskingWithALink` |
+| mac-friend-chapters.people-request | 有人想加入 | 从右上角弹出，内容和 iPhone 一样，最下面「停止共享…」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m08.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.read | 打开篇章 | 日期是标题，照片排成格子，每张下写几点拍的、谁加的，再下面是字 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m09.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.add-photos | 加照片前 | 和 iPhone 同样的说明，多大写在左下角；「取消」「加进篇章」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m10.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.bring | 从我的篇章里带 | 和 iPhone 同样的两块，一页看完 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m11.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.photo | 看一张照片 | 照片在左，字、写字的格子、「存到「照片」App」「移除…」都在右边 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m12.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.my-words | 我写过的字 | 和 iPhone 同样的内容；「存成文字…」「完成」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m13.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.remove-person | 移出一个人前 | 问一次，写明那个人加的照片会移除、字会留下、已经存下的收不回来 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m14.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.stop | 停止共享前 | 问一次，写明共享的篇章永久删掉、几张照片和所有人的字都没有、先存想留的、自己的篇章不变 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m15.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.stop-unknown | 停止没有完成 | 写不确定停了没有、朋友可能还看得到，和「看一下」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m17.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |

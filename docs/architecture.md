@@ -203,6 +203,8 @@ Debug builds carry measuring and seeding code that only runs when a UI test
 passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
 `DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries
 (`DemoChapters.swift` the iPhone's shared chapters, for its demo states);
+`macos/Sources/Moments/Sharing/FriendChaptersDemo.swift` makes up chapters with friends, without iCloud
+and with the switch left off (`-MomentsFriendDemo`, `-MomentsFriendDemoLink`);
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
 and `MainThreadSampler.swift` measure (Mac only: on the iPhone,
 `ProbeStandIns.swift` takes the probe calls of shared files and does
@@ -213,6 +215,48 @@ are kept in memory instead of the keychain (`AIKeychain` in
 `macos/Sources/Moments/Notes/NoteOrganizers.swift`), and the AI settings live
 in a defaults suite of their own (`AISettings.store`), emptied at each launch,
 so a test never changes the Mac's real AI setup.
+
+## Feature map: chapters with friends
+
+For whoever checks this feature, person or agent: what each part is, how someone reaches it, how a test drives it, and what on the screen proves that it works.
+Only friend sharing is here, and only what both apps already have.
+All of it is behind `FriendChapterFlag`, which is off: without a demo argument neither app shows any of it.
+
+Everything here runs on made-up chapters in a Debug build (`macos/Sources/Moments/Sharing/FriendChaptersDemo.swift`): no iCloud, no real request, no real person.
+Launch with `-MomentsUITesting -MomentsFriendDemo <state>`, where the state is `empty`, `list`, `asks`, `asked`, `unknown` or `incomplete`.
+`-MomentsFriendDemoLink https://www.icloud.com/share/<token>` also opens a link, as if it had been tapped in a message.
+The token `demo-yes` is a link whose owner has said yes, `demo-gone` leads nowhere, `demo-offline` has no connection, `demo-newer` needs a newer app, `demo-lost` is sent without an answer, and any other token may be asked with.
+The tests are `FriendChaptersUITests` (iPhone) and `MomentsFriendChaptersUITests` (Mac); the pictures are tour group 13 on the iPhone and 21 on the Mac.
+What the pages must look like is in `docs/design/approved/iphone-friend-chapters.md` and `docs/design/approved/mac-friend-chapters.md`.
+
+### The list
+
+- **What it is:** the chapters friends share with this person, in a section of their own below the person's own chapters.
+- **How a user reaches it:** the Chapters tab on the iPhone, Chapters in the Mac's sidebar, then scrolling down.
+- **How a test drives it:** state `list` or `asks`; open `tab.chapters` (iPhone) or `sidebar.trips` (Mac) and scroll until `friends.card` exists.
+- **What proves it:** the card shows the name, "16 photos · 3 people" and small faces; with `asks` it also says that someone wants to join.
+
+### Asking to join
+
+- **What it is:** pasting a friend's link and asking to be let in.
+- **How a user reaches it:** "Join with a link…": the last row of the section on the iPhone, at the top right of Chapters on the Mac.
+- **How a test drives it:** state `empty`; press `friends.join`, type a link into `friends.join.field`, press `friends.join.ask`.
+- **What proves it:** the page closes and the card `friends.asked` names the day of the request.
+  With `https://example.com/abc` the page stays, `friends.join.notice` says that this is no chapter link, and the button is off until the text changes.
+
+### Going in after a yes
+
+- **What it is:** the page before going in, which says what the people inside can see and do.
+- **How a user reaches it:** by opening the link again after the owner said yes.
+- **How a test drives it:** state `empty` with the link token `demo-yes`; the page opens by itself; press `friends.join.goIn` or `friends.join.notNow`.
+- **What proves it:** before the press there is no `friends.card`; after `friends.join.goIn` the page is gone and the card is on the list; after `friends.join.notNow` there is still none.
+
+### A request without an answer, and a list that is not whole
+
+- **What it is:** the cards that say what is not known: whether a request went out, whether a yes has come, whether everything was read.
+- **How a user reaches it:** they appear in the section by themselves.
+- **How a test drives it:** states `asked`, `unknown` and `incomplete`; press `friends.asked.hide`, `friends.asked.check`, `friends.unknown.check` or `friends.incomplete.retry`.
+- **What proves it:** `friends.asked` never claims that anyone is waiting or has refused, and is gone after `friends.asked.hide`; `friends.unknown` says that it is not known whether the request went out; `friends.incomplete` offers another try, and nothing claims that there are no chapters.
 
 ## Directories of the app
 
@@ -229,6 +273,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Film` | Chapter films: this Mac's link to the film relay (the device key in the Keychain), the Settings section (including default director model when the relay offers several), packing a chapter, starting and following runs with per-run model choice, and the chapter page's film button, progress line, panels (characters, style, script, restyle, player with version/model switching) and poster |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
+| `macos/Sources/Moments/FriendChapters` | Chapters with friends on the Mac, behind `FriendChapterFlag` (off): their part of the Chapters page and the page for joining by a link; state and words come from `FriendChaptersHost.swift` and `FriendChaptersViews.swift` in `macos/Sources/Moments/Sharing` |
 | `macos/Sources/Moments/Import` | Folder import (one folder at a time, the rest waiting their turn) and its status rows, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
 | `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
 | `macos/Sources/Moments/Library` | The Library page (grid, filters, search, selection, keyboard), the large viewer, the shared photo lists (`LibraryStore`), the read-only photo replica, thumbnails and decoding, deletion and Recently Deleted, comments under memories and their unsent words, kept on this Mac (`CommentDrafts.swift`) |
@@ -266,6 +311,7 @@ screens from here together with the shared app files listed in
 | `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
 | `macos/Sources/MomentsPhone/DrawnFilm` | The film button on a chapter's cover and its page, behind `DrawnFilmFlag` (on); the state and most pieces come from `macos/Sources/Moments/DrawnFilm` |
 | `macos/Sources/MomentsPhone/Export` | Native half-height export sheets for iPhone ending in the system share sheet (`PhonePostcardSheet`, `PhoneStoryCardSheet`, `PhoneChapterBookSheet`, public `PhoneYearRecapPDFSheet`, and shared `PhoneShareActivityBridge` / `PhoneExportFooter`; `PhoneAlbumBookView` shows the whole book and `PhoneAlbumPageEditor` changes one page, both drawn by the shared `AlbumPagePainter`), reusing the shared Core Graphics renderers with zero new permissions and automatic temp-file cleanup |
+| `macos/Sources/MomentsPhone/FriendChapters` | Chapters with friends on the iPhone, behind `FriendChapterFlag` (off): their part of the Chapters tab and the page for joining by a link; state and words are shared with the Mac app ("Feature map" below the test-only code) |
 | `macos/Sources/MomentsPhone/Moments` | The Moments tab: all-photos 3-column grid grouped newest-first by chapter (and daily life), full-text search, filter sheet integration, and warm-paper empty states |
 | `macos/Sources/MomentsPhone/Recent` | The Recent tab (U5; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Settings` | Settings, opened from the gear (U7; a placeholder until then) |
@@ -287,7 +333,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
 | `macos/MomentsCore/Sources/MomentsCore/DrawnFilm` | Chapter films the device draws itself, behind `DrawnFilmFlag` (on): what of a chapter goes to the person's AI (`DrawnFilmPacket`, `DrawnFilmPicture`, `DrawnFilmRequest`) and over which connection (`DrawnFilmConnection`), what it is asked (`DrawnFilmBrief`) and how a film should look (`DrawnFilmLook`), taking its answer apart as it arrives (`DrawnFilmReader`), drawing, going on and redrawing (`DrawnFilmMaker`, `DrawnFilmDrawing`), where films are kept, written so that an interrupted film goes on where it stopped (`DrawnFilmShelf`, `DrawnFilmFolder`), the list of a film's segments and its limits (`DrawnFilm`), what can be played when (`DrawnFilmTimeline`), and the kit and the shut-in page the code runs with (`DrawnFilmKit`, `DrawnFilmCanvas`; the latter's `HAND` table holds the hand-drawn look) |
 | `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay (including model selection and returned model IDs), the chapter package (what goes in, which photos get a clear copy, the zip), the script the two people edit before drawing, the progress steps, where films and per-version model labels are kept on the Mac, and an in-memory relay for tests |
-| `macos/MomentsCore/Sources/MomentsCore/Friends` | Chapters shared with friends (not in either app yet): `MyWriting`, a person's own words for them on this device, in a folder per iCloud account beside the library folder, so that the iPhone's backup may take them although it leaves the library out; `FriendJournal`, what this device asked of iCloud there and doesn't know the end of, kept out of backups; `FriendSender`, which sends a post once, makes sure that an unanswered one can't land any more, reads and says what became of it, takes exact photos and words out again and withdraws a post (`FriendTakeOut.swift`; its iCloud side is `Sharing/FriendChapterCloudSink.swift`), and sends photos and the person's existing words in one step, asking last whether the offer still holds (`FriendStep.swift`; the files of its pictures are `Sharing/FriendStepPictures.swift`, the most for one step is `FriendPostLimit.measured`); `FriendPhotoMatcher`, which finds a person's own photo in a chapter by its second and its look, on the device only, and asks where that isn't certain, and `FriendBringing`, what is filled in from it for somebody who brings their own words and photos (`Sharing/FriendPhotoLooks.swift` looks at the pictures); `FriendChapterMaker`, which sets up a chapter in a zone of its own and stops it by deleting that zone, on the Mac (its iCloud side is `Sharing/FriendChapterCloudHost.swift`); `FriendAsking`, which asks to join with a pasted link and keeps only the date of it, and `FriendEntering`, which goes into a chapter by its link (`Sharing/FriendLinkCloudKit.swift`; `SharingController.accept` hands such links on once a page opens them), and `FriendDoor`, with which the starter lets one person in or refuses them (`Sharing/FriendDoorCloudKit.swift`); `FriendDeparture`, which ends one person's stay (they leave, or the starter removes them) in a fixed order: no more posts, then exactly the photos of that stay, then the person, and goes on after an interruption, and begins a new stay for whoever comes back (`FriendReturn.swift`: photos from before go only when that person, or for somebody who left outside the app the starter, says so); `FriendPhoneRule`, what of all this the iPhone may send. Requests to join need an entitlement value that comes with the switch; `tests/test_friend_chapter_flag.py` keeps the two together |
+| `macos/MomentsCore/Sources/MomentsCore/Friends` | Chapters shared with friends (both apps show the list and joining, behind `FriendChapterFlag`, off): what the list and the join page show and do (`FriendShelf`, `FriendChaptersModel`, `FriendJoinFlow`), `MyWriting`, a person's own words for them on this device, in a folder per iCloud account beside the library folder, so that the iPhone's backup may take them although it leaves the library out; `FriendJournal`, what this device asked of iCloud there and doesn't know the end of, kept out of backups; `FriendSender`, which sends a post once, makes sure that an unanswered one can't land any more, reads and says what became of it, takes exact photos and words out again and withdraws a post (`FriendTakeOut.swift`; its iCloud side is `Sharing/FriendChapterCloudSink.swift`), and sends photos and the person's existing words in one step, asking last whether the offer still holds (`FriendStep.swift`; the files of its pictures are `Sharing/FriendStepPictures.swift`, the most for one step is `FriendPostLimit.measured`); `FriendPhotoMatcher`, which finds a person's own photo in a chapter by its second and its look, on the device only, and asks where that isn't certain, and `FriendBringing`, what is filled in from it for somebody who brings their own words and photos (`Sharing/FriendPhotoLooks.swift` looks at the pictures); `FriendChapterMaker`, which sets up a chapter in a zone of its own and stops it by deleting that zone, on the Mac (its iCloud side is `Sharing/FriendChapterCloudHost.swift`); `FriendAsking`, which asks to join with a pasted link and keeps only the date of it, and `FriendEntering`, which goes into a chapter by its link (`Sharing/FriendLinkCloudKit.swift`; `SharingController.accept` hands such links on once a page opens them), and `FriendDoor`, with which the starter lets one person in or refuses them (`Sharing/FriendDoorCloudKit.swift`); `FriendDeparture`, which ends one person's stay (they leave, or the starter removes them) in a fixed order: no more posts, then exactly the photos of that stay, then the person, and goes on after an interruption, and begins a new stay for whoever comes back (`FriendReturn.swift`: photos from before go only when that person, or for somebody who left outside the app the starter, says so); `FriendPhoneRule`, what of all this the iPhone may send. Requests to join need an entitlement value that comes with the switch; `tests/test_friend_chapter_flag.py` keeps the two together |
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), the ID of a photo from a folder (`FolderPhotoID`: its checksum and the person), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Library` | Year recaps and the seasonal shelf-hint policy (`YearRecapBuilder.swift`), the three automatic collections (`SmartCollectionsBuilder.swift`), month calendar aggregation with the gentle four-season tone scale (`CalendarMemorySummary.swift`), and one-tap date quick presets (`DateQuickPreset.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
