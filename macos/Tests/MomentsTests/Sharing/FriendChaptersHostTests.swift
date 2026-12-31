@@ -88,11 +88,12 @@ final class FriendChaptersHostTests: XCTestCase {
 
     func testAPageThatGoesAwayInAnyWaySendsNothingMore() async throws {
         let host = FriendChaptersHost()
-        var sent = 0
+        var sent = 0, asked = 0
         host.model.use(FriendChaptersTools(
             canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { [] }, forget: { _ in },
             open: { _ in .canAsk }, accept: { _ in .outdated },
             ask: { _ in
+                asked += 1
                 try await Task.sleep(for: .seconds(30))
                 sent += 1
                 throw FriendNotAsked.leadsNowhere
@@ -103,7 +104,7 @@ final class FriendChaptersHostTests: XCTestCase {
         let page = try XCTUnwrap(host.join)
         page.text = "https://www.icloud.com/share/0a1B"
         let tap = Task { await page.ask() }
-        try await wait(until: "the request is under way") { page.isWaiting }
+        try await wait(until: "the request is under way") { asked == 1 }
         // As a swipe down does it, by the sheet's binding.
         host.join = nil
         await tap.value
