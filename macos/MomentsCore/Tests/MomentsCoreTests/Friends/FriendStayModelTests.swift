@@ -311,6 +311,24 @@ final class FriendStayModelTests: FriendPeopleTestCase {
 
     /// A wish that never arrived, and she changes her mind: what is late can't
     /// put her out any more.
+    func testCheckNeverDoesNothing() async throws {
+        try await post(anna, photos: 1)
+        try await openPage()
+        let question = try await asked()
+        guest.deliveries = [.never]
+        await stay.leave(question, withWords: false)?.value
+        XCTAssertNotNil(stay.card)
+        mine.setDeletion(MyWritingDeletion(name: "x"), in: zone.zoneName)
+        await stay.goOn()
+        XCTAssertNotNil(stay.card)
+        XCTAssertNil(stay.question)
+        XCTAssertEqual(stay.notice, .failed)
+        mine.setDeletion(nil, in: zone.zoneName)
+        await stay.goOn()
+        XCTAssertNotNil(stay.question)
+        XCTAssertNil(stay.notice)
+    }
+
     func testStayingAfterALeavingThatDidNotArrive() async throws {
         try await post(anna, photos: 1)
         try await openPage()

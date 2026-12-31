@@ -225,7 +225,9 @@ public final class FriendStayModel {
     /// counted go, and a new stay begins.
     public func goOn() async {
         await work.idle()
-        guard let shown = card, mayLeave else { return }
+        guard let shown = card, !isWorking, !hasLeft else { return }
+        // The person always sees something of it.
+        guard mayLeave else { return notice = .failed }
         if shown != .leaving, wantsIn {
             let asked = Question(kind: .cameBack(photos: counted.count), photos: counted, words: [:])
             return await change(asked) { (chapter: FriendWholeChapter) in

@@ -90,6 +90,8 @@ struct FriendCoverPicture: View {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
+                        // Also the part that is cut off would take clicks.
+                        .allowsHitTesting(false)
                         .transition(.opacity)
                 } else if card.cover == nil {
                     Image(systemName: "book.pages")

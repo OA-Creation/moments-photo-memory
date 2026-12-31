@@ -84,15 +84,19 @@ public final class FriendStopModel {
     }
 
     /// "Check" (m17) only looks. If the chapter is still there, it asks again.
+    /// The person always sees something of it.
     public func check() async {
         await work.idle()
-        guard isUnknown, mayStop else { return }
+        guard isUnknown, !isWorking else { return }
+        guard mayStop else { return notice = .failed }
         await work.run {
             self.notice = nil
             switch await self.door.lookAfterStop() {
             case .stopped?: self.hasStopped()
             case .notKnown(let why)?: self.notice = FriendPeopleModel.notice(why)
-            case .outdated?: self.isUnknown = self.door.isStopping
+            case .outdated?:
+                self.isUnknown = self.door.isStopping
+                if self.isUnknown { self.notice = .failed }
             case nil: await self.askNow()
             }
         }

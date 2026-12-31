@@ -257,6 +257,9 @@ struct FriendReadingPicture: View {
                         .resizable()
                         .frame(width: CGFloat(drawn.width), height: CGFloat(drawn.height))
                         .offset(x: CGFloat(drawn.x), y: CGFloat(drawn.y))
+                        // What is cut off would still take the clicks of
+                        // whatever lies there.
+                        .allowsHitTesting(false)
                         .transition(.opacity)
                 } else if tellsFailure, model.isFailed(photo) {
                     FriendPhotoGap(look: .notLoaded)

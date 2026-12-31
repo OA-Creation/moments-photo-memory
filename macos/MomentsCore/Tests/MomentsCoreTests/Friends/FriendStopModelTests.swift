@@ -102,6 +102,23 @@ final class FriendStopModelTests: FriendPeopleTestCase {
         }
     }
 
+    /// While words or a photo are being taken out of the chapter "Check" can't
+    /// look. The page says so, and the next press works.
+    func testCheckNeverDoesNothing() async throws {
+        let question = try await asked()
+        cloud.deliveries = [.answerLost]
+        await stop.stop(question)?.value
+        XCTAssertTrue(stop.isUnknown)
+        writing.setDeletion(MyWritingDeletion(name: "x"), in: zone.zoneName)
+        await stop.check()
+        XCTAssertTrue(stop.isUnknown)
+        XCTAssertEqual(stop.notice, .failed)
+        writing.setDeletion(nil, in: zone.zoneName)
+        await stop.check()
+        XCTAssertTrue(page.isGone && page.isEndedHere)
+        XCTAssertNil(stop.notice)
+    }
+
     /// Another Mac stopped it: here it just closed.
     func testStoppedElsewhere() async throws {
         let question = try await asked()

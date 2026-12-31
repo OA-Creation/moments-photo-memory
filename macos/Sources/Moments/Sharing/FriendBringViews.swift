@@ -59,7 +59,7 @@ extension View {
                 : String(localized: "Did you write all the words here?", table: "Friends"),
             isPresented: Binding<Bool>(get: { isAsked }, set: { (_: Bool) in })
         ) {
-            // The careful answer is the one that Return and Escape give.
+            // The careful answer is the one that Return gives.
             Button(String(localized: "All mine", table: "Friends")) { answer(true) }
             Button(String(localized: "Not all", table: "Friends"), role: .cancel) { answer(false) }
                 .keyboardShortcut(.defaultAction)
