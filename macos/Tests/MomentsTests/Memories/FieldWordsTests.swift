@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Moments
 
@@ -154,6 +155,64 @@ final class FieldWordsTests: XCTestCase {
         XCTAssertEqual(shown.now("n"), "n", "The next line has it now")
         shown.listen(false)
         XCTAssertEqual(shown.now("n"), "n")
+    }
+
+    /// Stands for the page's own state.
+    @MainActor
+    private final class Typed {
+        var text: String
+        init(_ text: String) { self.text = text }
+    }
+
+    /// The letter keeps what it shows when the person clicks into the title,
+    /// and the letters that Escape takes away later are gone.
+    func testLettersLeftInALetterAreItsWords() async {
+        let typed = Typed("")
+        let shown = words(.editor, source: pinyin)
+        shown.binding = Binding(get: { typed.text }, set: { typed.text = $0 })
+        let title = NSTextView(frame: NSRect(x: 0, y: 120, width: 300, height: 20))
+        title.isFieldEditor = true
+        window.contentView?.addSubview(title)
+        shown.listen(true)
+        compose("ni hao")
+        await nextTurn()
+        XCTAssertEqual(typed.text, "", "Nobody left the field")
+        XCTAssertTrue(window.makeFirstResponder(title))
+        shown.listen(false)
+        XCTAssertEqual([typed.text, shown.words(typed.text), shown.now(typed.text)], ["ni hao", "ni hao", "ni hao"])
+
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        shown.listen(true)
+        compose("")
+        await nextTurn()
+        XCTAssertEqual(typed.text, editor.string)
+        XCTAssertEqual(shown.words(typed.text), editor.string)
+    }
+
+    /// From one reply, or the title, to the next field: the shared field
+    /// editor is lent on, with or without a change of its letters.
+    func testLettersLeftInALineAreItsWords() async {
+        final class Line: NSObject, NSTextViewDelegate {}
+        let line = Line(), next = Line()
+        let typed = Typed("KEEP n")
+        let shown = words(.line, source: pinyin)
+        shown.binding = Binding(get: { typed.text }, set: { typed.text = $0 })
+        editor.delegate = line
+        editor.string = "KEEP n"
+        shown.listen(true)
+        compose("i hao")
+        await nextTurn()
+        editor.delegate = next
+        editor.string = "Other"
+        await nextTurn()
+        XCTAssertEqual(typed.text, "KEEP ni hao")
+        shown.listen(false)
+        XCTAssertEqual([typed.text, shown.now(typed.text)], ["KEEP ni hao", "KEEP ni hao"])
+        // Sent: nothing of it is left.
+        shown.clear()
+        typed.text = ""
+        XCTAssertEqual(shown.words(typed.text), "")
+        XCTAssertEqual(editor.string, "Other", "The next field is left alone")
     }
 
     func testASentLineIsEmptied() {

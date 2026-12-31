@@ -288,7 +288,7 @@ private struct MacDailyReplyField: View {
             TextField(String(localized: "Write a reply…", table: "Recent"), text: $draft)
                 .textFieldStyle(.plain).font(.callout).foregroundStyle(Paper.ink)
                 .focused($isFocused)
-                .read(by: shown, isFocused: isFocused)
+                .read(by: shown, in: $draft, isFocused: isFocused)
                 .onSubmit(submit)
                 .accessibilityIdentifier("recent.daily.replyField.\(momentID)")
             FieldWordsReader {

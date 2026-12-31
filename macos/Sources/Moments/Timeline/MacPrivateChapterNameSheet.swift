@@ -97,7 +97,7 @@ struct PrivateChapterNameSheet: View {
                 TextField("", text: $draft, prompt: Text(realTitle))
                     .textFieldStyle(.paper)
                     .focused($fieldFocused)
-                    .read(by: shown, isFocused: fieldFocused)
+                    .read(by: shown, in: $draft, isFocused: fieldFocused)
                     .onSubmit { save() }
                     .accessibilityIdentifier("privateChapterName.field")
                 if let realNameLine {

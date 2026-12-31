@@ -5,6 +5,8 @@ public struct ShownWords: Equatable, Sendable {
     /// Everything the field shows, while letters in it are being composed.
     /// Nil when the binding has it all.
     private var composed: String?
+    /// What the binding said meanwhile.
+    private var typed: String?
 
     public init() {}
 
@@ -21,4 +23,27 @@ public struct ShownWords: Equatable, Sendable {
 
     /// What the person sees, given what the binding says.
     public func words(_ typed: String) -> String { composed ?? typed }
+
+    /// The same look, for a field whose binding says `typed`.
+    /// - Returns: what the binding has to be told. Once it was given letters
+    ///   that were being composed (`leave`), it may not hear by itself that the
+    ///   person took them back.
+    public mutating func look(at text: String, hasMarkedText: Bool, inputSource: String?, typed: String) -> String? {
+        let wasComposing = isComposing
+        look(at: text, hasMarkedText: hasMarkedText, inputSource: inputSource)
+        self.typed = isComposing ? typed : nil
+        return wasComposing && !hasMarkedText && text != typed ? text : nil
+    }
+
+    /// The person went to another field. The letters stay on the screen, so
+    /// they are the field's words from now on.
+    /// - Returns: what the binding has to be told; nil if it was told
+    ///   something else since, or has it all.
+    public mutating func leave(typed now: String) -> String? {
+        guard let composed, now == typed || now == composed else {
+            self = ShownWords()
+            return nil
+        }
+        return now == composed ? nil : composed
+    }
 }

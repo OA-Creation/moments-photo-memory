@@ -7,7 +7,10 @@ import SwiftUI
 /// Reads what the system's field shows, for the buttons that act on its words
 /// while an input method is still composing (see `ShownWords`).
 ///
-/// It only looks. Ending the composing from code shortens the words by itself.
+/// Ending the composing from code shortens the words by itself, so it never
+/// does. The binding is told of the letters only when the person goes to
+/// another field: they stay on the screen, and nobody could tell that they
+/// aren't words.
 @MainActor
 @Observable
 final class FieldWords: NSObject {
@@ -28,6 +31,7 @@ final class FieldWords: NSObject {
     @ObservationIgnored private weak var line: AnyObject?
     @ObservationIgnored private let kind: Kind
     @ObservationIgnored var testWindow: NSWindow?
+    @ObservationIgnored var binding: Binding<String>?
     @ObservationIgnored private let inputSource: @MainActor (NSTextView) -> String?
 
     /// The last two are for tests.
@@ -54,12 +58,12 @@ final class FieldWords: NSObject {
     /// Empties a field whose letters were still being composed, once its words
     /// are safely sent: SwiftUI doesn't take away letters it was never told of.
     func clear() {
+        defer { shown = ShownWords() }
         guard shown.isComposing, let field = field() else { return }
         field.inputContext?.discardMarkedText()
         field.unmarkText()
         field.string = ""
         field.didChangeText()
-        shown = ShownWords()
     }
 
     /// From the moment the field has the focus, every change of its letters
@@ -68,7 +72,10 @@ final class FieldWords: NSObject {
         self.isFocused = isFocused
         let center = NotificationCenter.default, name = NSTextStorage.didProcessEditingNotification
         center.removeObserver(self, name: name, object: nil)
-        if isFocused { line = nil }
+        if isFocused {
+            line = nil
+            shown = ShownWords()
+        }
         look()
         if isFocused || field() != nil {
             center.addObserver(self, selector: #selector(changed), name: name, object: nil)
@@ -86,11 +93,19 @@ final class FieldWords: NSObject {
     }
 
     private func look() {
-        var now = ShownWords()
+        var now = shown
+        var told: String?
         if let field = field() {
-            now.look(at: field.string, hasMarkedText: field.hasMarkedText(), inputSource: inputSource(field))
+            told = now.look(
+                at: field.string, hasMarkedText: field.hasMarkedText(), inputSource: inputSource(field), typed: binding?.wrappedValue ?? ""
+            )
+        } else if home != nil, let binding {
+            told = now.leave(typed: binding.wrappedValue)
+        } else {
+            now = ShownWords()
         }
         if now != shown { shown = now }
+        if let told { binding?.wrappedValue = told }
     }
 
     private var home: NSWindow? { testWindow ?? place?.window }
@@ -113,10 +128,13 @@ final class FieldWords: NSObject {
 }
 
 extension View {
-    /// Goes on the field itself.
-    func read(by words: FieldWords, isFocused: Bool) -> some View {
-        onChange(of: isFocused, initial: true) { _, isFocused in words.listen(isFocused) }
-            .background { FieldWordsPlace(words: words).accessibilityHidden(true) }
+    /// Goes on the field itself, with the field's own binding.
+    func read(by words: FieldWords, in binding: Binding<String>, isFocused: Bool) -> some View {
+        onChange(of: isFocused, initial: true) { _, isFocused in
+            words.binding = binding
+            words.listen(isFocused)
+        }
+        .background { FieldWordsPlace(words: words).accessibilityHidden(true) }
     }
 }
 

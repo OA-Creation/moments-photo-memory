@@ -753,11 +753,13 @@ struct MacTimeCapsuleSealSheet: View {
             subtitle: String(localized: "Keep this moment for your future selves. Until the day arrives, it stays quietly sealed.", table: "Recent")
         ) {
             VStack(alignment: .leading, spacing: 12) {
-                TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).focused($titleFocused).read(by: titleShown, isFocused: titleFocused).accessibilityIdentifier("capsule.seal.title")
+                TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).focused($titleFocused).read(by: titleShown, in: $title, isFocused: titleFocused).accessibilityIdentifier("capsule.seal.title")
                 ZStack(alignment: .topLeading) {
-                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).read(by: textShown, isFocused: bodyFocused).padding(8)
+                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).read(by: textShown, in: $text, isFocused: bodyFocused).padding(8)
                         .accessibilityLabel(String(localized: "Write a letter to open together later…", table: "Recent")).accessibilityIdentifier("capsule.seal.text")
-                    if text.isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
+                    FieldWordsReader {
+                        if textShown.words(text).isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
+                    }
                 }.frame(minHeight: 76, maxHeight: 140).background(bodyFocused ? Paper.raised : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).paperFocusRing(bodyFocused)
                 if let chapters { MacCapsuleChapterRow(picker: chapters, tripID: $tripID, isChoosing: $isChoosingChapter) }
                 Text(String(localized: "When should it open?", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)

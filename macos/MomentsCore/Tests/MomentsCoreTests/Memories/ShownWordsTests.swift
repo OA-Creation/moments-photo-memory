@@ -48,4 +48,50 @@ final class ShownWordsTests: XCTestCase {
             XCTAssertEqual(shown.words("KEEP n"), "KEEP ni hao", method ?? "unknown")
         }
     }
+
+    // MARK: From one field to another
+
+    /// As on a Mac: the letter shows "ni hao", underlined, its binding has
+    /// "n", and the person clicks into the title.
+    func testLettersLeftInAFieldAreItsWords() {
+        for typed in ["n", ""] {
+            var shown = ShownWords()
+            XCTAssertNil(shown.look(at: "ni hao", hasMarkedText: true, inputSource: pinyin, typed: typed))
+            XCTAssertEqual(shown.leave(typed: typed), "ni hao")
+            // Until the binding says it, and after.
+            XCTAssertEqual(shown.words(typed), "ni hao")
+            XCTAssertEqual(shown.leave(typed: typed), "ni hao", "Asked again before the binding has it")
+            XCTAssertNil(shown.leave(typed: "ni hao"))
+            XCTAssertEqual(shown.words("ni hao"), "ni hao")
+        }
+    }
+
+    func testWhatTheBindingGotSinceIsNewer() {
+        var shown = ShownWords()
+        _ = shown.look(at: "ni hao", hasMarkedText: true, inputSource: pinyin, typed: "n")
+        XCTAssertNil(shown.leave(typed: "你好"))
+        XCTAssertEqual(shown.words("你好"), "你好")
+    }
+
+    func testNothingIsLeftWhereNothingWasComposed() {
+        var shown = ShownWords()
+        XCTAssertNil(shown.leave(typed: "Hello"))
+        XCTAssertNil(shown.look(at: "Hello there", hasMarkedText: true, inputSource: "com.apple.keylayout.US", typed: "Hello"))
+        XCTAssertNil(shown.leave(typed: "Hello"), "A grey prediction")
+        XCTAssertEqual(shown.words("Hello"), "Hello")
+    }
+
+    /// Back in the field, Escape takes the letters away. The binding got them
+    /// when the person left, and has to give them back.
+    func testLettersTakenBackLaterAreGone() {
+        var shown = ShownWords()
+        _ = shown.look(at: "ni hao", hasMarkedText: true, inputSource: pinyin, typed: "n")
+        _ = shown.leave(typed: "n")
+        shown = ShownWords()
+        XCTAssertNil(shown.look(at: "ni hao", hasMarkedText: true, inputSource: pinyin, typed: "ni hao"))
+        XCTAssertEqual(shown.look(at: "n", hasMarkedText: false, inputSource: pinyin, typed: "ni hao"), "n")
+        XCTAssertNil(shown.look(at: "n", hasMarkedText: false, inputSource: pinyin, typed: "n"))
+        // A field that was never composed in tells its binding nothing.
+        XCTAssertNil(shown.look(at: "older", hasMarkedText: false, inputSource: pinyin, typed: "newer"))
+    }
 }
