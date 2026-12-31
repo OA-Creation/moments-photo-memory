@@ -13,10 +13,12 @@ final class FriendChaptersHost {
 
     let model = FriendChaptersModel()
     /// A link the system handed over, until the join page took it.
-    var openedLink: FriendChapterLink?
+    private(set) var openedLink: FriendChapterLink?
+    /// The join page while it is open, over the Chapters page.
+    var join: FriendJoinFlow?
 
     @ObservationIgnored private weak var sharing: SharingController?
-    @ObservationIgnored private var account: String?
+    private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
     @ObservationIgnored private var journal: FriendJournal?
 
@@ -26,8 +28,28 @@ final class FriendChaptersHost {
         _ = FriendStepPictures.shared
         guard FriendChapterFlag.isEnabled else { return }
         self.sharing = sharing
-        sharing.openFriendLink = { [weak self] (link: FriendChapterLink) in self?.openedLink = link }
+        sharing.openFriendLink = { [weak self] (link: FriendChapterLink) in self?.open(link) }
     }
+
+    func open(_ link: FriendChapterLink) { openedLink = link }
+
+    /// Whether there is anything of this account to show. Always false with
+    /// the switch off, and until `follow` ran for whoever is signed in now.
+    var isShown: Bool { model.isReady && account == accountID }
+
+    var canTakeLink: Bool { openedLink != nil && isShown }
+
+    /// Opens the join page with the link that was handed over, or puts it
+    /// into the page that is open.
+    func takeLink() {
+        guard canTakeLink, let link = openedLink else { return }
+        openedLink = nil
+        let flow: FriendJoinFlow = join ?? FriendJoinFlow(model: model)
+        join = flow
+        Task { await flow.look(at: link) }
+    }
+
+    func openJoin() { join = FriendJoinFlow(model: model) }
 
     /// Changes when somebody else, or nobody, is signed in: the pages call
     /// `follow` then.
@@ -41,6 +63,7 @@ final class FriendChaptersHost {
         account = now?.id
         notes = nil
         journal = nil
+        join = nil
         guard let now else { model.use(nil); return }
         let library = MomentsPersistence.defaultStoreFolder()
         let notes = FriendRequestNotes(root: FriendRequestNotes.root(besideLibrary: library), accountID: now.id)

@@ -1649,6 +1649,28 @@
         }
       }
     },
+    "Join with a link" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit Link beitreten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Join with a link"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用链接加入"
+          }
+        }
+      }
+    },
     "Join with a link…" : {
       "localizations" : {
         "de" : {
