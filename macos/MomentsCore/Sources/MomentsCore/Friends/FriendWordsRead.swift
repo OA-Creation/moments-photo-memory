@@ -137,6 +137,16 @@ public enum LibraryAccounts {
         return restoredAt == nil ? .yes : .unknown
     }
 
+    /// Whether to ask who wrote the words here: another account was used, and
+    /// nobody answered for exactly this yet. A library that was only restored
+    /// from a backup isn't asked about; its words stay out.
+    public static func mustAsk(root: URL, accountID: String, restoredAt: Date?) -> Bool {
+        guard let situation = situation(root, accountID, restoredAt), !situation(true).others.isEmpty else { return false }
+        guard let data = try? Data(contentsOf: file(root)),
+              let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return true }
+        return answer != situation(true) && answer != situation(false)
+    }
+
     /// What the person said about it, asked once with nothing chosen before.
     public static func keepAnswer(_ isMine: Bool, root: URL, accountID: String, restoredAt: Date?) throws {
         guard let situation = situation(root, accountID, restoredAt) else { throw CocoaError(.fileReadUnknown) }
