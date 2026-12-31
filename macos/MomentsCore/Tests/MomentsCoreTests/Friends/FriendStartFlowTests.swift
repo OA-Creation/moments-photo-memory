@@ -398,6 +398,13 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertTrue(flow.mayGoOn)
     }
 
+    func testNothingAddedIsOnlySaidWhileItIsCertain() async {
+        let flow = await confirmed()
+        XCTAssertTrue(flow.isNothingThere)
+        await flow.create()
+        XCTAssertFalse(flow.isNothingThere)
+    }
+
     func testAFailedReadIsNoChange() async {
         let flow = await confirmed()
         isReadable = false

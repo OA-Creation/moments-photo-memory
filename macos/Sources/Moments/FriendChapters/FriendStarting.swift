@@ -48,6 +48,8 @@ final class FriendStarting {
 
     private func followAccount() {
         start = nil
+        // Nothing of the account before stays on screen.
+        interrupted = []
         chapters = [:]
         writing?.close()
         writing = host.signedIn.map {
@@ -168,7 +170,7 @@ final class FriendStarting {
 @MainActor
 final class FriendStartCopies {
     /// What is needed to load a photo, taken from the library at once.
-    struct Pick: Equatable, Sendable {
+    struct Pick: Sendable {
         let id: String
         let photosID: String?
         let photosCloudID: String?
@@ -186,7 +188,7 @@ final class FriendStartCopies {
     /// copies were made: the offer itself knows only the day.
     var isStill: Bool {
         guard let now = try? picks(prepared.map(\.id)) else { return false }
-        return now == prepared
+        return now.map(\.id) == prepared.map(\.id) && now.map(\.takenAt) == prepared.map(\.takenAt)
     }
 
     /// The bytes of each copy. One that is missing couldn't be loaded.

@@ -83,6 +83,24 @@ final class FriendStartingTests: XCTestCase {
         XCTAssertEqual(FriendStepPictures.time(made.first?.copy.takenAt, addedAt: Date()), FriendPhotoLooks.time(of: photo))
     }
 
+    func testCopiesHoldOnlyWhileThePhotosAndTheirTimesStay() async throws {
+        let photo: MediaItem = add("a", try file("a.jpg"))
+        add("b", try file("b.jpg"))
+        try container.mainContext.save()
+        let copies = FriendStartCopies(container: container)
+        _ = try await copies.prepare(["a", "b"], progress: { _ in })
+        XCTAssertTrue(copies.isStill)
+        // The same day, another hour: the words offered don't change by it.
+        photo.captureDate = taken.addingTimeInterval(3_600)
+        try container.mainContext.save()
+        XCTAssertFalse(copies.isStill)
+        _ = try await copies.prepare(["a", "b"], progress: { _ in })
+        XCTAssertTrue(copies.isStill)
+        photo.deletedAt = taken
+        try container.mainContext.save()
+        XCTAssertFalse(copies.isStill)
+    }
+
     func testAPhotoFromApplePhotosThatCannotBeHadIsNotTakenFromItsFile() async throws {
         // The file wouldn't have the edits made in Apple Photos.
         add("a", try file("a.jpg")) { $0.photosLocalIdentifier = "no-such-photo" }

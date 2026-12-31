@@ -235,7 +235,7 @@ struct FriendStartSheet: View {
             }
         } footer: {
             // What came in an earlier round stays there.
-            if !flow.hasLanded {
+            if flow.isNothingThere {
                 Text("Nothing has been added yet.", tableName: "Friends")
                     .foregroundStyle(Paper.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
