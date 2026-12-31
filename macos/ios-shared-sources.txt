@@ -189,6 +189,7 @@ Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
+Sharing/FriendChapterCloud.swift
 Sharing/FriendSavedPictures.swift
 Sharing/InvitationCard.swift
 Sharing/InvitationCardView.swift

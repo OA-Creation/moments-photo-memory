@@ -141,6 +141,7 @@ targets:
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
       - path: Sources/Moments/Sharing/DailySentPhotos.swift
+      - path: Sources/Moments/Sharing/FriendChapterCloud.swift
       - path: Sources/Moments/Sharing/FriendSavedPictures.swift
       - path: Sources/Moments/Sharing/InvitationCard.swift
       - path: Sources/Moments/Sharing/InvitationCardView.swift
