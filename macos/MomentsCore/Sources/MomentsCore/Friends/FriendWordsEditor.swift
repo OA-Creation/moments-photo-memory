@@ -84,6 +84,10 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     // MARK: Keeping
 
+    /// Words that were left only on this device are a draft again from the
+    /// moment the field opens with them.
+    func beginAgain() { textChanged() }
+
     /// An input method may finish a word when the button was pressed already,
     /// and also when the field is closed.
     private func textChanged() {
@@ -200,9 +204,9 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     }
 
     /// The words stay only on this device, and nothing is open about them.
-    private func setAside() throws {
+    private func setAside(isThere: Bool = false) throws {
         guard model.writing.isWritten(entryID, by: self) else { return }
-        try model.writing.keepUnsent(id: entryID, isSetAside: true)
+        try model.writing.keepUnsent(id: entryID, isSetAside: true, isThere: isThere)
     }
 
     private func end() {
@@ -251,7 +255,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             let entry = try model.writing.contents().entries.first { $0.id == entryID }
             if let there = entry?.submissions.last(where: { $0.outcome == .added && $0.text == text })?.record,
                chapter.entries.contains(where: { $0.name == there && $0.text == text }) {
-                try setAside()
+                try setAside(isThere: true)
                 end()
                 return nil
             }
@@ -262,7 +266,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         guard let entry = chapter.entries.first(where: { $0.name == record }) else { throw FriendNotSent.entryGone }
         if entry.text == text {
             // Changed to the same on another device.
-            try setAside()
+            try setAside(isThere: true)
             model.landed(entry)
             end()
             return nil

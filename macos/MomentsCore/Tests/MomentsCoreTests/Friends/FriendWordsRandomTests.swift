@@ -42,7 +42,7 @@ private final class Walk {
         "typed", "late", "late in a closed field", "autosaved", "sent", "added", "compare", "full", "unanswered", "deleted", "crash while sending",
         "crash", "disk full", "account", "second page", "reopened", "emptied", "tried again", "checked", "seen", "back meanwhile", "called off",
         "deleted at last", "left the alert", "read under the alert", "network under the alert", "second page under the alert", "stays",
-        "another deletion"
+        "another deletion", "all words", "discarded", "gone on"
     ]
     private let me = "_anna", starter = "_starter"
 
@@ -452,6 +452,7 @@ private final class Walk {
             await openField(page, writing)
             if let field = pick(fields) { type(in: field) }
             await send()
+        case 85 ..< 88 where chance(50): await allWords(page)
         case 85 ..< 88: server.isReachable.toggle(); log.append("reachable \(server.isReachable)")
         case 88 ..< 91:
             log.append("read again")
@@ -466,6 +467,7 @@ private final class Walk {
             note("second page")
             await openPage()
         case 95 ..< 96:
+            if chance(50) { return await allWords(page) }
             note("account")
             changeAccount()
         case 96 ..< 98:
@@ -474,6 +476,46 @@ private final class Walk {
             startAgain(from: copyOfTheDisk())
         default: late()
         }
+    }
+
+    /// "What I wrote": every word is there, and only what the person lets go
+    /// of on it goes.
+    private func allWords(_ page: FriendReadingModel) async {
+        let shelf = FriendChaptersModel(), sender = sender!
+        let card = page.card, isIn = chance(70)
+        shelf.use(FriendChaptersTools(
+            canAsk: false, read: { _ in FriendShelfRead(cards: isIn ? [card] : [], isWhole: true) }, requests: { [] }, forget: { _ in },
+            open: { _ in .somethingElse }, accept: { _ in .somethingElse }, ask: { _ in .outdated }, picture: { _, _ in nil }
+        ))
+        await shelf.refresh()
+        let model = MyWordsModel(tools: MyWordsTools(writing: sender.writing, journal: sender.journal, sender: { _ in sender }), shelf: shelf)
+        defer { model.close() }
+        note("all words")
+        let rows = model.open + model.added + model.kept
+        let hidden = mustStay.subtracting(rows.reduce(into: Set<String>()) { $0.formUnion(Self.split($1.text)) })
+        if !hidden.isEmpty { fail("Not among all words: \(hidden.sorted())") }
+        if chance(40), let row = pick(rows.filter { model.mayGoOn($0) }), page.writing?.editor == nil {
+            log.append("go on with \"\(row.text)\", \(row.state)")
+            page.goOn(with: row)
+            gather()
+            if let editor = page.writing?.editor {
+                note("gone on")
+                if editor.text != row.text { fail("Went on with \"\(editor.text)\" instead") }
+                putAway.subtract(Self.split(row.text))
+            }
+            return
+        }
+        guard let row = pick(rows.filter { model.mayDiscard($0) }) else { return }
+        log.append("discard \"\(row.text)\", \(row.state)")
+        model.discard(row)
+        if model.notice == .failed { return log.append("  refused") }
+        note("discarded")
+        guard let here = try? Self.texts(sender.writing) else { return fail("Can't be read") }
+        if (model.open + model.kept).contains(where: { $0.id == row.id }) { fail("Still there: \(row.text)") }
+        mustStay.subtract(Self.split(row.text).subtracting(here))
+        onlyInMemory.formIntersection(mustStay)
+        // What is left of them is in an older wording, which asks nothing.
+        putAway.formUnion(Self.split(row.text))
     }
 
     private func owner(of field: FriendWordsEditor) -> FriendReadingModel? { pages.first { $0.writing?.editor === field } }

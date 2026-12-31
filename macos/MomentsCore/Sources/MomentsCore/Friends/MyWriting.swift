@@ -290,10 +290,37 @@ public final class MyWriting {
         try change(id, orStart: false) { $0.draft = nil }
     }
 
+    /// The person's yes to letting go of exactly these words of this piece for
+    /// good: the draft, if that is what it says by now, and every try to add
+    /// them that isn't known to have worked. What was added stays, and so does
+    /// any other wording. Nothing happens to words that a field is open for.
+    public func discard(_ text: String, id: String) throws {
+        guard isOpen else { throw Trouble.closed }
+        guard !isInUse(id) else { return }
+        try change(id, orStart: false) { entry in
+            let (draft, last) = (entry.draft, entry.submissions.last)
+            if draft?.text == text { entry.draft = nil }
+            entry.submissions.removeAll { $0.text == text && $0.outcome != .added }
+            // An older wording must not ask to be added again instead.
+            guard entry.draft != draft || entry.submissions.last != last, let older = entry.submissions.indices.last,
+                  entry.submissions[older].outcome != .added else { return }
+            entry.submissions[older].isSetAside = true
+        }
+    }
+
+    /// Whether there is anything to show, also if it can't be read right now.
+    public var hasAnything: Bool {
+        guard isOpen else { return false }
+        guard !memory.typed.keys.contains(where: isHere) else { return true }
+        return (try? disk.list(folder).contains { ["json", "damaged"].contains($0.pathExtension) }) ?? true
+    }
+
     /// Unsent words the person wanted in the chapter, which are not in it: now
     /// they are no longer a draft. `isSetAside`: the person leaves it at that,
     /// and the words stay only here.
-    public func keepUnsent(id: String, isSetAside: Bool) throws {
+    /// - Parameter isThere: the chapter holds the very same words of theirs,
+    ///   by another way.
+    public func keepUnsent(id: String, isSetAside: Bool, isThere: Bool = false) throws {
         try change(id, orStart: false) { entry in
             if let draft = entry.openDraft {
                 let last = entry.submissions.last
@@ -309,6 +336,7 @@ public final class MyWriting {
             }
             guard isSetAside, let last = entry.submissions.indices.last, entry.submissions[last].outcome != .added else { return }
             entry.submissions[last].isSetAside = true
+            if isThere { entry.submissions[last].outcome = .added }
         }
     }
 

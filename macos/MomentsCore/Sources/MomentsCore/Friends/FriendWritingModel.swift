@@ -342,7 +342,7 @@ public final class FriendWritingModel: MyWritingPage {
             if entry.draft == nil, last.outcome == .notKnown {
                 try writing.settle(submissionID: last.id, id: entry.id, wasAdded: true)
             } else {
-                try writing.keepUnsent(id: entry.id, isSetAside: true)
+                try writing.keepUnsent(id: entry.id, isSetAside: true, isThere: true)
             }
             return true
         } catch { return false }
@@ -468,6 +468,33 @@ public final class FriendWritingModel: MyWritingPage {
     public func open(_ words: Unsent) {
         guard editor == nil, let words = newest(words), words.state != .unanswered, !isBusy(words) else { return }
         open(field(for: words))
+    }
+
+    /// "Continue" beside these words on the page of all that the person wrote:
+    /// opens the field with them, if they still are what they were there.
+    func goOn(with text: String, in id: String) {
+        load()
+        guard isOpen, editor == nil, mayWrite, !isInField(id), let entry = entry(id) else { return }
+        if let shown = unsent.first(where: { $0.id == id }) {
+            if shown.text == text { open(shown) }
+            return
+        }
+        if let draft = entry.openDraft, !draft.changesNothing {
+            guard draft.text == text else { return }
+            guard let record = draft.record else { return write(at: draft.place.photoID.flatMap(FriendPhotoID.init(name:))) }
+            let words = (page?.page?.opening ?? []) + (page?.page?.days.flatMap(\.photos).flatMap(\.words) ?? [])
+            if let there = words.first(where: { $0.id == record }) { edit(there) }
+            return
+        }
+        // The person left them at that before.
+        guard !entry.isOpenEnd, let last = entry.submissions.last(where: { $0.text == text && $0.isSetAside == true && $0.outcome != .added }),
+              last.replacing == nil || last.record.map({ takingOut?.contains($0) == false }) == true else { return }
+        let field = field(for: Unsent(
+            id: id, text: text, photo: last.place.photoID.flatMap(FriendPhotoID.init(name:)), record: last.replacing == nil ? nil : last.record,
+            state: .notAdded, replacing: last.replacing, sentAs: nil
+        ))
+        open(field)
+        field.beginAgain()
     }
 
     /// As they are by now: a late word may have come since the row was shown.

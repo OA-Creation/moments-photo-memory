@@ -125,6 +125,8 @@ public final class FriendReadingModel {
     @ObservationIgnored private var isOpen = true
     @ObservationIgnored private var newest = 0
     @ObservationIgnored private var naming: Task<[String: String], Never>?
+    /// What the person wants to go on with, until the chapter was read.
+    @ObservationIgnored private var wish: MyWordsModel.Row?
 
     /// - Parameter earlier: what this page showed when it was last open.
     public init(
@@ -192,6 +194,7 @@ public final class FriendReadingModel {
         case .success(let reading):
             show(reading, names: told ?? [:], at: now())
             writing?.read(reading)
+            grantWish()
             guard let page else { return }
             trouble = nil
             let there = Set(page.days.flatMap(\.photos).filter { $0.look != .removed }.compactMap(\.photo))
@@ -221,11 +224,28 @@ public final class FriendReadingModel {
             case .wrongAccount, .tokenExpired, .stuck, .nothingThere, .other, nil:
                 trouble = .missing
             }
+            grantWish()
             if !failed.isEmpty { attempt += 1 }
         }
     }
 
+    /// "Continue" beside words on the page of all that the person wrote. The
+    /// field opens once the chapter was read, if they can write in it then.
+    /// Else its page shows what there is.
+    public func goOn(with row: MyWordsModel.Row) {
+        guard isOpen, !isGone else { return }
+        wish = row
+        if !isReading, page != nil || trouble != nil { grantWish() }
+    }
+
+    private func grantWish() {
+        guard let row = wish else { return }
+        wish = nil
+        writing?.goOn(with: row.text, in: row.entryID)
+    }
+
     private func forget() {
+        wish = nil
         seen = nil
         told = nil
         trouble = nil
