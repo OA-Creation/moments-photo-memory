@@ -3521,6 +3521,28 @@
         }
       }
     },
+    "The words stay. %@ can’t see this chapter anymore, but copies already saved can’t be taken back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Texte bleiben. %@ sieht das Kapitel dann nicht mehr. Gesicherte Kopien lassen sich nicht zurückholen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The words stay. %@ can’t see this chapter anymore, but copies already saved can’t be taken back."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写过的字会留下。%@以后看不到这个篇章，已经存下的照片收不回来。"
+          }
+        }
+      }
+    },
     "These words were changed elsewhere" : {
       "localizations" : {
         "de" : {

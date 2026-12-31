@@ -100,6 +100,13 @@ NUMBER_KEYS = {
         ('Moments/FriendChapters/FriendStartPages.swift', 'flow.left'): 1,
         ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
         ('Moments/Sharing/FriendAddViews.swift', 'flow.left'): 1,
+        ('Moments/Sharing/FriendPeopleViews.swift', 'count'): 1,
+    }),
+    'added %@': (['Friends'], {
+        ('Moments/Sharing/FriendPeopleViews.swift', 'photos'): 1,
+    }),
+    'Started this chapter · added %@': (['Friends'], {
+        ('Moments/Sharing/FriendPeopleViews.swift', 'photos'): 1,
     }),
     'Add %@ photos': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'flow.round?.photos.count ?? 0'): 1,

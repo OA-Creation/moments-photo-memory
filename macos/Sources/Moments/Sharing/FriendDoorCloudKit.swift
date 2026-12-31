@@ -4,7 +4,7 @@ import Foundation
 import MomentsCore
 import os
 
-/// The iCloud side of `FriendDoor`. Not used by either app yet.
+/// The iCloud side of `FriendDoor`.
 struct FriendDoorCloudKit: FriendDoorCloud {
     private let container: CKContainer
     private let zoneID: CKRecordZone.ID

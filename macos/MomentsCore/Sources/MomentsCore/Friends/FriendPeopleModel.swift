@@ -24,6 +24,7 @@ public final class FriendPeopleModel {
         /// Let in just now, and iCloud says that they have yet to come.
         public let isExpected: Bool
         let member: FriendMember?
+        public var mayBeRemoved: Bool { member != nil && !isExpected }
     }
 
     /// Something about one person that is not settled.
@@ -75,6 +76,10 @@ public final class FriendPeopleModel {
     public private(set) var needsNewerSystem = false
     /// The list was seen since the chapter was opened.
     public private(set) var hasLooked = false
+    /// How many are in, once that was seen.
+    public var count: Int? { hasLooked ? people.count { !$0.isExpected } : nil }
+    /// To send to others, who then ask. Nil until iCloud told it.
+    public private(set) var link: URL?
     public var isWorking: Bool { work.isWorking }
     /// Each look is good for one answer.
     public var mayAnswer: Bool { look != nil && !isWorking }
@@ -85,6 +90,7 @@ public final class FriendPeopleModel {
     @ObservationIgnored let zone: FriendChapterZone
     @ObservationIgnored private let account: String
     @ObservationIgnored let writing: MyWriting
+    @ObservationIgnored private let findLink: () async -> URL?
     @ObservationIgnored var pages: [Page] = []
     let work = FriendPageWork()
     /// Nil once an answer used it, until the next one.
@@ -102,11 +108,15 @@ public final class FriendPeopleModel {
     struct Page { weak var model: FriendReadingModel? }
 
     /// - Parameter writing: the one of `account`.
-    public init(zone: FriendChapterZone, account: String, door: any FriendStarterDoor, writing: MyWriting) {
+    public init(
+        zone: FriendChapterZone, account: String, door: any FriendStarterDoor, writing: MyWriting,
+        link: @escaping () async -> URL? = { nil }
+    ) {
         self.zone = zone
         self.account = account
         self.door = door
         self.writing = writing
+        findLink = link
     }
 
     /// An open page of the chapter, to be read again after each change.
@@ -121,6 +131,7 @@ public final class FriendPeopleModel {
         look = nil
         question = nil
         notice = nil
+        link = nil
         (askers, people, cards) = ([], [], [])
         names = [:]
     }
@@ -134,6 +145,12 @@ public final class FriendPeopleModel {
             self.begin()
             if let trouble = await self.lookAgain() { self.notice = trouble }
         }
+    }
+
+    /// Beside the list, which waits for nothing here.
+    public func loadLink() async {
+        guard link == nil, let found = await findLink(), !work.isClosed else { return }
+        link = found
     }
 
     func begin() {

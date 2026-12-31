@@ -175,9 +175,12 @@ public final class FriendWritingModel: MyWritingPage {
     }
 
     /// One's own photo, or anybody's for whoever started the chapter.
-    public func mayTakeOut(_ photo: FriendChapterPage.Photo) -> Bool {
-        photo.look == .picture && (photo.addedBy == .me || isStarter) && mayDelete
+    public func canTakeOut(_ photo: FriendChapterPage.Photo) -> Bool {
+        photo.look == .picture && (photo.addedBy == .me || isStarter)
     }
+
+    /// Now, while nothing else is being deleted.
+    public func mayTakeOut(_ photo: FriendChapterPage.Photo) -> Bool { canTakeOut(photo) && mayDelete }
 
     /// What somebody else wrote, for whoever started the chapter. Their own
     /// words are deleted in the field.

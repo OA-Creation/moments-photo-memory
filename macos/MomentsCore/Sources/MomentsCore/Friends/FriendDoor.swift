@@ -19,6 +19,9 @@ public struct FriendAsker: Equatable, Sendable, Identifiable, CustomStringConver
         self.contact = contact
     }
 
+    /// Whether there is anything to tell by who it is.
+    public var isKnown: Bool { name != nil || contact != nil }
+
     public var description: String { "somebody who asks" }
     public var debugDescription: String { description }
 }
