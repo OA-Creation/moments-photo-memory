@@ -172,12 +172,18 @@ def number_form_translated(catalog, key, language):
     return bool(units) and all(u.get('state') == 'translated' and u.get('value', '').strip() for u in units)
 
 
+def numbered(key):
+    """`key` as Xcode writes the source of one with several values: "%1$@ of %2$@"."""
+    first, *rest = key.split('%@')
+    return first + ''.join(f'%{number}$@{part}' for number, part in enumerate(rest, 1))
+
+
 def is_export_fault(unit, language, macos):
     """Whether Xcode reports a gap that no reader meets."""
     file, key = unit['file'], unit['id']
     if unit['source'] in BUNDLE_NAMES.get((file, key), ()):
         return True
-    if key not in NUMBER_KEYS or unit['source'] != key:
+    if key not in NUMBER_KEYS or unit['source'] not in (key, numbered(key)):
         return False
     catalogs, _ = NUMBER_KEYS[key]
     return (

@@ -29,12 +29,13 @@ RECORDED = [
     (PHONE_WIDGETS, 'CFBundleName', 'MomentsPhoneWidgets'),
     (SHARE_EXTENSION, 'CFBundleDisplayName', 'Moments 测试版'),
     (SHARE_EXTENSION, 'CFBundleName', 'MomentsShareExtension'),
+    (RESOURCES + 'Friends.xcstrings', 'Photo %@ of %@. Some have to be downloaded from iCloud first.',
+     'Photo %1$@ of %2$@. Some have to be downloaded from iCloud first.'),
     *((RESOURCES + file, key, key) for file, key in (
         ('Localizable.xcstrings', '%@ photos'),
         ('Localizable.xcstrings', 'All photos (%@)'),
         ('Localizable.xcstrings', 'Only photos with memories (%@)'),
         ('Friends.xcstrings', '%@ left.'),
-        ('Friends.xcstrings', 'Photo %@ of %@. Some have to be downloaded from iCloud first.'),
         ('MainWindow.xcstrings', '%@ photos landed here — add it to your footprints?'),
         ('Recent.xcstrings', '%@ circles'),
         ('Recent.xcstrings', '%@ members'),
@@ -129,6 +130,13 @@ class ExportFaults(unittest.TestCase):
         file = 'MomentsPhone/Design/RecipientSendControl.swift'
         self.assertEqual(check.places_using('Photo %@ of %@. Wait.', root / 'macos/Sources'), {
             (file, 'current, max(total, 1)'): 1, (file, 'current, name'): 1})
+
+    def test_the_numbers_of_two_values_must_be_in_order(self):
+        file, key, source = next(unit for unit in RECORDED if '%2$@' in unit[2])
+        self.assertEqual(self.run_check([(file, key, key)]), (0, []))
+        for wrong in ('%2$@ of %1$@', '%1$@ of %1$@', '%1$@ of %3$@', '%1$@ of %@'):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(self.run_check([(file, key, source.replace('%1$@ of %2$@', wrong))])[0], 1)
 
     def test_a_key_that_is_not_listed_fails_even_with_a_number_form(self):
         catalog = RESOURCES + 'Localizable.xcstrings'
