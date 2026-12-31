@@ -17,6 +17,8 @@ public struct FriendReadingTools {
     public var close: () -> Void
     /// The chapter's one sender; nil if nothing can be written.
     public var sender: (any FriendContributing)?
+    /// The chapter's people; nil unless this person started it.
+    public var people: FriendPeopleModel?
 
     public init(
         read: @escaping () async throws -> FriendChapterReading,
@@ -24,7 +26,8 @@ public struct FriendReadingTools {
         picture: @escaping (FriendPhotoID) async -> URL?,
         keepOnly: @escaping (Set<FriendPhotoID>) -> Void,
         close: @escaping () -> Void,
-        sender: (any FriendContributing)? = nil
+        sender: (any FriendContributing)? = nil,
+        people: FriendPeopleModel? = nil
     ) {
         self.read = read
         self.names = names
@@ -32,6 +35,7 @@ public struct FriendReadingTools {
         self.keepOnly = keepOnly
         self.close = close
         self.sender = sender
+        self.people = people
     }
 }
 
@@ -60,6 +64,7 @@ public final class FriendReadingModel {
 
     public let card: FriendShelfCard
     public let writing: FriendWritingModel?
+    public let people: FriendPeopleModel?
     public private(set) var seen: FriendSeenChapter?
     public private(set) var isReading = false
     /// Stopped, or this person is no longer in it. iCloud says the same for
@@ -108,8 +113,10 @@ public final class FriendReadingModel {
         self.now = now
         seen = earlier
         writing = tools.sender.map(FriendWritingModel.init)
+        people = tools.people
         writing?.page = self
         writing?.show(earlier?.reading)
+        people?.show(on: self)
     }
 
     /// The page closed. `forgetting` if somebody else is signed in now: then
