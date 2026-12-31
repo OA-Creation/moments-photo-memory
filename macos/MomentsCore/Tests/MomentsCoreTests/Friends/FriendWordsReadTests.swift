@@ -158,4 +158,25 @@ final class FriendWordsReadTests: XCTestCase {
             XCTAssertThrowsError(try LibraryAccounts.keepAnswer(true, root: root, accountID: "_ben", restoredAt: nil))
         }
     }
+
+    /// The question is about other people here. After a restore there is none
+    /// to ask, so nothing is offered.
+    func testTheyAreAskedOnceAndOnlyAboutOtherPeople() throws {
+        try withRoot { root in
+            func mustAsk(_ restoredAt: Date? = nil) -> Bool {
+                LibraryAccounts.mustAsk(root: root, accountID: "_anna", restoredAt: restoredAt)
+            }
+            try use("_anna", root)
+            XCTAssertFalse(mustAsk())
+            XCTAssertFalse(mustAsk(Date()))
+            try use("_ben", root)
+            for answer in [true, false] {
+                try LibraryAccounts.keepAnswer(answer, root: root, accountID: "_anna", restoredAt: nil)
+                XCTAssertFalse(mustAsk())
+            }
+            XCTAssertTrue(mustAsk(Date()), "Another library since")
+            try use("_carl", root)
+            XCTAssertTrue(mustAsk(), "Somebody else came since")
+        }
+    }
 }
