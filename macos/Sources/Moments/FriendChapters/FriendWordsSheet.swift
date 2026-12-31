@@ -117,6 +117,25 @@ struct FriendSendButton: View {
     }
 }
 
+/// A view of its own, so that a letter being composed doesn't draw the field
+/// again.
+private struct FriendWordsPrompt: View {
+    let editor: FriendWordsEditor
+
+    var body: some View {
+        if editor.words.isEmpty {
+            Text(verbatim: FriendWords.writeMore)
+                .font(PaperType.memory)
+                .foregroundStyle(Paper.muted)
+                // Where the system's field starts its text.
+                .padding(.horizontal, 5)
+                .padding(10)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// The field beside an open photo (approved mock-up m12). It belongs to one
 /// photo; what is typed there waits for the next time it is opened.
 struct FriendWordsInlineField: View {
@@ -131,18 +150,7 @@ struct FriendWordsInlineField: View {
             if let editor {
                 FriendWordsField(editor: editor, isFocused: isFocused, minHeight: 84, radius: PaperRadius.control)
                     .frame(maxHeight: 84)
-                    .overlay(alignment: .topLeading) {
-                        if editor.words.isEmpty {
-                            Text(verbatim: FriendWords.writeMore)
-                                .font(PaperType.memory)
-                                .foregroundStyle(Paper.muted)
-                                // Where the system's field starts its text.
-                                .padding(.horizontal, 5)
-                                .padding(10)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
+                    .overlay(alignment: .topLeading) { FriendWordsPrompt(editor: editor) }
                 FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption, radius: PaperRadius.control)
                 FriendSendButton(editor: editor)
             }

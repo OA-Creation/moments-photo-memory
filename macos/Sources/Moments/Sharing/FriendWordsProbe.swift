@@ -5,6 +5,10 @@ import SwiftUI
 /// Lies behind the system's field, at the same place, and tells the editor
 /// what stands in it. SwiftUI's binding leaves out letters that are still
 /// being composed (Pinyin, for example), or gets only the first of them.
+///
+/// The system shows its own grey predictions by the same means, so they can't
+/// be told from letters the person typed. They are off in this field: nobody
+/// may send words to friends that they didn't write.
 struct FriendWordsProbe {
     let editor: FriendWordsEditor
 
@@ -52,8 +56,12 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
 
     var shown: String? {
         guard let editor, let field = found() else { return nil }
+        // SwiftUI may set the field up again.
+        if field.inlinePredictionType != .no { field.inlinePredictionType = .no }
         let now: String = Self.text(of: field)
-        if !isMatched { isMatched = now == editor.text }
+        // Without the letters being composed: of those the binding may know
+        // nothing.
+        if !isMatched { isMatched = now == editor.text || Self.finished(in: field) == editor.text }
         return isMatched ? now : nil
     }
 
@@ -68,8 +76,19 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
         lookSoon()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        lookSoon()
+    }
+
+    private static func finished(in field: Field) -> String {
+        guard let marked = field.markedTextRange else { return text(of: field) }
+        let start: Int = field.offset(from: field.beginningOfDocument, to: marked.start)
+        return without(NSRange(location: start, length: field.offset(from: marked.start, to: marked.end)), text(of: field))
+    }
+
     private static func text(of field: Field) -> String { field.text ?? "" }
-    private static func place(of view: FriendWordsBaseView) -> CGRect { view.convert(view.bounds, to: nil) }
+    private static func place(of field: Field) -> CGRect { field.convert(field.bounds, to: nil) }
     #else
     func endComposing() {
         guard shown != nil, let field, field.hasMarkedText() else { return }
@@ -85,14 +104,33 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     /// Clicks are for the field.
     override func hitTest(_: NSPoint) -> NSView? { nil }
 
+    override func layout() {
+        super.layout()
+        lookSoon()
+    }
+
+    private static func finished(in field: Field) -> String {
+        field.hasMarkedText() ? without(field.markedRange(), text(of: field)) : text(of: field)
+    }
+
     private static func text(of field: Field) -> String { field.string }
-    private static func place(of view: FriendWordsBaseView) -> CGRect { view.convert(view.visibleRect, to: nil) }
+    /// Where its scroll view is: also while the page is scrolled past it.
+    private static func place(of field: Field) -> CGRect {
+        let view: NSView = field.enclosingScrollView ?? field
+        return view.convert(view.bounds, to: nil)
+    }
     #endif
+
+    private static func without(_ range: NSRange, _ text: String) -> String {
+        let text = text as NSString
+        guard range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= text.length else { return text as String }
+        return text.replacingCharacters(in: range, with: "")
+    }
 
     /// SwiftUI may put the field in only after this view.
     private func lookSoon() {
-        guard window != nil else { return }
-        DispatchQueue.main.async { [weak self] in _ = self?.shown }
+        guard window != nil, !isMatched else { return }
+        DispatchQueue.main.async { [weak self] in self?.editor?.screenChanged() }
     }
 
     private func found() -> Field? {
@@ -128,6 +166,11 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
     private func follow(_ field: Field) {
         self.field = field
         isMatched = false
+        field.inlinePredictionType = .no
+        #if os(iOS)
+        // The keyboard may be up already.
+        if field.isFirstResponder { field.reloadInputViews() }
+        #endif
         let center = NotificationCenter.default, name = NSTextStorage.didProcessEditingNotification
         center.removeObserver(self, name: name, object: nil)
         center.addObserver(self, selector: #selector(changed), name: name, object: field.textStorage)

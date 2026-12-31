@@ -187,7 +187,9 @@ struct FriendWordsField: View {
             .accessibilityLabel(FriendWords.write)
             .accessibilityIdentifier("friends.write.field")
             .onChange(of: scenePhase) { (_: ScenePhase, now: ScenePhase) in if now != .active { editor.keep() } }
-            .onChange(of: isFocused.wrappedValue) { (_: Bool, isIn: Bool) in if !isIn { editor.keep() } }
+            .onChange(of: isFocused.wrappedValue) { (_: Bool, isIn: Bool) in
+                if isIn { editor.screenChanged() } else { editor.keep() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: Self.ending)) { (_: Notification) in editor.keep() }
     }
 }

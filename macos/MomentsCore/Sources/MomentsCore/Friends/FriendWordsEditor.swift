@@ -66,6 +66,9 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private weak var screen: (any FriendWordsScreen)?
     @ObservationIgnored private var hadScreen = false
+    /// The field itself said what it showed when it closed. No later word is
+    /// from the person.
+    @ObservationIgnored private var hasAll = false
 
     /// - Parameters:
     ///   - id: the piece of writing in `MyWriting`, a new one or one there.
@@ -121,6 +124,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// An input method may finish a word when the button was pressed already,
     /// and also when the field is closed.
     private func textChanged() {
+        guard !hasAll else { return }
         let isThere = !isLeft && !isDone && (!hadScreen || screen?.isOnScreen == true)
         let now = isThere ? screen?.shown ?? text : text
         // A field that goes away may give up what it was composing. The
@@ -171,6 +175,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     public func leave(stopsSending: Bool = true) {
         guard !isDone else { return }
         takeIn()
+        if !isLeft { hasAll = screen?.isOnScreen == true && screen?.shown != nil }
         isLeft = true
         if stage == .sending {
             keep()

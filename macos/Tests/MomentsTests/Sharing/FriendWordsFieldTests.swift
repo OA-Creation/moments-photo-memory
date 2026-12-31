@@ -14,10 +14,17 @@ import XCTest
 final class FriendWordsFieldTests: XCTestCase {
     private struct Page: View {
         let editor: FriendWordsEditor
+        /// Words above it, so that it begins below what can be seen.
+        let above: CGFloat
         @FocusState private var isFocused: Bool
 
         var body: some View {
-            FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 140, radius: 8).padding(20)
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: above)
+                    FriendWordsField(editor: editor, isFocused: $isFocused, minHeight: 140, radius: 8).frame(maxHeight: 140).padding(20)
+                }
+            }
         }
     }
 
@@ -25,10 +32,10 @@ final class FriendWordsFieldTests: XCTestCase {
     #if os(iOS)
     private var window: UIWindow!
 
-    private func put(_ editor: FriendWordsEditor) {
+    private func put(_ editor: FriendWordsEditor, above: CGFloat) {
         window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first.map(UIWindow.init(windowScene:)) ?? UIWindow()
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 500)
-        window.rootViewController = UIHostingController(rootView: Page(editor: editor))
+        window.rootViewController = UIHostingController(rootView: Page(editor: editor, above: above))
         window.isHidden = false
         window.layoutIfNeeded()
     }
@@ -42,10 +49,10 @@ final class FriendWordsFieldTests: XCTestCase {
     #else
     private var window: NSWindow!
 
-    private func put(_ editor: FriendWordsEditor) {
+    private func put(_ editor: FriendWordsEditor, above: CGFloat) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Page(editor: editor))
+        window.contentView = NSHostingView(rootView: Page(editor: editor, above: above))
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
@@ -72,7 +79,7 @@ final class FriendWordsFieldTests: XCTestCase {
     }
 
     /// The page of the made-up chapter, with a field open at its start.
-    private func open() async throws -> (writing: FriendWritingModel, editor: FriendWordsEditor, field: FriendWordsSystemField) {
+    private func open(above: CGFloat = 0) async throws -> (writing: FriendWritingModel, editor: FriendWordsEditor, field: FriendWordsSystemField) {
         let zone: FriendChapterZone = try XCTUnwrap(FriendChapterZone(
             zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_jonas", database: .sharedDatabase
         ))
@@ -85,7 +92,7 @@ final class FriendWordsFieldTests: XCTestCase {
         try await wait(until: "the chapter can be written in") { writing.mayWrite && !writing.isWorking }
         writing.write(at: nil)
         let editor: FriendWordsEditor = try XCTUnwrap(writing.editor)
-        put(editor)
+        put(editor, above: above)
         try await wait(until: "the field is there") { find(in: root()) != nil }
         let field: FriendWordsSystemField = try XCTUnwrap(find(in: root()))
         _ = field.becomeFirstResponder()
@@ -117,6 +124,22 @@ final class FriendWordsFieldTests: XCTestCase {
         writing.closeEditor()
         writing.write(at: nil)
         XCTAssertEqual(writing.editor?.text, "Hello ni hao")
+    }
+
+    /// Beside a photo with many words the field begins further down.
+    func testLettersAreKeptInAFieldThatBeganOutOfSight() async throws {
+        let (writing, editor, field) = try await open(above: 2_000)
+        compose("nihao", in: field)
+        XCTAssertEqual(editor.words, "nihao")
+        writing.closeEditor()
+        writing.write(at: nil)
+        XCTAssertEqual(writing.editor?.text, "nihao")
+    }
+
+    /// The system's grey words come as marked text, too, and would be sent.
+    func testTheSystemPredictsNothingInThisField() async throws {
+        let (_, _, field) = try await open()
+        XCTAssertEqual(field.inlinePredictionType, .no)
     }
 
     /// The field is taken off the screen first, and is asked too late.

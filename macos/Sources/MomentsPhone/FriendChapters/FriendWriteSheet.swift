@@ -118,13 +118,23 @@ struct FriendWriteSheet: View {
             PhoneActionButton(FriendWords.check) { Task { await editor.check() } }
                 .accessibilityIdentifier("friends.write.check")
         case .writing, .sending, .full:
-            PhoneActionButton(sendTitle) { editor.send() }
-                .disabled(!editor.maySend)
-                .accessibilityIdentifier("friends.write.send")
+            FriendWriteSendButton(editor: editor)
         }
     }
+}
 
-    private var sendTitle: String {
+/// "Add to chapter", or "Done" for a change. A view of its own, so that a
+/// letter being composed doesn't draw the field again.
+private struct FriendWriteSendButton: View {
+    let editor: FriendWordsEditor
+
+    var body: some View {
+        PhoneActionButton(title) { editor.send() }
+            .disabled(!editor.maySend)
+            .accessibilityIdentifier("friends.write.send")
+    }
+
+    private var title: String {
         if case .full = editor.stage { return FriendWords.tryAgain }
         return editor.record == nil ? FriendWords.add : String(localized: "Done")
     }

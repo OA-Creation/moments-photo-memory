@@ -1285,6 +1285,8 @@ final class FriendWritingModelTests: XCTestCase {
             field.screenChanged()
             field.text = "n"
             field.text = ""
+            // Or puts them in once more.
+            field.text = "nihaonihao"
             model.close()
             restart()
             XCTAssertEqual(try everything(), ["nihao"], "The binding said \"\(binding)\"")
