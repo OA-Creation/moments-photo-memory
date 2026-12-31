@@ -15,7 +15,7 @@ struct FriendChaptersShelfSection: View {
                 .foregroundStyle(Paper.ink)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("friends.section")
-            // The Mac can still read, write and start one.
+            // The Mac can still read and write in one.
             if !model.canAsk {
                 Text("Joining with a link needs macOS 26. You can also join on your iPhone.", tableName: "Friends")
                     .font(.callout)
@@ -78,10 +78,11 @@ struct FriendChaptersShelfSection: View {
             symbol: "clock",
             title: start.isEmpty
                 ? String(localized: "A new chapter isn’t finished", table: "Friends")
-                : String(localized: "Not known if your photos were added", table: "Friends"),
+                : start.hasPhotos ? String(localized: "Not known if your photos were added", table: "Friends")
+                : String(localized: "Not known if it was added", table: "Friends"),
             detail: start.isEmpty
                 ? String(localized: "It has no photos or words yet. Removing it doesn’t change your own chapter.", table: "Friends")
-                : String(localized: "Moments stopped partway. Check to find out. Nothing is added twice.", table: "Friends")
+                : start.hasPhotos ? String(localized: "Moments stopped partway. Check to find out. Nothing is added twice.", table: "Friends") : nil
         ) {
             FriendShelfAction(String(localized: "Check (start)", table: "Friends"), id: "friends.start.check") { await FriendStarting.shared.check(start) }
             if start.isEmpty {

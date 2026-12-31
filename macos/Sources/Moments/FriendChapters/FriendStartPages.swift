@@ -212,7 +212,7 @@ struct FriendStartTrouble: View {
         case .notKnown: String(localized: "Not known if it was added", table: "Friends")
         case .unfinished: String(localized: "Not settled yet", table: "Friends")
         default:
-            flow.isNothingThere
+            flow.isNotCreated
                 ? String(localized: "It wasn’t created", table: "Friends") : String(localized: "Not added", table: "Friends")
         }
     }

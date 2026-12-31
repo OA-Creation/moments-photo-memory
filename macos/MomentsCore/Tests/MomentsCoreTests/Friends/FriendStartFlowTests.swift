@@ -395,12 +395,39 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(server.contents.count, 3)
     }
 
+    /// The empty chapter stands by then, so nothing says it wasn't created.
+    func testAFullICloudLeavesAChapterThatIsNotDenied() async throws {
+        let flow = await confirmed()
+        cloud.answering = { _ in FriendAnswer(records: [:], whole: .storageFull) }
+        cloud.deliveries = [.now, .now, .now, .never]
+        await flow.create()
+        XCTAssertEqual(flow.trouble, .storageFull)
+        let chapter = try await reading()
+        XCTAssertNotNil(chapter.title)
+        XCTAssertTrue(flow.isNothingThere)
+        XCTAssertFalse(flow.isNotCreated)
+        XCTAssertTrue(flow.mayRemove)
+    }
+
+    /// Words alone aren't called photos, also when written later.
+    func testAnInterruptedSendSaysWhetherPhotosAreInIt() throws {
+        let zone = try XCTUnwrap(FriendChapterZone(zoneOwnerName: "_me"))
+        let photo = FriendPhotoID.newGroup([.taken("20261129T101200")], period: String(repeating: "a", count: 32))[0].name
+        for name in [photo, FriendRecordName.newEntry()] {
+            let note = FriendAction(.post, in: zone, person: "_me", records: [name])
+            let start = FriendInterruptedStart.all(in: .init(actions: [note], unreadable: 0))
+            XCTAssertEqual(start.map(\.hasPhotos), [name == photo])
+            XCTAssertEqual(start.map(\.isEmpty), [false])
+        }
+    }
+
     func testAnotherAccountMakesNothing() async {
         cloud.me = "_other"
         let flow = await confirmed()
         await flow.create()
         XCTAssertEqual(flow.page, .notAdded)
         XCTAssertFalse(flow.stands)
+        XCTAssertTrue(flow.isNotCreated)
         assertNothingWasSent()
     }
 

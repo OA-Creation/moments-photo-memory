@@ -113,14 +113,22 @@ public struct FriendInterruptedStart: Equatable, Sendable, Identifiable {
     public let isEmpty: Bool
     public var id: FriendChapterZone { zone }
 
-    public init(zone: FriendChapterZone, isEmpty: Bool) {
-        (self.zone, self.isEmpty) = (zone, isEmpty)
+    /// Photos are among what isn't known. Else it was only words, perhaps
+    /// written much later.
+    public let hasPhotos: Bool
+
+    public init(zone: FriendChapterZone, isEmpty: Bool, hasPhotos: Bool) {
+        (self.zone, self.isEmpty, self.hasPhotos) = (zone, isEmpty, hasPhotos)
     }
 
     public static func all(in contents: FriendJournal.Contents) -> [FriendInterruptedStart] {
         let notes = contents.actions.filter { $0.isInPrivateDatabase && ($0.kind == .create || $0.kind == .post) }
         return Dictionary(grouping: notes) { $0.zone }.compactMap { zone, notes in
-            zone.map { FriendInterruptedStart(zone: $0, isEmpty: notes.allSatisfy { $0.kind == .create }) }
+            zone.map {
+                FriendInterruptedStart(
+                    zone: $0, isEmpty: notes.allSatisfy { $0.kind == .create }, hasPhotos: notes.contains { !$0.photoNames.isEmpty }
+                )
+            }
         }.sorted { $0.zone.zoneName < $1.zone.zoneName }
     }
 }

@@ -47,7 +47,7 @@ enum FriendStartDemo {
         }
         if state == .interrupted {
             FriendStarting.shared.madeUpInterrupted = [true, false].compactMap { (isEmpty: Bool) -> FriendInterruptedStart? in
-                FriendChapterZone(zoneOwnerName: "_demo").map { FriendInterruptedStart(zone: $0, isEmpty: isEmpty) }
+                FriendChapterZone(zoneOwnerName: "_demo").map { FriendInterruptedStart(zone: $0, isEmpty: isEmpty, hasPhotos: !isEmpty) }
             }
         }
         if state == .leftOut { FriendStarting.shared.madeUpItems = [.init(id: video, isVideo: true)] }

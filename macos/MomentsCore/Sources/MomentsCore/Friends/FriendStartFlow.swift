@@ -89,6 +89,8 @@ public final class FriendStartFlow: Identifiable {
     public private(set) var isNothingThere = true
     /// A chapter stands in iCloud, perhaps an empty one.
     public private(set) var stands = false
+    /// Not even an empty chapter: only then it may be said that none was made.
+    public var isNotCreated: Bool { page == .notAdded && !stands }
 
     private let tools: FriendStartTools
     @ObservationIgnored private var sentTexts: [String] = []
