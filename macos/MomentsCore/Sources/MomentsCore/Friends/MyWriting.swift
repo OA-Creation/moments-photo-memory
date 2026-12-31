@@ -1,5 +1,6 @@
 // high-risk: sharing: a person's own words for chapters with friends, the only copy once a chapter is gone
 import Foundation
+import Observation
 
 /// What one person wrote for chapters with friends, on this device: the draft
 /// they are typing, and the exact words of everything they chose to add.
@@ -11,6 +12,11 @@ import Foundation
 /// - One folder per iCloud account, beside the library folder and not in it:
 ///   the iPhone keeps its library out of the device's backup, and these words
 ///   belong in it. On the iPhone the files can't be opened while it is locked.
+///
+/// It is the only owner of what is being typed: a field reports every letter
+/// with `type`, and from then on the words are here, whatever becomes of the
+/// field, its page or its window. Only this decides when they go to the disk,
+/// and tries again for as long as the app runs if the disk refuses.
 ///
 /// Open it only for an account that iCloud confirmed, or offline for the one
 /// it confirmed last, and `close` it on sign-out.
@@ -37,6 +43,12 @@ public final class MyWriting {
         /// what they said when the person began.
         public var record: String?
         public var replacing: String?
+        /// Typed in the same field after this submission had gone out. What
+        /// they are to replace depends on what became of that one.
+        public var follows: String?
+
+        /// The words themselves are as they stand in the chapter.
+        var changesNothing: Bool { record != nil && text == replacing }
     }
 
     /// Words the person chose to add, exactly as they were then.
@@ -69,6 +81,23 @@ public final class MyWriting {
         public var changedAt: Date {
             max(draft?.writtenAt ?? .distantPast, submissions.last?.writtenAt ?? .distantPast)
         }
+
+        /// The draft with what it is to replace by now: once the words it
+        /// follows are in the chapter, it is a change of those.
+        var openDraft: Draft? {
+            guard var draft else { return nil }
+            if let id = draft.follows, let sent = submissions.first(where: { $0.id == id }), sent.outcome == .added, let record = sent.record {
+                draft.record = record
+                draft.replacing = sent.text
+            }
+            return draft
+        }
+
+        /// Chosen to be added, not known to be there, and the person hasn't
+        /// decided about it.
+        var isOpenEnd: Bool {
+            submissions.last.map { $0.outcome != .added && $0.isBrought != true && $0.isSetAside != true } ?? false
+        }
     }
 
     public struct Contents: Equatable, Sendable {
@@ -98,6 +127,10 @@ public final class MyWriting {
     public private(set) var isOpen = true
     private let folder: URL
     private let disk: MyWritingDisk
+    private let memory: MyWritingMemory
+    private var saving: Task<Void, Never>?
+    /// The disk refused, so the next try isn't soon.
+    private var isWaitingLong = false
 
     /// The folder for every account, beside `library` and named after it, so a
     /// test build's words stay apart from the app's own.
@@ -106,9 +139,10 @@ public final class MyWriting {
             .appendingPathComponent(library.lastPathComponent + " My Writing", isDirectory: true)
     }
 
-    public init(root: URL, accountID: String, disk: MyWritingDisk = .live) {
+    public init(root: URL, accountID: String, disk: MyWritingDisk = .live, memory: MyWritingMemory = .shared) {
         folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         self.disk = disk
+        self.memory = memory
     }
 
     /// On sign-out. Nothing can be read, added or exported here any more, and
@@ -116,16 +150,18 @@ public final class MyWriting {
     /// folder of the account that wrote it, never the next one's.
     public func close() { isOpen = false }
 
-    /// Everything there is. Throws rather than return a part when the disk
+    /// Everything there is, also what the disk doesn't have yet. Throws rather than return a part when the disk
     /// refuses: words that can't be read now are not gone.
     public func contents() throws -> Contents {
         guard isOpen else { throw Trouble.closed }
         return try Self.attempt {
             var found = Contents(entries: [], damagedFiles: 0)
+            var typed = memory.typed.filter { isHere($0.key) }
             for file in try disk.list(folder) {
                 switch file.pathExtension {
                 case "json":
-                    if let entry = try readable(file) {
+                    if var entry = try readable(file) {
+                        if let words = typed.removeValue(forKey: self.file(entry.id)) { entry.draft = words }
                         found.entries.append(entry)
                     } else {
                         found.damagedFiles += 1
@@ -134,15 +170,87 @@ public final class MyWriting {
                 default: continue
                 }
             }
+            for (file, words) in typed {
+                found.entries.append(Entry(id: file.deletingPathExtension().lastPathComponent, draft: words))
+            }
             found.entries.sort { ($0.changedAt, $0.id) > ($1.changedAt, $1.id) }
             return found
         }
     }
 
-    /// Saves what is being typed; call it while the person writes. Blank text
-    /// changes nothing: letting words go is `discardDraft`, a choice of theirs.
-    /// A save still waiting to run is called off before `discardDraft` or
-    /// `keepSubmission`, or it would bring the draft back.
+    // MARK: What is being typed
+
+    /// A field now writes this piece. Whichever wrote it before may still
+    /// report a late word, but no longer into this piece.
+    func take(_ id: String, for field: any MyWritingField) { memory.fields[file(id)] = .init(field: field) }
+
+    func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
+
+    /// In a field of any page: no other may open it, or the same words could
+    /// be added from both.
+    func isInUse(_ id: String) -> Bool { memory.fields[file(id)]?.field?.isInUse == true }
+
+    /// The words of a field after each change: safe from here on, and on the
+    /// disk within 0.4 s, however long the person goes on typing. Blank text
+    /// changes nothing: letting words go is `letGo`, a choice of theirs.
+    /// - Returns: the piece they are in: a new one if another field writes
+    ///   `id` by now.
+    func type(
+        _ text: String, id: String, by field: any MyWritingField, place: Place, record: String?, replacing: String?, follows: String?
+    ) -> String {
+        guard !Self.isBlank(text) else { return id }
+        var id = id
+        var draft = Draft(text: text, place: place, writtenAt: Date(), record: record, replacing: replacing, follows: follows)
+        if !isWritten(id, by: field) {
+            if var old = try? contents().entries.first(where: { $0.id == id }) {
+                old.draft = draft
+                draft = old.openDraft ?? draft
+                draft.follows = nil
+            }
+            id = UUID().uuidString
+            take(id, for: field)
+        }
+        memory.typed[file(id)] = draft
+        if saving == nil || isWaitingLong { save(in: .milliseconds(400), isLong: false) }
+        return id
+    }
+
+    /// Everything typed goes to the disk now. What it refuses stays in memory
+    /// and is tried again.
+    public func save() {
+        saving?.cancel()
+        saving = nil
+        for file in memory.typed.keys where isHere(file) {
+            try? change(file.deletingPathExtension().lastPathComponent, orStart: true) { _ in }
+        }
+        if memory.typed.keys.contains(where: isHere) { save(in: .seconds(5), isLong: true) }
+    }
+
+    /// The disk refused the newest words of this piece: they are in memory.
+    func isRefused(_ id: String) -> Bool { memory.refused.contains(file(id)) }
+
+    /// Holds on to `self`: the words outlive every page, and a sign-out.
+    private func save(in pause: Duration, isLong: Bool) {
+        saving?.cancel()
+        isWaitingLong = isLong
+        saving = Task {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            save()
+        }
+    }
+
+    /// The person emptied the field, or put the words back as they were. Once
+    /// tried, they stay under what the person wrote.
+    func letGo(_ id: String) throws {
+        if try contents().entries.first(where: { $0.id == id })?.isOpenEnd == true {
+            try keepUnsent(id: id, isSetAside: true)
+        } else {
+            try discardDraft(id: id)
+        }
+    }
+
+    /// Puts a draft on the disk at once, without a field: for tests.
     public func keepDraft(
         _ text: String, id: String, place: Place, record: String? = nil, replacing: String? = nil, now: Date = Date()
     ) throws {
@@ -164,7 +272,7 @@ public final class MyWriting {
     /// and the words stay only here.
     public func keepUnsent(id: String, isSetAside: Bool) throws {
         try change(id, orStart: false) { entry in
-            if let draft = entry.draft {
+            if let draft = entry.openDraft {
                 let last = entry.submissions.last
                 let isSame = last?.outcome == .notAdded && last?.isSetAside != true && last?.text == draft.text
                     && last?.place == draft.place && last?.record == draft.record && last?.replacing == draft.replacing
@@ -214,6 +322,7 @@ public final class MyWriting {
                 ))
             }
             if entry.draft?.text == text, entry.draft?.place == place { entry.draft = nil }
+            if !isBrought { entry.draft?.follows = submissionID }
         }
     }
 
@@ -247,6 +356,10 @@ public final class MyWriting {
 
     // MARK: - Files
 
+    private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".json", isDirectory: false) }
+
+    private func isHere(_ file: URL) -> Bool { file.deletingLastPathComponent() == folder }
+
     /// The entry in a file; nil when the file is damaged. One bad file must
     /// not hide the others, but a locked phone hides them all.
     private func readable(_ file: URL) throws -> Entry? {
@@ -258,36 +371,45 @@ public final class MyWriting {
         }
     }
 
+    /// Every write takes the newest typed words along.
     /// `alwaysWrite`: also when nothing changed, because an earlier write may
     /// have failed after it replaced the file.
     private func change(_ id: String, orStart: Bool, alwaysWrite: Bool = false, _ body: (inout Entry) throws -> Void) throws {
         // The ID is the file's name.
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw Trouble.other }
-        let file = folder.appendingPathComponent(id + ".json", isDirectory: false)
-        try Self.attempt {
-            var old: Entry?
-            var isDamaged = false
-            // Only a file that isn't there counts as new. Locked is locked.
-            if let data = try disk.readIfThere(file) {
-                old = Self.entry(data, in: file)
-                isDamaged = old == nil
+        let file = file(id), typed = memory.typed[file]
+        do {
+            try Self.attempt {
+                var old: Entry?
+                var isDamaged = false
+                // Only a file that isn't there counts as new. Locked is locked.
+                if let data = try disk.readIfThere(file) {
+                    old = Self.entry(data, in: file)
+                    isDamaged = old == nil
+                }
+                guard old != nil || orStart || typed != nil else { throw Trouble.notReadable }
+                var entry = old ?? Entry(id: id)
+                if let typed { entry.draft = typed }
+                try body(&entry)
+                guard alwaysWrite || entry != old else { return }
+                if entry.draft == nil, entry.submissions.isEmpty {
+                    // Only a draft the person let go: nothing of it stays.
+                    if old != nil { try disk.remove(file) }
+                    return
+                }
+                let data = try JSONEncoder().encode(entry)
+                if isDamaged {
+                    // Its bytes may still hold words: set aside, not replaced.
+                    try disk.move(file, file.appendingPathExtension("\(UUID().uuidString).damaged"))
+                }
+                try disk.write(data, file)
             }
-            guard old != nil || orStart else { throw Trouble.notReadable }
-            var entry = old ?? Entry(id: id)
-            try body(&entry)
-            guard alwaysWrite || entry != old else { return }
-            if entry.draft == nil, entry.submissions.isEmpty {
-                // Only a draft the person let go: nothing of it stays.
-                try disk.remove(file)
-                return
-            }
-            let data = try JSONEncoder().encode(entry)
-            if isDamaged {
-                // Its bytes may still hold words: set aside, not replaced.
-                try disk.move(file, file.appendingPathExtension("\(UUID().uuidString).damaged"))
-            }
-            try disk.write(data, file)
+        } catch {
+            if typed != nil, [.locked, .diskFull, .other].contains(error as? Trouble) { memory.refused.insert(file) }
+            throw error
         }
+        memory.typed[file] = nil
+        memory.refused.remove(file)
     }
 
     private static func entry(_ data: Data, in file: URL) -> Entry? {
@@ -323,6 +445,31 @@ public final class MyWriting {
         guard let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError else { return .other }
         return trouble(cause)
     }
+}
+
+/// Words the disk doesn't have yet, by the file they belong in. One for the
+/// whole app, so that every `MyWriting` of an account finds the same ones,
+/// also after a sign-out. A test takes a new one where the app was ended.
+@MainActor
+@Observable
+public final class MyWritingMemory {
+    public static let shared = MyWritingMemory()
+
+    @ObservationIgnored fileprivate var typed: [URL: MyWriting.Draft] = [:]
+    /// The field that writes each piece, or did last.
+    @ObservationIgnored fileprivate var fields: [URL: Holder] = [:]
+    fileprivate var refused: Set<URL> = []
+
+    public init() {}
+
+    fileprivate struct Holder { weak var field: (any MyWritingField)? }
+}
+
+/// A field for words, as their owner knows it.
+@MainActor
+protocol MyWritingField: AnyObject {
+    /// The person can go on in it, or its words are being sent.
+    var isInUse: Bool { get }
 }
 
 /// The disk as `MyWriting` uses it; replaced in tests to be full or locked.

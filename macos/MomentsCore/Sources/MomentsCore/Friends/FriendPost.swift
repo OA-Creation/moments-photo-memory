@@ -17,12 +17,17 @@ public struct FriendPost: Equatable, Sendable {
         public var target: Target
         /// From the library, with a `FriendStep`.
         public var isBrought: Bool
+        /// Of this one attempt.
+        public var submissionID: String
 
-        public init(writingID: String, text: String, target: Target, isBrought: Bool = false) {
+        public init(
+            writingID: String, text: String, target: Target, isBrought: Bool = false, submissionID: String? = nil
+        ) {
             self.writingID = writingID
             self.text = text
             self.target = target
             self.isBrought = isBrought
+            self.submissionID = submissionID ?? FriendRecordName.newRandom()
         }
     }
 

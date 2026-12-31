@@ -267,7 +267,9 @@ Every whole chapter is read by one object, `FriendChapterReader` in the `Sync` f
   `offline`: `friends.unsent.status` says that they weren't added, and only `friends.unsent.again` sends them. `lost`: it says that this isn't known, and `friends.unsent.check` only looks.
   `changed`: `friends.compare.chapter` and `friends.compare.mine` stand side by side until the person chooses. `gone`: `friends.read.removedMeanwhile` stands above "Photo removed", with the words below.
 - **Who reads and sends:** `FriendWritingModel` (what isn't in the chapter, taking out) and `FriendWordsEditor` (one field) work through the chapter's one `FriendSender`, which `FriendChaptersHost` keeps for the whole app → `FriendChapterCloudSink.swift`.
-  Every text is in `MyWriting` on this device before it is sent; what may have gone out is in `FriendJournal` and is settled with `finish`, never sent again.
+  `MyWriting`, one for each account, owns the words from the first letter on: a field reports every change with `type` and only shows them; `MyWriting` alone saves (within 0.4 s, and again while the disk refuses).
+  What was typed after a text had gone out `follows` that submission, so what it is to replace is worked out from the outcome and not carried over by anyone.
+  What may have gone out is in `FriendJournal` and is settled with `finish`, never sent again. `FriendWordsRandomTests` walks through random orders of all of this; extend it with any new event.
 - **Where it is:** the parts both apps show are in `FriendWritingViews.swift`, the sheets in `FriendWriteSheet.swift` (iPhone) and `FriendWordsSheet.swift` (Mac).
 
 ### Asking to join

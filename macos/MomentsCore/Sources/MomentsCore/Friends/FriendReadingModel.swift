@@ -126,6 +126,8 @@ public final class FriendReadingModel {
     /// The newest read wins. What was shown stays until another whole read.
     public func refresh() async {
         guard isOpen, !isGone else { return }
+        // The disk may have refused words before.
+        writing?.writing.save()
         newest += 1
         let mine = newest
         isReading = true
@@ -195,6 +197,12 @@ public final class FriendReadingModel {
     }
 
     var reading: FriendChapterReading? { seen?.reading }
+
+    /// The person's own unsent words while the chapter can't be read and
+    /// wasn't since the app began, so there is no place to show them at.
+    public var wordsWithoutPage: [FriendWritingModel.Unsent] {
+        page == nil && trouble != nil && !isGone && !isForgotten ? writing?.unsent ?? [] : []
+    }
 
     public func picture(of photo: FriendPhotoID) async -> URL? {
         guard isOpen else { return nil }

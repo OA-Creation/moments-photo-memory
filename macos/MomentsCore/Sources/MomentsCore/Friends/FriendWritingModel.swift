@@ -92,8 +92,6 @@ public final class FriendWritingModel {
     @ObservationIgnored private var isSettled = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var last: Task<Void, Never>?
-    /// Words that this device couldn't store, while the page is open.
-    @ObservationIgnored private var held: [FriendWordsEditor] = []
 
     init(sender: any FriendContributing) { self.sender = sender }
 
@@ -118,7 +116,7 @@ public final class FriendWritingModel {
     /// In a field, or on their way: nothing else may be done with them.
     public func isBusy(_ words: Unsent) -> Bool { isInField(words.id) }
 
-    private func isInField(_ id: String) -> Bool { fields.contains { $0.entryID == id } }
+    private func isInField(_ id: String) -> Bool { fields.contains { $0.entryID == id } || writing.isInUse(id) }
 
     public func photoOpened() { isPhotoOpen = true }
 
@@ -158,17 +156,21 @@ public final class FriendWritingModel {
         load()
     }
 
-    /// What the files on this device say. If they can't be read now, what was
-    /// shown stays.
+    /// One row for every piece of writing that no field shows, and that none
+    /// would show if the person opened it. If the files can't be read now,
+    /// what was shown stays.
     func load() {
-        guard isOpen, let contents = try? writing.contents(), let notes = try? sender.notes() else { return }
+        guard isOpen, let entries = try? writing.contents().entries, let notes = try? sender.notes() else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
         var found: [Unsent] = []
-        // Those in a field on the page are seen there.
-        for entry in contents.entries.reversed() where !fields.contains(where: { $0.isInline && !$0.isLeft && $0.entryID == entry.id }) {
-            guard let shown = unsent(entry, open: open, in: reading) else { continue }
-            if settled(shown, entry, in: reading) { continue }
+        for entry in entries.reversed() {
+            let field = fields.first { $0.entryID == entry.id }
+            // Seen in the field on the page, or in another page's.
+            if let field, field.isInline, !field.isLeft { continue }
+            if field == nil, writing.isInUse(entry.id) { continue }
+            guard let shown = unsent(entry, field: field, open: open, among: entries, in: reading) else { continue }
+            if field == nil, settled(shown, entry, in: reading) { continue }
             found.append(shown)
         }
         guard found != unsent else { return }
@@ -176,9 +178,11 @@ public final class FriendWritingModel {
         page?.showAgain()
     }
 
-    private func unsent(_ entry: MyWriting.Entry, open: Set<String>, in reading: FriendChapterReading?) -> Unsent? {
-        let last = entry.submissions.last
-        guard (last?.place ?? entry.draft?.place)?.chapterID == zoneName else { return nil }
+    private func unsent(
+        _ entry: MyWriting.Entry, field: FriendWordsEditor?, open: Set<String>, among entries: [MyWriting.Entry], in reading: FriendChapterReading?
+    ) -> Unsent? {
+        let last = entry.submissions.last, draft = entry.openDraft
+        guard (last?.place ?? draft?.place)?.chapterID == zoneName else { return nil }
         func words(_ state: Unsent.State, _ text: String, _ place: MyWriting.Place, _ record: String?, _ replacing: String?) -> Unsent {
             Unsent(
                 id: entry.id, text: text, photo: place.photoID.flatMap(FriendPhotoID.init(name:)), record: replacing == nil ? nil : record,
@@ -189,33 +193,56 @@ public final class FriendWritingModel {
             return last.isBrought == true ? nil : words(.unanswered, last.text, last.place, last.record, last.replacing)
         }
         // Its field is closed, and the words are still on their way.
-        if fields.contains(where: { $0.isLeft && $0.entryID == entry.id }) {
-            if let draft = entry.draft { return words(.unanswered, draft.text, draft.place, draft.record, draft.replacing) }
+        if field?.isLeft == true {
+            if let draft { return words(.unanswered, draft.text, draft.place, draft.record, draft.replacing) }
             if let last { return words(.unanswered, last.text, last.place, last.record, last.replacing) }
         }
-        let isOpenEnd = Self.isOpenEnd(last)
         let state: Unsent.State = last?.outcome == .notKnown ? .notThere : .notAdded
-        if let draft = entry.draft {
-            // A draft waits in its field, unless there is none any more.
-            guard isOpenEnd || !hasField(draft, in: reading) else { return nil }
-            return words(isOpenEnd ? state : .notAdded, draft.text, draft.place, draft.record, draft.replacing)
+        if let draft, entry.isOpenEnd || !draft.changesNothing {
+            // Only typed: it waits in the field one opens there.
+            if !entry.isOpenEnd, field != nil || isBehindAField(entry, draft, among: entries, in: reading) { return nil }
+            return words(entry.isOpenEnd ? state : .notAdded, draft.text, draft.place, draft.record, draft.replacing)
         }
-        guard isOpenEnd, let last else { return nil }
+        guard entry.isOpenEnd, let last else { return nil }
         return words(state, last.text, last.place, last.record, last.replacing)
     }
 
-    /// Sent, not there, and the person hasn't decided about it.
-    private static func isOpenEnd(_ last: MyWriting.Submission?) -> Bool {
-        last.map { $0.outcome != .added && $0.isBrought != true && $0.isSetAside != true } ?? false
+    /// Where a draft belongs: over the words it is to replace, or new under a
+    /// photo or in the chapter.
+    private struct Spot: Equatable {
+        let place: MyWriting.Place?
+        let record: String?
+
+        init(_ draft: MyWriting.Draft) { self.init(place: draft.place, record: draft.record) }
+
+        init(place: MyWriting.Place, record: String?) {
+            self.place = record == nil ? place : nil
+            self.record = record
+        }
     }
 
-    private func hasField(_ draft: MyWriting.Draft, in reading: FriendChapterReading?) -> Bool {
-        guard let reading else { return true }
-        if let record = draft.record {
-            return reading.entries.contains { $0.name == record } || reading.unavailable.contains { $0.name == record }
+    /// The draft that a field opened there goes on with.
+    private func waiting(at spot: Spot, among entries: [MyWriting.Entry]) -> MyWriting.Entry? {
+        entries.first { entry in
+            guard let draft = entry.openDraft, !entry.isOpenEnd, !draft.changesNothing else { return false }
+            return Spot(draft) == spot && !isInField(entry.id)
         }
-        guard let photo = draft.place.photoID.flatMap(FriendPhotoID.init(name:)) else { return true }
-        return reading.state(of: photo) != .removed
+    }
+
+    /// The page offers a field at its place, that field takes this draft, and
+    /// none with other words is open there.
+    private func isBehindAField(
+        _ entry: MyWriting.Entry, _ draft: MyWriting.Draft, among entries: [MyWriting.Entry], in reading: FriendChapterReading?
+    ) -> Bool {
+        guard mayWrite, let reading else { return false }
+        let spot = Spot(draft)
+        if let record = draft.record {
+            guard reading.entries.contains(where: { $0.name == record && $0.writer == reading.me }) else { return false }
+        } else if let photo = draft.place.photoID {
+            guard reading.photos.contains(where: { $0.id.name == photo }) else { return false }
+        }
+        return waiting(at: spot, among: entries)?.id == entry.id
+            && !fields.contains { (field: FriendWordsEditor) -> Bool in !field.isLeft && Spot(place: field.place, record: field.record) == spot }
     }
 
     /// The very same words stand in the chapter: then nothing is open.
@@ -300,37 +327,45 @@ public final class FriendWritingModel {
 
     private func field(at photo: FriendPhotoID?, isInline: Bool) -> FriendWordsEditor {
         let place = MyWriting.Place(chapterID: zoneName, photoID: photo?.name)
-        if let index = held.firstIndex(where: { $0.place == place && $0.record == nil && !isInField($0.entryID) }) {
-            return held.remove(at: index).again(isInline: isInline)
-        }
-        let waiting = try? writing.contents().entries.first { entry in
-            guard let draft = entry.draft, draft.record == nil, draft.place == place else { return false }
-            return !Self.isOpenEnd(entry.submissions.last) && !isInField(entry.id)
-        }
+        let waiting = (try? writing.contents().entries).flatMap { self.waiting(at: Spot(place: place, record: nil), among: $0) }
         return FriendWordsEditor(
-            model: self, id: waiting?.id ?? UUID().uuidString, place: place, text: waiting?.draft?.text ?? "", isKept: waiting != nil,
-            isInline: isInline
+            model: self, id: waiting?.id ?? UUID().uuidString, place: place, text: waiting?.draft?.text ?? "", isInline: isInline
         )
     }
 
     /// The person's own words in the chapter.
     public func edit(_ words: FriendChapterPage.Words) {
         guard editor == nil, mayEdit(words), let entry = page?.reading?.entries.first(where: { $0.name == words.id }) else { return }
-        if let index = held.firstIndex(where: { $0.record == words.id }) { return open(held.remove(at: index).again(isInline: false)) }
-        if let shown = unsent.first(where: { $0.record == words.id }) { return open(shown) }
-        let known = known(words.id)
-        let draft = known?.draft?.record == words.id ? known?.draft : nil
+        let place = place(of: entry)
+        let entries = (try? writing.contents().entries) ?? []
+        let waiting = self.waiting(at: Spot(place: place, record: words.id), among: entries)
+        if waiting == nil, let shown = unsent.first(where: { $0.record == words.id }) { return open(shown) }
+        let draft = waiting?.openDraft, id = waiting?.id ?? piece(for: words.id, among: entries)
+        guard !isInField(id) else { return }
         open(FriendWordsEditor(
-            model: self, id: known?.id ?? Self.id(of: words.id, in: zoneName), place: place(of: entry), text: draft?.text ?? entry.text,
-            isKept: draft != nil, record: words.id, original: draft?.replacing ?? entry.text, now: entry.text
+            model: self, id: id, place: place,
+            text: draft?.text ?? entry.text, record: words.id, original: draft?.replacing ?? entry.text, now: entry.text
         ))
+    }
+
+    /// The one that holds these words already, unless something else is open
+    /// in it.
+    private func piece(for record: String, among entries: [MyWriting.Entry]) -> String {
+        [known(record)?.id, Self.id(of: record, in: zoneName)].compactMap { $0 }.first { id in
+            entries.first { $0.id == id }.map { !$0.isOpenEnd && $0.openDraft?.changesNothing != false } ?? true
+        } ?? UUID().uuidString
     }
 
     /// Words that aren't in the chapter, to go on writing.
     public func open(_ words: Unsent) {
-        guard editor == nil, words.state != .unanswered, !isInField(words.id) else { return }
-        if let index = held.firstIndex(where: { $0.entryID == words.id }) { return open(held.remove(at: index).again(isInline: false)) }
+        guard editor == nil, let words = newest(words), words.state != .unanswered, !isInField(words.id) else { return }
         open(field(for: words))
+    }
+
+    /// As they are by now: a late word may have come since the row was shown.
+    private func newest(_ words: Unsent) -> Unsent? {
+        load()
+        return unsent.first { $0.id == words.id }
     }
 
     private func field(for words: Unsent) -> FriendWordsEditor {
@@ -338,8 +373,8 @@ public final class FriendWritingModel {
         let entry = page?.reading?.entries.first { $0.name == words.record }
         let isGone = isGone(words)
         return FriendWordsEditor(
-            model: self, id: words.id, place: place, text: words.text, isKept: true, wasTried: true,
-            record: isGone ? nil : words.record, original: isGone ? nil : words.replacing, now: entry?.text
+            model: self, id: words.id, place: place, text: words.text, record: isGone ? nil : words.record,
+            original: isGone ? nil : words.replacing, now: entry?.text
         )
     }
 
@@ -359,9 +394,7 @@ public final class FriendWritingModel {
     /// The same words once more, as the person asks. Where they have to see
     /// something first, the field opens.
     public func tryAgain(_ words: Unsent) async {
-        guard isOpen, mayTryAgain(words), editor == nil, !isInField(words.id) else { return }
-        // Newer than the row, if this device couldn't store it.
-        guard !held.contains(where: { $0.entryID == words.id }) else { return open(words) }
+        guard isOpen, editor == nil, let words = newest(words), mayTryAgain(words), !isInField(words.id) else { return }
         let field = field(for: words)
         guard field.stage == .writing, !isGone(words) else { return open(field) }
         fields.append(field)
@@ -372,8 +405,9 @@ public final class FriendWritingModel {
         if isOpen, editor == nil { open(field) } else { field.leave() }
     }
 
+    /// The piece in it was in no other field before.
     private func open(_ editor: FriendWordsEditor) {
-        guard isOpen, self.editor == nil, !isInField(editor.entryID) else { return }
+        guard isOpen, self.editor == nil else { return }
         self.editor = editor
         fields.append(editor)
     }
@@ -386,15 +420,9 @@ public final class FriendWritingModel {
     }
 
     /// The field is over.
-    func letGo(_ editor: FriendWordsEditor) {
+    func closed(_ editor: FriendWordsEditor) {
         fields.removeAll { $0 === editor }
         if self.editor === editor { self.editor = nil }
-    }
-
-    /// It can't be stored now: it stays in memory for the next opening.
-    func hold(_ editor: FriendWordsEditor) {
-        letGo(editor)
-        held.append(editor)
     }
 
     func known(_ record: String) -> MyWriting.Entry? {
@@ -496,6 +524,8 @@ public final class FriendWritingModel {
     func close() {
         guard isOpen else { return }
         closeEditor()
+        for field in fields { field.leave() }
+        writing.save()
         isOpen = false
         for task in tasks.values { task.cancel() }
     }

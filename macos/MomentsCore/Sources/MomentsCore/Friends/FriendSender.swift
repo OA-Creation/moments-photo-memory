@@ -257,7 +257,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
             }
             if let photo { save.fields["mediaID"] = .reference(photo.name) }
             saves.append(save)
-            words.append(.init(record: save.name, entryID: item.writingID, submissionID: FriendRecordName.newRandom(), isEdit: isEdit))
+            words.append(.init(record: save.name, entryID: item.writingID, submissionID: item.submissionID, isEdit: isEdit))
             texts.append(Text(
                 text: item.text, place: .init(chapterID: zone.zoneName, photoID: photo?.name), replacing: replacing, isBrought: item.isBrought
             ))
