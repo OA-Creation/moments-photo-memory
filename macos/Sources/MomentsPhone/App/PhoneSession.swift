@@ -44,6 +44,8 @@ final class PhoneSession {
         case accepted
         case failed(String?)
         case unavailable
+        /// A friend chapter's link; its own page goes on with it.
+        case handedOn
     }
 
     typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
@@ -917,6 +919,10 @@ final class PhoneSession {
                     self.status.invitationState = .failed(reason)
                 case .unavailable:
                     self.status.invitationState = .idle
+                case .handedOn:
+                    // Try Again after a failed partner link must not open this one.
+                    self.lastInvitation = nil
+                    self.status.invitationState = .idle
                 }
             }
         }
@@ -943,6 +949,8 @@ final class PhoneSession {
             // Nothing to join or to wait for. Why a link was refused is told by
             // `sharing.joining` alone, which ends with the own share.
             return .unavailable
+        case .handedToFriends?:
+            return .handedOn
         default:
             if case .failed(let reason) = sharing.joining { return .failed(reason) }
             return sharing.phase == .unavailable ? .unavailable : .accepted

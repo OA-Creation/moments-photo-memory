@@ -25,6 +25,7 @@ final class FriendAskingTests: XCTestCase {
         func look(at link: FriendChapterLink, account: String) async throws -> (meaning: FriendLinkMeaning, invitation: Void) {
             (try meaning.get(), ())
         }
+        func accept(_ invitation: Void) async throws { XCTFail("Asking accepts nothing") }
         func ask(with link: FriendChapterLink) async throws {
             asked += 1
             meanwhile()
