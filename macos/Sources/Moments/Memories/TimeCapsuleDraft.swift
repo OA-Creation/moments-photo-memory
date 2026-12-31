@@ -80,7 +80,7 @@ extension View {
             // A pause in typing, so the app ending costs a second of it.
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            keeper.keep(draft)
+            keeper.keep(shown?() ?? draft)
         }
         .onDisappear { keeper.keep(shown?() ?? draft) }
     }

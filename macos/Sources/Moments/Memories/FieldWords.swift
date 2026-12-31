@@ -27,7 +27,7 @@ final class FieldWords: NSObject {
     /// had the focus.
     @ObservationIgnored private weak var line: AnyObject?
     @ObservationIgnored private let kind: Kind
-    @ObservationIgnored private let testWindow: NSWindow?
+    @ObservationIgnored var testWindow: NSWindow?
     @ObservationIgnored private let inputSource: @MainActor (NSTextView) -> String?
 
     /// The last two are for tests.
@@ -62,18 +62,16 @@ final class FieldWords: NSObject {
         shown = ShownWords()
     }
 
-    /// While the field has the focus, every change of its letters counts,
-    /// those being composed included.
+    /// From the moment the field has the focus, every change of its letters
+    /// counts, those being composed included, until another field has them.
     func listen(_ isFocused: Bool) {
         self.isFocused = isFocused
         let center = NotificationCenter.default, name = NSTextStorage.didProcessEditingNotification
         center.removeObserver(self, name: name, object: nil)
-        if isFocused {
-            line = nil
-            _ = field()
+        if isFocused { line = nil }
+        look()
+        if isFocused || field() != nil {
             center.addObserver(self, selector: #selector(changed), name: name, object: nil)
-        } else {
-            look()
         }
     }
 
@@ -82,7 +80,7 @@ final class FieldWords: NSObject {
     @objc private nonisolated func changed() {
         DispatchQueue.main.async { [weak self] in
             // A field that is gone took nothing back.
-            guard let self, self.field() != nil else { return }
+            guard let self, self.home != nil else { return }
             self.look()
         }
     }
@@ -95,8 +93,10 @@ final class FieldWords: NSObject {
         if now != shown { shown = now }
     }
 
+    private var home: NSWindow? { testWindow ?? place?.window }
+
     private func field() -> NSTextView? {
-        guard let field = (testWindow ?? place?.window)?.firstResponder as? NSTextView else { return nil }
+        guard let field = home?.firstResponder as? NSTextView else { return nil }
         switch kind {
         case .line:
             // The shared field editor may be lent to the next line before the

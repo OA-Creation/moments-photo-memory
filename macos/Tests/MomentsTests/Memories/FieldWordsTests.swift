@@ -87,7 +87,7 @@ final class FieldWordsTests: XCTestCase {
         shown.listen(true)
         compose("ni hao")
         await nextTurn()
-        editor.removeFromSuperview()
+        shown.testWindow = nil
         editor.string = "n"
         await nextTurn()
         XCTAssertEqual(shown.words("n"), "ni hao")
@@ -109,6 +109,31 @@ final class FieldWordsTests: XCTestCase {
             XCTAssertEqual(shown.words(""), "")
             XCTAssertEqual(shown.now(""), "")
             shown.listen(false)
+        }
+    }
+
+    /// The word is chosen after the focus counted as gone: it counts, not the
+    /// letters it was made of.
+    func testAWordChosenLaterReplacesItsLetters() async {
+        final class Line: NSObject, NSTextViewDelegate {}
+        let line = Line(), next = Line()
+        for ends in [true, false] {
+            let shown = words(.line, source: pinyin)
+            editor.delegate = line
+            shown.listen(true)
+            compose("ni hao")
+            await nextTurn()
+            shown.listen(false)
+            XCTAssertEqual(shown.words("n"), "ni hao")
+            if ends {
+                editor.insertText("你好", replacementRange: editor.markedRange())
+            } else {
+                editor.delegate = next
+                compose("other")
+            }
+            await nextTurn()
+            XCTAssertEqual(shown.words("binding"), "binding")
+            editor.string = ""
         }
     }
 
