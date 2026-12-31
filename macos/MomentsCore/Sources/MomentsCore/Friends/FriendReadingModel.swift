@@ -140,9 +140,12 @@ public final class FriendReadingModel {
             tools.keepOnly(there)
             if !failed.isEmpty { attempt += 1 }
             guard told == nil, let at = seen?.seenAt else { return }
-            let names = await naming.value
-            guard isOpen, mine == newest, !names.isEmpty else { return }
-            show(reading, names: names, at: at)
+            // The read is over; the names may still take long.
+            Task { [weak self] in
+                let names = await naming.value
+                guard let self, self.isOpen, mine == self.newest, !names.isEmpty else { return }
+                self.show(reading, names: names, at: at)
+            }
         case .failure(let error):
             // Left the page meanwhile: that says nothing about the chapter.
             if Task.isCancelled || error is CancellationError { return }

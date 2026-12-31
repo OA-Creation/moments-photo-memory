@@ -234,6 +234,25 @@ final class FriendChaptersHostTests: XCTestCase {
         for part in [one.zoneName, "_bea"] { XCTAssertFalse(kept.path.contains(part)) }
     }
 
+    /// A read may end, and clear away what is gone, while a picture is saved.
+    func testCleaningUpLeavesAPictureThatIsBeingSaved() async throws {
+        let photo = photos(1)[0]
+        let files = FriendPictureFiles(caches: caches, account: "_anna").pictures(of: try zone("7"))
+        try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+        let source = caches.appending(path: "download", directoryHint: .notDirectory)
+        try Data([1]).write(to: source)
+        let saved = await files.save(source, as: photo) {
+            files.keepPhotos([photo])
+            return true
+        }
+        XCTAssertEqual(saved, files.file(for: photo))
+        let unwanted = photos(1)[0]
+        let nothing = await files.save(source, as: unwanted) { false }
+        XCTAssertNil(nothing)
+        let left = try FileManager.default.contentsOfDirectory(atPath: files.folder.path)
+        XCTAssertEqual(left, [files.file(for: photo).lastPathComponent])
+    }
+
     /// The clock time at the place, whatever the device's own time zone.
     func testTheTimeUnderAPhotoIsTheOneAtThePlace() throws {
         let photo = try XCTUnwrap(FriendPhotoID(name: "photo1_\(String(repeating: "a", count: 32))_\(String(repeating: "b", count: 32))_1_20261129T142000"))

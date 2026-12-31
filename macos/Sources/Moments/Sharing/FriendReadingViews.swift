@@ -201,6 +201,8 @@ final class FriendReadingImages {
         }.value
         guard !Task.isCancelled, !model.isForgotten else { return nil }
         guard let decoded else {
+            // A damaged copy: the next try loads it again.
+            try? FileManager.default.removeItem(at: file)
             model.cannotDecode(photo)
             return nil
         }

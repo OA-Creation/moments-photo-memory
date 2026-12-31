@@ -171,21 +171,19 @@ final class FriendReadingModelTests: XCTestCase {
             picture: { _ in nil }, keepOnly: { _ in }, close: {}
         )
         let model = FriendReadingModel(card: card, tools: tools)
-        let reading = Task { await model.refresh() }
-        for _ in 0 ..< 200 where model.page == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        await model.refresh()
         XCTAssertEqual(model.page?.starter, .unknown, "The chapter waits for the names")
         XCTAssertFalse(model.isReading)
         isStuck = false
-        await reading.value
+        for _ in 0 ..< 200 where model.page?.starter == .unknown { try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(model.page?.starter, .named("Bea"))
         // Closed while they are still missing: what was read stays, no name arrives.
         isStuck = true
         let closing = FriendReadingModel(card: card, tools: tools)
-        let second = Task { await closing.refresh() }
-        for _ in 0 ..< 200 where closing.page == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        await closing.refresh()
         closing.close()
         isStuck = false
-        await second.value
+        try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(closing.seen?.page.starter, .unknown)
     }
 
