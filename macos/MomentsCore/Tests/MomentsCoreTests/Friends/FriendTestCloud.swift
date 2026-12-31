@@ -81,6 +81,8 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
     // MARK: The starter's side
 
     var canTakeRequests = true
+    /// iCloud doesn't say who somebody is.
+    var hidesAccounts = false
     /// What reached iCloud's door, in order.
     var steps: [String] = []
 
@@ -116,5 +118,43 @@ final class FriendTestCloud: FriendChapterSource, FriendChapterSink, FriendChapt
 
     func deleteZone() async throws {
         try await step("delete") { server.stop(); return .done([:]) }
+    }
+}
+
+/// The starter at the door.
+extension FriendTestCloud: FriendDoorCloud {
+    func people() async throws -> FriendPeople<Server.Version> {
+        guard server.isReachable else { throw FriendSendTrouble.wait(seconds: 0) }
+        guard let share = server.contents[Server.shareName] else { throw FriendSendTrouble.noAccess }
+        return FriendPeople(
+            share: share, version: "\(share.tag)",
+            askers: Server.names(share.record.fields["askers"]).sorted().enumerated().map {
+                FriendAsker(id: $0, account: hidesAccounts ? nil : $1, name: "Name of \($1)", contact: nil)
+            },
+            members: Server.names(share.record.fields["members"]).sorted().map {
+                FriendMember(account: hidesAccounts ? nil : $0, name: nil, isIn: true)
+            }
+        )
+    }
+
+    func approval(of asker: FriendAsker, in share: Server.Version, saving writer: FriendSave?) async throws -> [FriendSave] {
+        let person = Self.person(asker, in: share)
+        let members = Server.names(share.record.fields["members"]).union([person])
+        return [Self.answer(person, in: share, members: members)] + [writer].compactMap { $0 }
+    }
+
+    func refusal(of asker: FriendAsker, in share: Server.Version) throws -> [FriendSave] {
+        [Self.answer(Self.person(asker, in: share), in: share, members: Server.names(share.record.fields["members"]))]
+    }
+
+    private static func person(_ asker: FriendAsker, in share: Server.Version) -> String {
+        Server.names(share.record.fields["askers"]).sorted()[asker.id]
+    }
+
+    private static func answer(_ person: String, in share: Server.Version, members: Set<String>) -> FriendSave {
+        var fields = share.record.fields
+        fields["askers"] = .string(Server.names(fields["askers"]).subtracting([person]).sorted().joined(separator: " "))
+        fields["members"] = .string(members.sorted().joined(separator: " "))
+        return FriendSave(type: "cloudkit.share", name: Server.shareName, systemFields: Data("\(share.tag)".utf8), fields: fields)
     }
 }

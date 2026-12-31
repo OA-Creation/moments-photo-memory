@@ -75,11 +75,15 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// chapter, it proves that the request landed.
     public let mark: String?
     public let words: [Words]
+    /// The version of the share that an approval quotes. While the share is
+    /// still that one, the approval can land.
+    public let shareVersion: String?
     public internal(set) var phase: Phase
 
     public init(
         _ kind: Kind, in zone: FriendChapterZone, person: String, period: String? = nil, records: [String] = [],
-        writer: Writer? = nil, mark: String? = nil, words: [Words] = [], clearing: [String]? = nil
+        writer: Writer? = nil, mark: String? = nil, words: [Words] = [], clearing: [String]? = nil,
+        shareVersion: String? = nil
     ) {
         id = FriendRecordName.newRandom()
         self.kind = kind
@@ -92,6 +96,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         self.writer = writer
         self.mark = mark
         self.words = words
+        self.shareVersion = shareVersion
         phase = clearing.map(Phase.clearing) ?? .unanswered
     }
 
@@ -219,9 +224,11 @@ public final class FriendJournal {
     }
 
     /// Writes the action down. Send only after this returned.
-    public func begin(_ action: FriendAction) throws {
+    /// - Parameter old: notes that this one makes needless. They go once it
+    ///   is written, not before.
+    public func begin(_ action: FriendAction, insteadOf old: [FriendAction] = []) throws {
         guard action.mayBegin else { throw Trouble.wrongPhase }
-        guard !(try contents().actions.contains { $0.blocks(action) }) else { throw Trouble.busy }
+        guard !(try contents().actions.contains { $0.blocks(action) && !old.contains($0) }) else { throw Trouble.busy }
         let file = file(action.id)
         try attempt {
             // Going on with a stored action is `advance`.
@@ -232,6 +239,7 @@ public final class FriendJournal {
                 try? disk.remove(file)
                 throw error
             }
+            for action in old { try? disk.remove(self.file(action.id)) }
         }
     }
 
