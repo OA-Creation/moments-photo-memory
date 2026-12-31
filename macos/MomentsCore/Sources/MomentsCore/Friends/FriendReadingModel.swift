@@ -19,6 +19,8 @@ public struct FriendReadingTools {
     public var sender: (any FriendContributing)?
     /// The chapter's people; nil unless this person started it.
     public var people: FriendPeopleModel?
+    /// Nil if this person started it.
+    public var stay: FriendStayModel?
     /// Only on the Mac, for whoever started it.
     public var stop: FriendStopModel?
     /// Who is in the share. Nil if it can't be had.
@@ -32,6 +34,7 @@ public struct FriendReadingTools {
         close: @escaping () -> Void,
         sender: (any FriendContributing)? = nil,
         people: FriendPeopleModel? = nil,
+        stay: FriendStayModel? = nil,
         stop: FriendStopModel? = nil,
         list: @escaping () async -> FriendList? = { nil }
     ) {
@@ -42,6 +45,7 @@ public struct FriendReadingTools {
         self.close = close
         self.sender = sender
         self.people = people
+        self.stay = stay
         self.stop = stop
         self.list = list
     }
@@ -73,6 +77,7 @@ public final class FriendReadingModel {
     public let card: FriendShelfCard
     public let writing: FriendWritingModel?
     public let people: FriendPeopleModel?
+    public let stay: FriendStayModel?
     public let stop: FriendStopModel?
     /// Who is in, for whoever can't see `people`. Nil until it was loaded.
     public private(set) var list: [FriendPeopleModel.Person]?
@@ -127,10 +132,12 @@ public final class FriendReadingModel {
         seen = earlier
         writing = tools.sender.map(FriendWritingModel.init)
         people = tools.people
+        stay = tools.stay
         stop = tools.stop
         writing?.page = self
         writing?.show(earlier?.reading)
         people?.show(on: self)
+        stay?.show(on: self)
         stop?.show(on: self)
     }
 
@@ -197,6 +204,7 @@ public final class FriendReadingModel {
             switch error as? FriendReadFailure {
             case .outdated: return
             case .notThere:
+                if await stay?.endsLeaving() == true { return }
                 if await stop?.endsStopping() == true { return }
                 guard isOpen, !isGone else { return }
                 forget()
