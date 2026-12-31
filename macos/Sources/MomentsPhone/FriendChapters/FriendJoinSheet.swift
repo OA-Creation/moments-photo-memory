@@ -13,6 +13,7 @@ private struct FriendChaptersJoining: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(FriendChaptersFollowing())
+            .friendChapterClosedAlert()
             .sheet(item: $host.join) { (flow: FriendJoinFlow) in
                 FriendJoinSheet(flow: flow)
             }
