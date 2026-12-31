@@ -96,7 +96,7 @@ final class FriendWritingModelTests: XCTestCase {
     }
 
     private func rest(_ model: FriendReadingModel) async {
-        for _ in 0 ..< 400 where model.writing?.isWorking == true { try? await Task.sleep(for: .milliseconds(5)) }
+        try? await wait(until: "the page has done its work") { model.writing?.isWorking != true }
     }
 
     private func addPhoto(by person: String) async throws -> FriendPhotoID {
@@ -172,7 +172,7 @@ final class FriendWritingModelTests: XCTestCase {
         model.writing?.write(at: photo)
         model.writing?.editor?.text = "Half a sen"
         // Typed, and the app was killed: only the pause while typing saved it.
-        for _ in 0 ..< 200 where (try? kept().first?.draft) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait(until: "a draft is on the disk") { (try? kept().first?.draft) != nil }
         restart()
         model = await open()
         XCTAssertEqual(model.writing?.unsent, [], "Nobody asked to add it")
@@ -1469,7 +1469,7 @@ final class FriendWritingModelTests: XCTestCase {
                 XCTAssertEqual(page?.writing?.trouble?.name, a.id)
             }
             page = nil
-            for _ in 0 ..< 10000 where gone != nil { await Task.yield() }
+            try await wait(until: "the page is gone") { gone == nil }
             XCTAssertNil(gone)
             for _ in 0 ..< 1000 { await Task.yield() }
             server.isReachable = true
@@ -1796,7 +1796,7 @@ final class FriendWritingModelTests: XCTestCase {
             self.cloud.beforeSend = {}
             old.close()
             reading = Task { await next.refresh() }
-            for _ in 0 ..< 10000 where go == nil { await Task.yield() }
+            try? await self.wait(until: "the read is under way") { go != nil }
         }
         old.writing?.editor?.deleteFromChapter()
         await rest(old)

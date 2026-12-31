@@ -69,7 +69,7 @@ public final class FriendStartFlow: Identifiable {
     public private(set) var page = Page.reading
     /// The page can close.
     public private(set) var isDone = false
-    public private(set) var isWorking = false
+    public var isWorking: Bool { work.isWorking }
     public private(set) var choice: FriendStartChoice
     public private(set) var round: FriendStartChoice.Round?
     /// The name friends see. It can't change once the chapter stands.
@@ -93,8 +93,7 @@ public final class FriendStartFlow: Identifiable {
     @ObservationIgnored private var chapter: (any FriendStartChapter)?
     /// The chapter as it was read last; nil once something was sent.
     @ObservationIgnored private var seen: FriendWholeChapter?
-    @ObservationIgnored private var running: Task<Void, Never>?
-    @ObservationIgnored private var isClosed = false
+    private let work = FriendPageWork()
 
     public init(items: [FriendStartChoice.Item], name: String, tools: FriendStartTools) {
         choice = FriendStartChoice(items: items)
@@ -125,8 +124,16 @@ public final class FriendStartFlow: Identifiable {
     public var mayCreate: Bool {
         !isWorking && page == .confirm && round != nil && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    /// The empty chapter that was made can be taken away again.
-    public var mayRemove: Bool { stands && !hasLanded || page == .unfinished }
+    /// The empty chapter that was made can be taken away again. Never while a
+    /// post may be in it.
+    public var mayRemove: Bool {
+        switch page {
+        // Its setup has no answer, or its removal. No post was sent yet, or it is known not to be there.
+        case .unfinished: true
+        case .notAdded: stands && !hasLanded
+        case .reading, .asking, .unread, .choose, .preparing, .confirm, .sending, .ready, .notKnown: false
+        }
+    }
 
     // MARK: Choosing
 
@@ -154,7 +161,7 @@ public final class FriendStartFlow: Identifiable {
         page = .reading
         round = nil
         let offer = await tools.offer(choice.items.map(\.id))
-        guard !Task.isCancelled, !isClosed else {
+        guard !Task.isCancelled, !work.isClosed else {
             if hasLanded { page = .ready } else if stands { page = .notAdded }
             return
         }
@@ -335,7 +342,7 @@ public final class FriendStartFlow: Identifiable {
 
     /// Back to the confirmation, where the person decides again.
     public func tryAgain() {
-        guard page == .notAdded, !isWorking else { return }
+        guard page == .notAdded, !isWorking, !isDone else { return }
         if round == nil { goBack() } else { page = .confirm }
     }
 
@@ -351,12 +358,12 @@ public final class FriendStartFlow: Identifiable {
     /// empty chapter isn't left behind without a word.
     public func cancel() {
         switch page {
-        case .preparing, .sending: running?.cancel()
+        case .preparing, .sending: work.cancel()
         case .notAdded, .notKnown, .unfinished:
-            if let running { running.cancel() } else if page == .notAdded, hasLanded { goBack() } else { leave() }
+            if isWorking { work.cancel() } else if page == .notAdded, hasLanded { goBack() } else { leave() }
         case .ready: leave()
         case .reading, .asking, .unread, .choose, .confirm:
-            if let running, stands { running.cancel() } else if hasLanded { goBack() } else if stands { page = .notAdded } else { leave() }
+            if isWorking, stands { work.cancel() } else if hasLanded { goBack() } else if stands { page = .notAdded } else { leave() }
         }
     }
 
@@ -366,10 +373,7 @@ public final class FriendStartFlow: Identifiable {
     }
 
     /// The page went away. What was not sent yet is not sent any more.
-    public func close() {
-        isClosed = true
-        running?.cancel()
-    }
+    public func close() { work.close() }
 
     private func forgetChapter() {
         chapter = nil
@@ -378,14 +382,9 @@ public final class FriendStartFlow: Identifiable {
         seen = nil
     }
 
-    /// One thing at a time, in a task of its own, so that `cancel` can stop it.
+    /// One thing at a time, and nothing once the page may close.
     private func run(_ work: @escaping @MainActor () async -> Void) async {
-        guard !isClosed, running == nil else { return }
-        let task = Task { await work() }
-        running = task
-        isWorking = true
-        await task.value
-        running = nil
-        isWorking = false
+        guard !isDone else { return }
+        await self.work.run(work)
     }
 }

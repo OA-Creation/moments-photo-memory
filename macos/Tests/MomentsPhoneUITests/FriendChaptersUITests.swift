@@ -111,8 +111,7 @@ final class FriendChaptersUITests: PhoneUITestCase {
         read("whole")
         reach(app.descendants(matching: .any).matching(identifier: "friends.read.photo").firstMatch, "No photo").tap()
         expect("friends.photo.close", "It did not open")
-        let photo = app.images.firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "No large photo")
+        let photo: XCUIElement = expect("friends.photo.image", "No large photo")
         photo.doubleTap()
         let from = photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         let to = from.withOffset(CGVector(dx: 0, dy: 350))
@@ -159,7 +158,25 @@ final class FriendChaptersUITests: PhoneUITestCase {
     /// p29: the page goes, the list says why once.
     func testAChapterThatClosed() {
         read("closed")
-        XCTAssertTrue(app.alerts["「京都的秋天」打不开了"].waitForExistence(timeout: timeout))
+        expectClosedAlertOnTheList()
+    }
+
+    /// The same while a photo is large: the photo and the page go first.
+    func testAChapterThatClosesUnderALargePhoto() {
+        read("closedLater")
+        reach(app.descendants(matching: .any).matching(identifier: "friends.read.photo").firstMatch, "No photo").tap()
+        expect("friends.photo.image", "It did not open")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: timeout) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        expectClosedAlertOnTheList()
+    }
+
+    private func expectClosedAlertOnTheList() {
+        let alert: XCUIElement = app.alerts["「京都的秋天」打不开了"]
+        XCTAssertTrue(alert.waitForExistence(timeout: timeout), "It does not say why the page went away")
+        XCTAssertFalse(app.descendants(matching: .any)["friends.read.back"].exists, "It says so while the page is still there")
+        XCTAssertFalse(alert.waitForNonExistence(timeout: 3), "Nobody can read it that fast")
         app.alerts.buttons["好"].tap()
         expect("friends.join", "The list did not come back")
         XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "It says so twice")

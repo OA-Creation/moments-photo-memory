@@ -61,6 +61,7 @@ struct FriendChapterReadView: View {
         .sheet(item: $opened) { (photo: FriendOpenedPhoto) in
             FriendPhotoSheet(model: model, first: photo.id, size: Self.sheetSize(in: pageSize)) { opened = nil }
         }
+        .onAppear { host.page(model, isNow: .open) }
         // However it goes away: another page, a chapter opened over it.
         .onDisappear { if host.reading === model { host.reading = nil } }
         .accessibilityElement(children: .contain)

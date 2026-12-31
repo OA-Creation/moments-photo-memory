@@ -129,6 +129,23 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(try journal.contents().actions, [])
     }
 
+    /// As somebody clicks who is quicker than the task that showed the page.
+    func testAPageThatShowsTakesAClickAtOnce() async throws {
+        let flow = flow()
+        let opening = Task { await flow.begin() }
+        try await wait(until: "photos can be chosen") { flow.page == .choose }
+        XCTAssertTrue(flow.mayGoOn)
+        await flow.next()
+        XCTAssertEqual(flow.page, .confirm)
+        flow.back()
+        let going = Task { await flow.next() }
+        try await wait(until: "the confirmation shows") { flow.page == .confirm }
+        flow.back()
+        XCTAssertEqual(flow.page, .choose)
+        await opening.value
+        await going.value
+    }
+
     func testNothingIsOfferedBeforeTheyAnswered() async {
         (mustAsk, history) = (true, .no)
         for allMine in [false, true] {
@@ -341,6 +358,30 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(cloud.sent.count, 2, "The post once, and what settles it")
         let chapter = try await reading()
         XCTAssertEqual(chapter.photos.count, 3)
+    }
+
+    /// Nobody knows whether something of the person's is in it by now.
+    func testTheChapterIsNotTakenAwayWhileThePostIsNotKnown() async {
+        cloud.deliveries = [.now, .now, .now, .never]
+        cloud.meanwhile = { if self.cloud.sent.count == 2 { self.server.isReachable = false } }
+        let flow = await confirmed()
+        await flow.create()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.mayRemove)
+        let steps = cloud.steps
+        await flow.remove()
+        XCTAssertEqual(flow.page, .notKnown)
+        XCTAssertFalse(flow.isRemoving)
+        XCTAssertFalse(flow.isDone)
+        XCTAssertEqual(cloud.steps, steps, "Nothing was asked of iCloud")
+        server.isReachable = true
+        XCTAssertFalse(server.isStopped)
+        await flow.check()
+        XCTAssertEqual(flow.page, .notAdded)
+        XCTAssertTrue(flow.mayRemove, "The look has shown that nothing is in it")
+        await flow.remove()
+        XCTAssertTrue(flow.isDone)
+        XCTAssertTrue(server.isStopped)
     }
 
     func testARefusedPostLeavesTheWayOpen() async {

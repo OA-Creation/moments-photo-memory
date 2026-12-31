@@ -118,12 +118,7 @@ final class FriendJoinFlowTests: XCTestCase {
         func open() { isOpen = true; waiting.forEach { $0.resume() }; waiting = [] }
     }
 
-    private func until(_ holds: () -> Bool) async {
-        for _ in 0 ..< 1_000 where !holds() { await Task.yield() }
-        XCTAssertTrue(holds())
-    }
-
-    func testClosingBeforeTheRequestWentOutSendsNothing() async {
+    func testClosingBeforeTheRequestWentOutSendsNothing() async throws {
         let gate = Gate()
         var sent = 0
         use(ask: { [asked] _ in
@@ -134,7 +129,7 @@ final class FriendJoinFlowTests: XCTestCase {
         })
         let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
         let tap = Task { await flow.ask() }
-        await until { gate.arrived == 1 }
+        try await wait(until: "the lookup is under way") { gate.arrived == 1 }
         flow.close()
         XCTAssertFalse(model.isJoining, "The next opening doesn't wait for this one")
         gate.open()
@@ -145,7 +140,111 @@ final class FriendJoinFlowTests: XCTestCase {
         XCTAssertEqual(gate.arrived, 1, "A closed page asks nobody")
     }
 
-    func testNotNowBeforeGoingInKeepsThemOut() async {
+    /// Clicks the moment the page stops waiting, before whoever waited goes on.
+    private func clickAgain(
+        _ flow: FriendJoinFlow, _ gate: Gate, arrived: Int, _ click: @escaping @MainActor () async -> Void
+    ) async throws {
+        let first = Task { await click() }
+        try await wait(until: "the first click is under way") { gate.arrived == arrived }
+        XCTAssertTrue(flow.isWaiting)
+        gate.open()
+        try await wait(until: "the page waits no more") { !flow.isWaiting }
+        await click()
+        await first.value
+        await click()
+    }
+
+    func testASecondClickNeverSendsASecondRequest() async throws {
+        let gate = Gate()
+        use(ask: { [asked] _ in
+            await gate.pass()
+            return asked
+        })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.ask() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(flow.isDone)
+        XCTAssertFalse(flow.mayAsk)
+    }
+
+    func testASecondClickNeverGoesInTwice() async throws {
+        let gate = Gate()
+        use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in
+            await gate.pass()
+            return .own(zone)
+        })
+        let flow = FriendJoinFlow(model: model)
+        await flow.look(at: link)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.goIn() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(flow.isDone)
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testASecondClickOnAskNeverAsksWhereTheyMayGoIn() async throws {
+        let gate = Gate()
+        use(ask: { [zone] _ in
+            await gate.pass()
+            throw FriendNotAsked.meaning(.invited(zone))
+        })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        try await clickAgain(flow, gate, arrived: 1) { await flow.ask() }
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+    }
+
+    /// Both clicks wait in line before the first one's work begins.
+    func testADoubleClickIsOneClick() async {
+        var sent = 0, entered = 0
+        use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in entered += 1; return .own(zone) }, ask: { [asked] _ in
+            sent += 1
+            return asked
+        })
+        let asking = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let asks = [Task { await asking.ask() }, Task { await asking.ask() }]
+        for click in asks { await click.value }
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(asking.isDone)
+        let entering = FriendJoinFlow(model: model)
+        await entering.look(at: link)
+        let joins = [Task { await entering.goIn() }, Task { await entering.goIn() }]
+        for click in joins { await click.value }
+        XCTAssertEqual(entered, 1)
+        XCTAssertTrue(entering.isDone)
+    }
+
+    func testALinkRightAfterAClickIsStillLookedAt() async {
+        var sent = 0
+        use(open: { [zone] _ in .mayAccept(zone) }, ask: { [asked] _ in sent += 1; return asked })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        let handedOver = Task { await flow.look(at: other) }
+        await tap.value
+        await handedOver.value
+        XCTAssertEqual(flow.text, other.url.absoluteString)
+        XCTAssertEqual(flow.page, .beforeGoingIn)
+        XCTAssertFalse(flow.isDone)
+        XCTAssertFalse(flow.isWaiting)
+        XCTAssertEqual(sent, 0, "The page was about the other link before anything went out")
+    }
+
+    func testClosingRightAfterAClickSendsNothingAndHoldsNobodyUp() async {
+        var sent = 0
+        use(ask: { [asked] _ in sent += 1; return asked })
+        let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        let tap = Task { await flow.ask() }
+        let closing = Task { flow.close() }
+        await closing.value
+        XCTAssertFalse(model.isJoining)
+        await tap.value
+        XCTAssertEqual(sent, 0)
+        let next = FriendJoinFlow(model: model, text: link.url.absoluteString)
+        await next.ask()
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(next.isDone)
+    }
+
+    func testNotNowBeforeGoingInKeepsThemOut() async throws {
         let gate = Gate()
         var entered = 0
         use(open: { [zone] _ in .mayAccept(zone) }, accept: { [zone] _ in
@@ -157,7 +256,7 @@ final class FriendJoinFlowTests: XCTestCase {
         let flow = FriendJoinFlow(model: model)
         await flow.look(at: link)
         let tap = Task { await flow.goIn() }
-        await until { gate.arrived == 1 }
+        try await wait(until: "the lookup is under way") { gate.arrived == 1 }
         flow.close()
         gate.open()
         await tap.value
@@ -165,7 +264,7 @@ final class FriendJoinFlowTests: XCTestCase {
         XCTAssertEqual(reads, 1, "They may be in all the same: the list looks")
     }
 
-    func testClosingAfterTheRequestWentOutShowsItOnTheList() async {
+    func testClosingAfterTheRequestWentOutShowsItOnTheList() async throws {
         let gate = Gate()
         var notes: [FriendRequestNote] = []
         model.use(FriendChaptersTools(
@@ -180,14 +279,14 @@ final class FriendJoinFlowTests: XCTestCase {
         ))
         let flow = FriendJoinFlow(model: model, text: link.url.absoluteString)
         let tap = Task { await flow.ask() }
-        await until { gate.arrived == 1 }
+        try await wait(until: "the lookup is under way") { gate.arrived == 1 }
         flow.close()
         gate.open()
         await tap.value
         XCTAssertEqual(model.requests, notes)
     }
 
-    func testASecondLinkIsLookedAtWhileTheFirstStillWaits() async {
+    func testASecondLinkIsLookedAtWhileTheFirstStillWaits() async throws {
         let gate = Gate()
         use(open: { [link, zone] opened in
             if opened == link { await gate.pass(); return .leadsNowhere }
@@ -195,7 +294,7 @@ final class FriendJoinFlowTests: XCTestCase {
         })
         let flow = FriendJoinFlow(model: model)
         let first = Task { await flow.look(at: link) }
-        await until { gate.arrived == 1 }
+        try await wait(until: "the lookup is under way") { gate.arrived == 1 }
         await flow.look(at: other)
         XCTAssertEqual(flow.page, .beforeGoingIn)
         XCTAssertFalse(flow.isWaiting)

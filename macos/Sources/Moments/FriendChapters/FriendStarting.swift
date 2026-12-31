@@ -33,6 +33,8 @@ final class FriendStarting {
     @ObservationIgnored private(set) var items: [String: MediaItem] = [:]
     /// A made-up iCloud for UI tests, for a chapter of the library.
     @ObservationIgnored var madeUp: ((_ chapterID: String, _ container: ModelContainer) -> FriendStartTools)?
+    /// Beside the chapter's own photos, only for UI tests.
+    @ObservationIgnored var madeUpItems: [FriendStartChoice.Item] = []
 
     @ObservationIgnored private let host: FriendChaptersHost
     @ObservationIgnored private var chapters: [FriendChapterZone: Chapter] = [:]
@@ -63,7 +65,7 @@ final class FriendStarting {
         guard let made else { return }
         items = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let flow = FriendStartFlow(
-            items: photos.map { FriendStartChoice.Item(id: $0.id, isVideo: $0.kind != .photo) }, name: name, tools: made
+            items: photos.map { FriendStartChoice.Item(id: $0.id, isVideo: $0.kind != .photo) } + madeUpItems, name: name, tools: made
         )
         start = flow
         Task { await flow.begin() }

@@ -88,11 +88,12 @@ final class FriendChaptersHostTests: XCTestCase {
 
     func testAPageThatGoesAwayInAnyWaySendsNothingMore() async throws {
         let host = FriendChaptersHost()
-        var sent = 0
+        var sent = 0, asked = 0
         host.model.use(FriendChaptersTools(
             canAsk: true, read: { _ in FriendShelfRead(cards: [], isWhole: true) }, requests: { [] }, forget: { _ in },
             open: { _ in .canAsk }, accept: { _ in .outdated },
             ask: { _ in
+                asked += 1
                 try await Task.sleep(for: .seconds(30))
                 sent += 1
                 throw FriendNotAsked.leadsNowhere
@@ -103,7 +104,7 @@ final class FriendChaptersHostTests: XCTestCase {
         let page = try XCTUnwrap(host.join)
         page.text = "https://www.icloud.com/share/0a1B"
         let tap = Task { await page.ask() }
-        while !page.isWaiting { await Task.yield() }
+        try await wait(until: "the request is under way") { asked == 1 }
         // As a swipe down does it, by the sheet's binding.
         host.join = nil
         await tap.value
@@ -208,14 +209,69 @@ final class FriendChaptersHostTests: XCTestCase {
         let host = host(answer: { throw FriendReadFailure.notThere })
         host.openReading(card(zone))
         let page = try XCTUnwrap(host.reading)
+        host.page(page, isNow: .open)
         await page.refresh()
         XCTAssertTrue(page.isGone)
-        host.leaveClosed(page)
+        host.chapterClosed(page)
         XCTAssertNil(host.reading)
+        XCTAssertNil(host.closedTitle, "Its page is still on the screen")
+        host.page(page, isNow: .gone)
         XCTAssertEqual(host.closedTitle, "Kyoto")
         host.closedTitle = nil
-        host.leaveClosed(page)
+        host.chapterClosed(page)
+        host.page(page, isNow: .gone)
         XCTAssertNil(host.closedTitle)
+    }
+
+    /// The read fails before the page has appeared.
+    func testAChapterThatClosedWhileItsPageComesWaitsForIt() async throws {
+        let host = host(answer: { throw FriendReadFailure.notThere })
+        host.openReading(card(try zone("7")))
+        let page = try XCTUnwrap(host.reading)
+        await page.refresh()
+        host.chapterClosed(page)
+        XCTAssertNil(host.closedTitle, "The page is still coming")
+        XCTAssertTrue(host.reading === page)
+        host.page(page, isNow: .open)
+        XCTAssertNil(host.reading)
+        XCTAssertNil(host.closedTitle)
+        host.page(page, isNow: .gone)
+        XCTAssertEqual(host.closedTitle, "Kyoto")
+    }
+
+    func testAClosedChapterStillGoingAwayIsForgottenForSomebodyElse() async throws {
+        let zone = try zone("7")
+        let seen: FriendChapterReading = chapter(zone)
+        let host = host(answer: { seen })
+        host.openReading(card(zone))
+        let page = try XCTUnwrap(host.reading)
+        host.page(page, isNow: .open)
+        host.chapterClosed(page)
+        XCTAssertFalse(page.isForgotten)
+        host.use(nil, reading: nil)
+        XCTAssertTrue(page.isForgotten, "Its page may still show")
+        host.page(page, isNow: .gone)
+        XCTAssertNil(host.closedTitle)
+    }
+
+    func testAClosedChapterIsNamedOnlyForItsOwnPage() async throws {
+        let zone = try zone("7")
+        let host = host(answer: { throw FriendReadFailure.notThere })
+        host.openReading(card(zone))
+        let left = try XCTUnwrap(host.reading)
+        host.page(left, isNow: .open)
+        host.reading = nil
+        host.chapterClosed(left)
+        host.page(left, isNow: .gone)
+        XCTAssertNil(host.closedTitle, "Going back is not closing")
+        host.openReading(card(zone))
+        let first = try XCTUnwrap(host.reading)
+        host.page(first, isNow: .open)
+        host.chapterClosed(first)
+        host.openReading(card(zone))
+        host.page(first, isNow: .gone)
+        XCTAssertNil(host.closedTitle, "Another page is open already")
+        XCTAssertNotNil(host.reading)
     }
 
     func testPicturesStayOnlyForThisAccountsListedChapters() throws {

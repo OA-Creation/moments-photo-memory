@@ -27,7 +27,11 @@ enum FriendStartDemo {
         case unfinished, unknown
         /// One step holds only two photos.
         case rounds
+        /// A video, which can't go along.
+        case leftOut
     }
+
+    private static let video = "friend-start-demo-video"
 
     static let launchArgument = "-MomentsFriendStartDemo"
 
@@ -37,6 +41,7 @@ enum FriendStartDemo {
         FriendStarting.shared.madeUp = { (chapterID: String, container: ModelContainer) -> FriendStartTools in
             Made(state, chapterID: chapterID, container: container).tools
         }
+        if state == .leftOut { FriendStarting.shared.madeUpItems = [.init(id: video, isVideo: true)] }
     }
 
     @MainActor
@@ -57,7 +62,7 @@ enum FriendStartDemo {
             guard state != .unread else { return nil }
             let mayBring: Bool = state != .asks || answer == true
             return await FriendWordsOffer(
-                container: container, chapterID: chapterID, photoIDs: ids, history: { mayBring ? .yes : .no },
+                container: container, chapterID: chapterID, photoIDs: ids.filter { $0 != FriendStartDemo.video }, history: { mayBring ? .yes : .no },
                 read: { (keys: Set<SyncRecordKey>) async -> FriendWordsRead? in self.read(keys) }
             ).make()
         }

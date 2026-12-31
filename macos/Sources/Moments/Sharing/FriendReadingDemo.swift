@@ -18,6 +18,8 @@ final class FriendReadingDemo {
         case never
         /// Closed under its reader.
         case closed
+        /// The first read is whole, then it closed.
+        case closedLater
         /// Somebody else signs in while it is open.
         case account
         case newer
@@ -129,7 +131,7 @@ final class FriendReadingDemo {
             add("Memory", "entry2_" + String(repeating: "c", count: 32), by: "_jonas")
         case .many:
             for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
-        case .whole, .offline, .never, .closed, .account, .nameless, .full, .lost, .changed, .gone: break
+        case .whole, .offline, .never, .closed, .closedLater, .account, .nameless, .full, .lost, .changed, .gone: break
         }
     }
 

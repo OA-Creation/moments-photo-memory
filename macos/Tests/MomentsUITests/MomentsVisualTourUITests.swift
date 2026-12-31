@@ -2178,14 +2178,6 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("08", "和朋友共享：挑照片和字", "点了「和朋友共享…」没有出现照片")
         }
-        if let link = control("friends.start.omissions", timeout: 5) {
-            link.click()
-            settle(0.6)
-            shot("09", "和朋友共享：没带进来的")
-            control("friends.start.omissions.close")?.click()
-        } else {
-            missing("09", "和朋友共享：没带进来的", "样例篇章里没有带不进来的东西")
-        }
         control("friends.start.next")?.click()
         if find("friends.start.name", timeout: 20) != nil {
             settle(0.6)
@@ -2199,6 +2191,16 @@ final class MomentsVisualTourUITests: XCTestCase {
             shot("11", "和朋友共享：篇章做好了")
         } else {
             missing("11", "和朋友共享：篇章做好了", "没有出现链接")
+        }
+        // A chapter of its own state: the others show no such line.
+        openStart("leftOut")
+        control("friends.start")?.click()
+        if let link = control("friends.start.omissions", timeout: 20) {
+            link.click()
+            settle(0.6)
+            shot("09", "和朋友共享：没带进来的")
+        } else {
+            missing("09", "和朋友共享：没带进来的", "加了一段视频，也没有「看看哪些没带进来…」")
         }
         openStart("asks")
         control("friends.start")?.click()

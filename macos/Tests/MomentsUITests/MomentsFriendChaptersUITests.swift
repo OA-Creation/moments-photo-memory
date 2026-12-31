@@ -112,7 +112,7 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         XCTAssertFalse(element("friends.start").exists)
     }
 
-    /// m01 to m06: choose, what stays out, name and size, create, the link.
+    /// m01 to m06 without m03: choose, name and size, create, the link.
     func testStartingAChapter() {
         openStart("plain")
         let next: XCUIElement = expect("friends.start.next")
@@ -136,6 +136,16 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         expect("friends.start.send")
         expect("friends.start.later").click()
         expectGone("friends.start.sheet")
+    }
+
+    /// m03: what can't go along, and why.
+    func testWhatStaysOutIsNamed() {
+        openStart("leftOut")
+        expect("friends.start.omissions").click()
+        expect("friends.start.fact.videos")
+        expect("friends.start.omissions.close").click()
+        expectGone("friends.start.omissions.close")
+        expect("friends.start.next")
     }
 
     /// m16: the question first, and nothing ticked when not all is theirs.
@@ -284,8 +294,9 @@ final class MomentsFriendChaptersUITests: XCTestCase {
         read("closed")
         let button: XCUIElement = app.buttons["好"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: timeout), "It does not say why the page went away")
+        XCTAssertFalse(element("friends.read").exists, "It says so while the page is still there")
+        XCTAssertFalse(button.waitForNonExistence(timeout: 3), "Nobody can read it that fast")
         button.click()
-        expectGone("friends.read")
         expect("trips.shelf")
     }
 }

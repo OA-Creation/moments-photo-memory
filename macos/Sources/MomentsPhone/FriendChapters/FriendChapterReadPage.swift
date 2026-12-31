@@ -1,6 +1,7 @@
 import CoreGraphics
 import MomentsCore
 import SwiftUI
+import UIKit
 
 /// One chapter with friends (approved mock-ups p09, p10, p48, and p11, p20,
 /// p36 for what is missing, gone or offline): its cover, the words about all
@@ -12,28 +13,69 @@ struct FriendChapterReadPage: View {
     @State private var model: FriendReadingModel?
     private let host = FriendChaptersHost.shared
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
+    /// Until the large photo is all the way back in its place.
+    @State private var isPhotoOpen = false
 
     init() { _model = State(initialValue: FriendChaptersHost.shared.reading) }
 
     var body: some View {
         ZStack {
             Paper.canvas.ignoresSafeArea()
-            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, onBack: leave) }
+            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, isPhotoOpen: $isPhotoOpen, onBack: leave) }
         }
         .modifier(FriendReadingFollowing(model: model))
+        .background {
+            FriendPageArrival { (place: FriendClosedPage.Place) in
+                if let model { host.page(model, isNow: place) }
+            }
+            .accessibilityHidden(true)
+        }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
-        // Closed, or somebody else is signed in.
-        .onChange(of: host.reading == nil, initial: true) { (_: Bool, isClosed: Bool) in
-            if isClosed { leave() }
+        .onChange(of: mayLeave, initial: true) { (_: Bool, now: Bool) in
+            if now { leave() }
         }
     }
+
+    /// Closed, or somebody else is signed in: then at once, with the photo.
+    private var mayLeave: Bool { host.reading == nil && (!isPhotoOpen || model?.isForgotten != false) }
 
     private func leave() { router?.chaptersPath.removeAll(where: \.isFriendChapter) }
 }
 
+/// `onAppear` comes when the page starts to open; UIKit also says when it has
+/// arrived, and when it starts to go or a photo covers it.
+private struct FriendPageArrival: UIViewControllerRepresentable {
+    let onChange: (FriendClosedPage.Place) -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.onChange = onChange }
+
+    final class Controller: UIViewController {
+        var onChange: ((FriendClosedPage.Place) -> Void)?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onChange?(.open)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onChange?(.moving)
+        }
+    }
+}
+
 private struct FriendChapterReadContent: View {
     let model: FriendReadingModel
+    @Binding var isPhotoOpen: Bool
     let onBack: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -78,7 +120,7 @@ private struct FriendChapterReadContent: View {
         .background(Paper.canvas.ignoresSafeArea())
         .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
         .friendWriting(model, isOverPhoto: false)
-        .fullScreenCover(item: $opened) { (photo: FriendOpenedPhoto) in
+        .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
             FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
         }
     }
@@ -251,7 +293,10 @@ private struct FriendChapterReadContent: View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
         let ratio: CGFloat = isAlone ? 358 / 230 : 174 / 120
         if photo.look == .picture, let id = photo.photo {
-            Button { opened = FriendOpenedPhoto(id: photo.id) } label: {
+            Button {
+                isPhotoOpen = true
+                opened = FriendOpenedPhoto(id: photo.id)
+            } label: {
                 FriendReadingPicture(model: model, photo: id)
                     .aspectRatio(ratio, contentMode: .fit)
                     .clipShape(shape)

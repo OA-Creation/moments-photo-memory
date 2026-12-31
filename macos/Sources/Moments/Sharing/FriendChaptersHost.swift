@@ -27,11 +27,15 @@ final class FriendChaptersHost {
             guard let old = oldValue, old !== reading else { return }
             old.close()
             seen[old.card.zone] = old.seen
+            if !way.isLeaving { openPage = nil }
             FriendReadingImages.shared.clear()
         }
     }
     /// A chapter that closed under its reader, until they were told.
     var closedTitle: String?
+    /// The same page as `reading`, and after that until a closed one is gone.
+    @ObservationIgnored private var openPage: FriendReadingModel?
+    @ObservationIgnored private var way = FriendClosedPage()
     /// How each chapter looked when it was last read whole. Only in memory.
     @ObservationIgnored private var seen: [FriendChapterZone: FriendSeenChapter] = [:]
     @ObservationIgnored private var readingTools: ((FriendChapterZone) -> FriendReadingTools)?
@@ -89,21 +93,41 @@ final class FriendChaptersHost {
     func openReading(_ card: FriendShelfCard) {
         guard isShown, let readingTools else { return }
         closedTitle = nil
-        reading = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone])
+        let opened = FriendReadingModel(card: card, tools: readingTools(card.zone), earlier: seen[card.zone])
+        reading = opened
+        openPage = opened
+        way = FriendClosedPage()
     }
 
     /// iCloud says that this chapter isn't there for this person any more.
-    func leaveClosed(_ model: FriendReadingModel) {
-        guard reading === model else { return }
-        closedTitle = model.card.title
-        reading = nil
-        Task { await self.model.refresh() }
+    func chapterClosed(_ model: FriendReadingModel) {
+        guard openPage === model else { return }
+        take(way.closed())
+    }
+
+    func page(_ model: FriendReadingModel, isNow place: FriendClosedPage.Place) {
+        guard openPage === model else { return }
+        take(way.isNow(place))
+    }
+
+    private func take(_ step: FriendClosedPage.Step) {
+        switch step {
+        case .nothing: break
+        case .leave:
+            reading = nil
+            Task { await model.refresh() }
+        case .tell:
+            closedTitle = openPage?.card.title
+            openPage = nil
+        }
     }
 
     /// Also for the made-up chapters of UI tests.
     func use(_ tools: FriendChaptersTools?, reading: ((FriendChapterZone) -> FriendReadingTools)?) {
-        self.reading?.close(forgetting: true)
+        // A closed one may still be on the screen.
+        openPage?.close(forgetting: true)
         self.reading = nil
+        openPage = nil
         FriendReadingImages.shared.clear()
         closedTitle = nil
         seen = [:]

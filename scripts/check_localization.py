@@ -31,7 +31,8 @@ DONE_STATES = {'translated', 'final', 'signed-off', 'needs-review-l10n'}
 
 CATALOGS = 'Sources/Moments/Resources/'
 # Key as exported: the catalogs it may come from, and every place that uses it
-# (file, what stands in the brackets) with exactly how often. A use too few
+# (file, what stands in the brackets; for a key with several values all of
+# them, joined by ", ") with exactly how often. A use too few
 # fails as well: its free slot would let an unread one in. Before changing the
 # list, read the place in the code: it must pass an Int there. Not noticed: a
 # type changed under the same name, and a key in a multi-line or raw string.
@@ -95,6 +96,13 @@ NUMBER_KEYS = {
     'Send only the %@ loaded photos': (['Recent'], {
         ('MomentsShareExtension/ShareExtensionView.swift', 'count'): 1,
     }),
+    '%@ left.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'flow.left'): 1,
+        ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
+    }),
+    'Photo %@ of %@. Some have to be downloaded from iCloud first.': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartSheet.swift', 'current, total'): 1,
+    }),
     'Undo within %@ s to stop notifications': (['Recent'], {
         ('MomentsPhone/Design/UndoSendBanner.swift', 'seconds'): 1,
     }),
@@ -113,8 +121,9 @@ BUNDLE_NAMES = {
 
 
 def places_using(key, sources):
-    """Where, and how often, the code writes `key` with a value for its `%@`."""
-    before, after = key.split('%@')
+    """Where, and how often, the code writes `key` with a value for each `%@`."""
+    before, *after = key.split('%@')
+    after = [*(f'{part}\\(' for part in after[:-1]), f'{after[-1]}"']
     start = f'"{before}\\('
     found = Counter()
     for path in sorted(sources.rglob('*.swift')):
@@ -123,13 +132,19 @@ def places_using(key, sources):
             found[path.relative_to(sources).as_posix(), '%@'] += 1
         at = text.find(start)
         while at >= 0:
-            end, depth = at + len(start), 1
-            while end < len(text) and text[end] != '\n' and depth:
-                depth += {'(': 1, ')': -1}.get(text[end], 0)
-                end += 1
+            end, values = at + len(start), []
+            for part in after:
+                value, depth = end, 1
+                while end < len(text) and text[end] != '\n' and depth:
+                    depth += {'(': 1, ')': -1}.get(text[end], 0)
+                    end += 1
+                if depth or not text.startswith(part, end):
+                    break
+                values.append(text[value:end - 1])
+                end += len(part)
             # `defaultValue:` belongs to a key of its own.
-            if not depth and text.startswith(f'{after}"', end) and not text[:at].rstrip().endswith('defaultValue:'):
-                found[path.relative_to(sources).as_posix(), text[at + len(start):end - 1]] += 1
+            if len(values) == len(after) and not text[:at].rstrip().endswith('defaultValue:'):
+                found[path.relative_to(sources).as_posix(), ', '.join(values)] += 1
             at = text.find(start, at + 1)
     return found
 
@@ -157,12 +172,18 @@ def number_form_translated(catalog, key, language):
     return bool(units) and all(u.get('state') == 'translated' and u.get('value', '').strip() for u in units)
 
 
+def numbered(key):
+    """`key` as Xcode writes the source of one with several values: "%1$@ of %2$@"."""
+    first, *rest = key.split('%@')
+    return first + ''.join(f'%{number}$@{part}' for number, part in enumerate(rest, 1))
+
+
 def is_export_fault(unit, language, macos):
     """Whether Xcode reports a gap that no reader meets."""
     file, key = unit['file'], unit['id']
     if unit['source'] in BUNDLE_NAMES.get((file, key), ()):
         return True
-    if key not in NUMBER_KEYS or unit['source'] != key:
+    if key not in NUMBER_KEYS or unit['source'] not in (key, numbered(key)):
         return False
     catalogs, _ = NUMBER_KEYS[key]
     return (
