@@ -245,7 +245,7 @@ public final class FriendReadingModel {
     /// opens, and when the app comes back.
     public func loadPeople() async {
         guard let people else { return await loadList() }
-        await people.refresh()
+        if !people.needsNewerSystem { await people.refresh() }
         if people.needsNewerSystem { await loadList() }
     }
 

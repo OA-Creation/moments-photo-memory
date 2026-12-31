@@ -64,6 +64,13 @@ public final class FriendStayModel {
         /// Own words as they stood there, by record.
         let words: [String: String]
 
+        /// Whether some of her words are there, also those not read this time.
+        public let mayDeleteWords: Bool
+
+        init(kind: Kind, photos: Set<String>, words: [String: String], mayDeleteWords: Bool = false) {
+            (self.kind, self.photos, self.words, self.mayDeleteWords) = (kind, photos, words, mayDeleteWords)
+        }
+
         /// The same thing asked again counts as the same question.
         func asksTheSame(as other: Question?) -> Bool { kind == other?.kind && photos == other?.photos && words == other?.words }
     }
@@ -86,6 +93,12 @@ public final class FriendStayModel {
     @ObservationIgnored private var counted: Set<String> = []
     /// Once for each opening of the page.
     @ObservationIgnored private var triedToComeIn = false
+    /// A leaving of this device may still arrive.
+    @ObservationIgnored private var mayStillLeave = false
+    /// The last read found them in, with no leaving that could still arrive.
+    @ObservationIgnored private var isSurelyIn = false
+    /// Goes up when the pages that asked to leave went away.
+    @ObservationIgnored private var hidden = 0
     private let work = FriendPageWork()
 
     public init(door: any FriendStayDoor, words: any FriendContributing) {
@@ -124,7 +137,9 @@ public final class FriendStayModel {
 
     private func settle(_ chapter: FriendWholeChapter) {
         guard let standing = try? door.standing(in: chapter), let notes = try? door.notes() else { return }
-        if hasWish(in: chapter.reading, notes: notes, kind: .leave) {
+        mayStillLeave = hasWish(in: chapter.reading, notes: notes, kind: .leave)
+        isSurelyIn = !mayStillLeave && chapter.reading.writers[words.account]?.state == .open
+        if mayStillLeave {
             card = .notSettled
             if case .cameBack? = question?.kind { question = nil }
             return
@@ -134,7 +149,9 @@ public final class FriendStayModel {
         counted = photos(in: chapter)
         switch standing {
         case .cameBack: next = ask(chapter, .cameBack)
-        case .isLeaving, .hasLeft: card = !counted.isEmpty ? .photosLeft(counted.count) : wantsIn ? .notSettled : .leaving
+        case .isLeaving, .hasLeft:
+            // One that couldn't be read may still be there.
+            card = !counted.isEmpty ? .photosLeft(counted.count) : wantsIn || !allPhotosAreTold(chapter) ? .notSettled : .leaving
         case .mayPost, .needsStarter, .recordUnclear: break
         }
         // What the person is reading stays while it is still true.
@@ -164,6 +181,11 @@ public final class FriendStayModel {
         return Set(chapter.reading.photosToTakeOut(of: words.account, period: writing.period).names)
     }
 
+    private func allPhotosAreTold(_ chapter: FriendWholeChapter) -> Bool {
+        guard let writing = chapter.reading.writers[words.account] else { return true }
+        return chapter.reading.photosToTakeOut(of: words.account, period: writing.period).unclear.isEmpty
+    }
+
     private enum Asking { case leave, cameBack }
 
     private func ask(_ chapter: FriendWholeChapter, _ asking: Asking) -> Question {
@@ -172,8 +194,17 @@ public final class FriendStayModel {
         let mine = chapter.reading.entries.filter { $0.writer == words.account }
         return Question(
             kind: .leave(photos: photos.count, words: mine.count), photos: photos,
-            words: Dictionary(mine.map { ($0.name, $0.text) }, uniquingKeysWith: { first, _ in first })
+            words: Dictionary(mine.map { ($0.name, $0.text) }, uniquingKeysWith: { first, _ in first }),
+            mayDeleteWords: !mine.isEmpty || !allWordsAreRead(chapter)
         )
+    }
+
+    /// Whether no words of this person may be hidden among what can't be read.
+    private func allWordsAreRead(_ chapter: FriendWholeChapter) -> Bool {
+        !chapter.reading.unavailable.contains { (record: FriendChapterReading.Unavailable) in
+            guard record.creator == nil || record.creator == words.account else { return false }
+            return record.kind == .entry || record.kind == .unknown && record.reason == .notRead
+        }
     }
 
     // MARK: Leaving
@@ -184,7 +215,8 @@ public final class FriendStayModel {
         guard mayLeave else { return }
         await work.run {
             self.notice = nil
-            if let chapter = await self.lookAgain() { self.question = self.ask(chapter, .leave) }
+            let hidden = self.hidden
+            if let chapter = await self.lookAgain(), hidden == self.hidden { self.question = self.ask(chapter, .leave) }
         }
     }
 
@@ -204,14 +236,18 @@ public final class FriendStayModel {
         }
         await work.run {
             self.notice = nil
-            guard let chapter = await self.lookAgain(), self.card != nil else { return }
+            let hidden = self.hidden
+            guard let chapter = await self.lookAgain(), self.card != nil, hidden == self.hidden else { return }
             self.question = self.ask(chapter, .leave)
         }
     }
 
     /// The page or its list went away with the question whether to leave. The
     /// other one is asked again by the next read.
-    public func hideLeaving() { if case .leave? = question?.kind { question = nil } }
+    public func hideLeaving() {
+        hidden += 1
+        if case .leave? = question?.kind { question = nil }
+    }
 
     /// The question went away without an answer, or right before one is heard.
     public func hide(_ asked: Question) { if question == asked { question = nil } }
@@ -222,7 +258,7 @@ public final class FriendStayModel {
     public func cancel(_ asked: Question) -> Task<Void, Never>? {
         guard answered.insert(asked.id).inserted else { return nil }
         if question == asked { question = nil }
-        guard case .leave = asked.kind, card == .notSettled else { return nil }
+        guard case .leave = asked.kind, mayStillLeave else { return nil }
         return Task {
             await self.work.idle()
             await self.change(asked) { (chapter: FriendWholeChapter) in
@@ -255,12 +291,15 @@ public final class FriendStayModel {
             question = now
             return .changed
         }
+        // Words that can't be read may be theirs: nothing goes before all can.
+        if withWords, !allWordsAreRead(chapter) { return .changed }
         try door.forgetGoingIn()
         if withWords, !now.words.isEmpty {
             // First: whoever is out can't delete them any more.
             guard try await deleteWords(Set(now.words.keys), seen: chapter) else { return .notKnown(.asked, why: nil) }
             chapter = try await door.look()
         }
+        guard mayGo(chapter, asked, withWords: withWords) else { return .changed }
         // An older try may have come further than this device heard.
         let old = try door.notes().filter { $0.kind == .leave }
         for note in old {
@@ -271,9 +310,24 @@ public final class FriendStayModel {
             case .stillIn, .changed, .tidied, .back, .outdated: break
             }
         }
-        if !old.isEmpty { chapter = try await door.look() }
-        guard photos(in: chapter).isSubset(of: asked.photos) else { return .changed }
+        if !old.isEmpty {
+            chapter = try await door.look()
+            guard mayGo(chapter, asked, withWords: withWords) else { return .changed }
+        }
+        // What is added after this read makes the leaving fail.
+        isSurelyIn = false
         return try await door.leave(seen: chapter)
+    }
+
+    /// Nothing came in meanwhile that would go unasked, or stay for good
+    /// though it was to go. Otherwise it asks again.
+    private func mayGo(_ chapter: FriendWholeChapter, _ asked: Question, withWords: Bool) -> Bool {
+        let now = ask(chapter, .leave)
+        guard now.photos.isSubset(of: asked.photos), !withWords || now.words.isEmpty else {
+            question = now
+            return false
+        }
+        return !withWords || allWordsAreRead(chapter)
     }
 
     /// - Returns: false if some may still be there. Then nobody leaves yet.
@@ -359,11 +413,9 @@ public final class FriendStayModel {
             } catch FriendReadFailure.notThere { await self.isGone() } catch { why = FriendPeopleModel.notice(error) }
             self.words.writing.setDeletion(nil, in: zone)
             guard !self.hasLeft, !self.work.isClosed else { return }
-            let asksAgain = self.question
             if let now = await self.lookAgain() {
                 self.words.writing.tellPages(gone: asked.photos.subtracting(now.reading.names))
             }
-            if let asksAgain { self.question = asksAgain }
             // The card says that already.
             self.notice = isOpenEnd && self.card != nil ? nil : why
             for page in self.pages.compactMap(\.model) { await page.refresh() }
@@ -403,10 +455,13 @@ public final class FriendStayModel {
 
     /// iCloud has no such chapter for this person any more. After a wish to
     /// leave that is what they wanted, and nothing more is said.
+    ///
+    /// If they were surely in after that wish, somebody else ended it.
     func endsLeaving() async -> Bool {
         let left = ((try? door.notes()) ?? []).filter { $0.kind == .leave }
         guard !left.isEmpty else { return false }
         for note in left { _ = await door.finish(note) }
+        guard !isSurelyIn else { return false }
         isOut()
         return true
     }

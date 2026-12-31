@@ -21,6 +21,7 @@ struct FriendPeopleButton: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let people = model.people {
                         FriendPeopleCards(people: people)
+                        if people.needsNewerSystem, model.listFailed { listNotice }
                         FriendPeopleList(
                             people: people, list: model.list, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16
                         )
@@ -43,7 +44,7 @@ struct FriendPeopleButton: View {
             }
             .frame(width: 360, height: min(max(height, 160), 560))
             .background(Paper.raised)
-            .task { if let people = model.people, !people.needsNewerSystem { await people.refresh() } }
+            .task { if model.people != nil { await model.loadPeople() } }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("friends.people.list")
         }

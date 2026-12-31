@@ -50,8 +50,12 @@ final class FriendStayModelTests: FriendPeopleTestCase {
 
     private func rest() async throws { try await wait(until: "it has done its work") { !self.stay.isWorking && !self.page.isReading } }
 
-    private func write(_ text: String) async throws {
-        let sender = FriendSender(zone: zone(anna), account: anna, journal: notes, writing: mine, source: guest, sink: guest)
+    /// - Parameter elsewhere: on another device of hers.
+    private func write(_ text: String, elsewhere: Bool = false) async throws {
+        let cloud = elsewhere ? FriendTestCloud(server, me: anna) : guest!
+        let sender = FriendSender(
+            zone: zone(anna), account: anna, journal: elsewhere ? journal(anna, "elsewhere") : notes, writing: mine, source: cloud, sink: cloud
+        )
         let outcome = try await sender.post(FriendPost(photos: [], words: [.init(writingID: UUID().uuidString, text: text, target: .newInChapter)]), seen: try await sender.read())
         guard case .added = outcome else { return XCTFail("\(outcome)") }
     }
@@ -134,6 +138,120 @@ final class FriendStayModelTests: FriendPeopleTestCase {
         XCTAssertEqual(photos(of: anna), 2)
         XCTAssertEqual(stay.question?.kind, .leave(photos: 2, words: 0))
         XCTAssertNil(stay.notice)
+    }
+
+    /// Whoever is out can't delete them any more.
+    func testWordsWrittenWhileTheOthersAreDeletedKeepHerIn() async throws {
+        try await write("Hello")
+        try await openPage()
+        let question = try await asked()
+        var isWritten = false
+        guest.meanwhile = {
+            guard !isWritten else { return }
+            isWritten = true
+            do { try await self.write("Late", elsewhere: true) } catch { XCTFail("\(error)") }
+        }
+        await stay.leave(question, withWords: true)?.value
+        XCTAssertEqual(texts, ["Late"])
+        XCTAssertFalse(stay.hasLeft)
+        XCTAssertEqual(state(anna), .open)
+        let again = try XCTUnwrap(stay.question)
+        XCTAssertEqual(again.kind, .leave(photos: 0, words: 1))
+        await stay.leave(again, withWords: true)?.value
+        XCTAssertEqual(texts, [])
+        XCTAssertTrue(stay.hasLeft)
+    }
+
+    /// Words that couldn't be read this time may be hers.
+    func testNobodyLeavesWithoutWordsThatWereNotRead() async throws {
+        for hasOthers in [true, false] {
+            for namesNobody in [true, false] {
+                try await tearDown()
+                try await setUp()
+                try await write("Hello")
+                let unread = try XCTUnwrap(server.contents.values.first { $0.record.type == "Memory" }).record.name
+                if hasOthers { try await write("Read") }
+                guest.unread = [unread]
+                guest.unreadHaveNoCreator = namesNobody
+                try await openPage()
+                let question = try await asked()
+                XCTAssertTrue(question.mayDeleteWords)
+                await stay.leave(question, withWords: true)?.value
+                XCTAssertFalse(stay.hasLeft)
+                XCTAssertEqual(stay.notice, .failed)
+                XCTAssertEqual(texts.count, hasOthers ? 2 : 1, "Nothing goes before all can")
+                guest.unread = []
+                await stay.leave(try await asked(), withWords: true)?.value
+                XCTAssertTrue(stay.hasLeft)
+                XCTAssertEqual(texts, [])
+            }
+        }
+    }
+
+    /// She answers it while the chapter is still being read again.
+    func testAnAnsweredQuestionDoesNotComeBack() async throws {
+        try await post(anna, photos: 1)
+        try await openPage()
+        let question = try await asked()
+        try await post(anna, photos: 1)
+        var again: FriendStayModel.Question?
+        guest.onPage = {
+            guard again == nil, let now = self.stay.question else { return }
+            again = now
+            self.stay.cancel(now)
+        }
+        await stay.leave(question, withWords: false)?.value
+        XCTAssertNotNil(again)
+        XCTAssertNil(stay.question)
+        XCTAssertFalse(stay.hasLeft)
+    }
+
+    /// The page went away while the question was still being read.
+    func testAQuestionForAPageThatIsGoneIsNotKept() async throws {
+        try await post(anna, photos: 1)
+        try await openPage()
+        guest.onPage = { self.stay.hideLeaving() }
+        await stay.askToLeave()
+        XCTAssertNil(stay.question)
+    }
+
+    /// Her wish can't land any more, so a chapter that is gone wasn't left.
+    func testAnOldWishDoesNotExplainWhyAChapterIsGone() async throws {
+        try await post(anna, photos: 1)
+        try await openPage()
+        let question = try await asked()
+        guest.deliveries = [.never]
+        guest.meanwhile = { [server] in server!.isReachable = false }
+        await stay.leave(question, withWords: false)?.value
+        guest.meanwhile = {}
+        server.isReachable = true
+        try await write("Still here", elsewhere: true)
+        await page.refresh()
+        XCTAssertNil(stay.card)
+        server.stop()
+        await page.refresh()
+        XCTAssertTrue(page.isGone)
+        XCTAssertFalse(page.isEndedHere || stay.hasLeft)
+    }
+
+    /// Photos that couldn't be read may still be there.
+    func testNobodyIsToldThatAllPhotosAreGoneWhenOneWasNotRead() async throws {
+        try await post(anna, photos: 1)
+        try await openPage()
+        let question = try await asked()
+        guest.deliveries = [.now, .never]
+        var count = 0
+        guest.meanwhile = { [server] in
+            count += 1
+            if count == 2 { server!.isReachable = false }
+        }
+        await stay.leave(question, withWords: false)?.value
+        guest.meanwhile = {}
+        server.isReachable = true
+        guest.unread = Set(server.contents.values.map(\.record).filter { $0.type == "PreviewAsset" }.map(\.name))
+        guest.unreadHaveNoCreator = true
+        await page.refresh()
+        XCTAssertEqual(stay.card, .notSettled)
     }
 
     func testCancelSendsNothing() async throws {

@@ -46,7 +46,7 @@ struct FriendPeopleSheet: View {
         .presentationDetents([.fraction(0.62), .large], selection: $detent)
         .friendPeopleQuestion(model.people)
         .friendStayQuestion(model, isHere: true)
-        .task { if let people = model.people, !people.needsNewerSystem { await people.refresh() } }
+        .task { if model.people != nil { await model.loadPeople() } }
         // One that came after the sheet had closed is old.
         .onAppear { model.people?.cancelQuestion() }
         .accessibilityElement(children: .contain)

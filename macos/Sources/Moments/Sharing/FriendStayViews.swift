@@ -24,9 +24,9 @@ extension FriendWords {
                     table: "Friends"
                 )
             )
-        case .leave(let photos, let words):
+        case .leave(let photos, _):
             return (
-                String(localized: "Leave “\(title)”?", table: "Friends"), leaving(photos: photos, keepsWords: words > 0 && !withWords)
+                String(localized: "Leave “\(title)”?", table: "Friends"), leaving(photos: photos, keepsWords: question.mayDeleteWords && !withWords)
             )
         }
     }
@@ -87,15 +87,18 @@ struct FriendStayQuestion: View {
                     .accessibilityIdentifier("friends.stay.detail")
             }
             .fixedSize(horizontal: false, vertical: true)
-            if case .leave(_, let count) = question.kind, count > 0 {
+            if case .leave(_, let count) = question.kind, question.mayDeleteWords {
                 Toggle(isOn: $withWords) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Also delete my words", tableName: "Friends")
                             .font(textFont)
                             .foregroundStyle(Paper.ink)
-                        Text("\(count) texts (short)", tableName: "Friends")
-                            .font(detailFont.monospacedDigit())
-                            .foregroundStyle(Paper.muted)
+                        // Not the ones that couldn't be read.
+                        if count > 0 {
+                            Text("\(count) texts (short)", tableName: "Friends")
+                                .font(detailFont.monospacedDigit())
+                                .foregroundStyle(Paper.muted)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
