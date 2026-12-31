@@ -125,6 +125,23 @@ final class FriendStartFlowTests: XCTestCase {
         XCTAssertEqual(try journal.contents().actions, [])
     }
 
+    /// As somebody clicks who is quicker than the task that showed the page.
+    func testAPageThatShowsTakesAClickAtOnce() async throws {
+        let flow = flow()
+        let opening = Task { await flow.begin() }
+        try await wait(until: "photos can be chosen") { flow.page == .choose }
+        XCTAssertTrue(flow.mayGoOn)
+        await flow.next()
+        XCTAssertEqual(flow.page, .confirm)
+        flow.back()
+        let going = Task { await flow.next() }
+        try await wait(until: "the confirmation shows") { flow.page == .confirm }
+        flow.back()
+        XCTAssertEqual(flow.page, .choose)
+        await opening.value
+        await going.value
+    }
+
     func testNothingIsOfferedBeforeTheyAnswered() async {
         (mustAsk, history) = (true, .no)
         for allMine in [false, true] {

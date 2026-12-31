@@ -38,8 +38,8 @@ final class FriendReadingModelTests: XCTestCase {
     }
 
     /// They may come after the chapter.
-    private func namesCome(to model: FriendReadingModel) async {
-        for _ in 0 ..< 200 where model.page?.starter == .unknown { try? await Task.sleep(for: .milliseconds(5)) }
+    private func namesCome(to model: FriendReadingModel) async throws {
+        try await wait(until: "the names are there") { model.page?.starter != .unknown }
     }
 
     private func chapter(_ title: String? = "Kyoto", photos: Int = 1, isRead: Bool = true) -> FriendChapterReading {
@@ -55,7 +55,7 @@ final class FriendReadingModelTests: XCTestCase {
         return FriendChapterReading(records: records, zoneName: zone.zoneName, me: "_anna", starter: "_bea")
     }
 
-    func testBeforeTheFirstReadOnlyTheCardIsKnown() async {
+    func testBeforeTheFirstReadOnlyTheCardIsKnown() async throws {
         let model = model()
         XCTAssertEqual(model.title, "Card")
         XCTAssertNil(model.page)
@@ -63,7 +63,7 @@ final class FriendReadingModelTests: XCTestCase {
         answer = .success(chapter())
         await model.refresh()
         XCTAssertEqual(model.title, "Kyoto")
-        await namesCome(to: model)
+        try await namesCome(to: model)
         XCTAssertEqual(model.page?.starter, .named("Bea"))
         XCTAssertNil(model.note)
         XCTAssertFalse(model.isReading)
@@ -95,7 +95,7 @@ final class FriendReadingModelTests: XCTestCase {
         let first = model()
         answer = .success(chapter())
         await first.refresh()
-        await namesCome(to: first)
+        try await namesCome(to: first)
         first.close()
         let again = model(earlier: try XCTUnwrap(first.seen))
         XCTAssertEqual(again.title, "Kyoto")
@@ -166,13 +166,14 @@ final class FriendReadingModelTests: XCTestCase {
     }
 
     /// The request for the names may hang long after the chapter is here.
-    func testNamesThatDoNotComeHoldNothingUp() async {
+    func testNamesThatDoNotComeHoldNothingUp() async throws {
         var isStuck = true
+        let limit = ContinuousClock.now + .seconds(10)
         let read = chapter()
         let tools = FriendReadingTools(
             read: { read },
             names: {
-                while isStuck, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                while isStuck, !Task.isCancelled, ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(5)) }
                 return ["_bea": "Bea"]
             },
             picture: { _ in nil }, keepOnly: { _ in }, close: {}
@@ -182,7 +183,7 @@ final class FriendReadingModelTests: XCTestCase {
         XCTAssertEqual(model.page?.starter, .unknown, "The chapter waits for the names")
         XCTAssertFalse(model.isReading)
         isStuck = false
-        await namesCome(to: model)
+        try await namesCome(to: model)
         XCTAssertEqual(model.page?.starter, .named("Bea"))
         // Closed while they are still missing: what was read stays, no name arrives.
         isStuck = true

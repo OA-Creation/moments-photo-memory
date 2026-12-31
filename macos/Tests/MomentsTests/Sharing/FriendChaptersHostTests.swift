@@ -103,7 +103,7 @@ final class FriendChaptersHostTests: XCTestCase {
         let page = try XCTUnwrap(host.join)
         page.text = "https://www.icloud.com/share/0a1B"
         let tap = Task { await page.ask() }
-        while !page.isWaiting { await Task.yield() }
+        try await wait(until: "the request is under way") { page.isWaiting }
         // As a swipe down does it, by the sheet's binding.
         host.join = nil
         await tap.value

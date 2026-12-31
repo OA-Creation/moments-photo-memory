@@ -156,11 +156,11 @@ final class FriendStartingTests: XCTestCase {
         let photo: MediaItem = add("a", nil)
         starting.open("c", name: "C", photos: [photo], container: container, sharing: nil)
         let flow: FriendStartFlow = try XCTUnwrap(starting.start)
-        while flow.page != .choose { await Task.yield() }
+        try await wait(until: "photos can be chosen") { flow.page == .choose }
         await flow.next()
         XCTAssertEqual(flow.page, .confirm)
         let tap = Task { await flow.create() }
-        while flow.page != .sending { await Task.yield() }
+        try await wait(until: "it is being sent") { flow.page == .sending }
         // As the system closes it, by the sheet's binding.
         starting.start = nil
         await tap.value

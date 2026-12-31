@@ -381,11 +381,15 @@ public final class FriendStartFlow: Identifiable {
     /// One thing at a time, in a task of its own, so that `cancel` can stop it.
     private func run(_ work: @escaping @MainActor () async -> Void) async {
         guard !isClosed, running == nil else { return }
-        let task = Task { await work() }
+        // It ends together with the page that `work` shows last: a click on
+        // that page may come before whoever waits here goes on.
+        let task = Task {
+            await work()
+            running = nil
+            isWorking = false
+        }
         running = task
         isWorking = true
         await task.value
-        running = nil
-        isWorking = false
     }
 }
