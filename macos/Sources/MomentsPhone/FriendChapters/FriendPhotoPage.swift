@@ -43,7 +43,8 @@ struct FriendPhotoPage: View {
         }
         .friendWriting(model, isOverPhoto: true)
         // The page may go while the field is over it.
-        .onDisappear { if model.writing?.editor?.isOverPhoto == true { model.writing?.closeEditor() } }
+        .onAppear { model.writing?.photoOpened() }
+        .onDisappear { model.writing?.photoClosed() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.photo")
     }
@@ -107,13 +108,13 @@ private struct FriendPhotoWithWords: View {
                 ForEach(photo.words) { (words: FriendChapterPage.Words) in
                     FriendWordsRow(
                         words: words, faceSide: 32, nameFont: .footnote,
-                        onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words, isOverPhoto: true) } : nil
+                        onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
                     )
                     .padding(.horizontal, PhoneMetrics.screenInset)
                 }
                 if let writing = model.writing, let id = photo.photo {
                     ForEach(writing.unsent(at: id)) { (words: FriendWritingModel.Unsent) in
-                        FriendUnsentRow(words: words, writing: writing, faceSide: 32, nameFont: .footnote, isOverPhoto: true)
+                        FriendUnsentRow(words: words, writing: writing, faceSide: 32, nameFont: .footnote)
                             .padding(.horizontal, PhoneMetrics.screenInset)
                     }
                 }
@@ -137,14 +138,14 @@ private struct FriendPhotoWithWords: View {
     private func buttons(_ writing: FriendWritingModel) -> some View {
         HStack(alignment: .top, spacing: 0) {
             if writing.mayWrite, let id = photo.photo {
-                button(FriendWords.write, symbol: "pencil", id: "friends.photo.write") { writing.write(at: id, isOverPhoto: true) }
+                button(FriendWords.write, symbol: "pencil", id: "friends.photo.write") { writing.write(at: id) }
             }
             if photo.addedBy == .me {
                 button(String(localized: "Remove"), symbol: "trash", id: "friends.photo.remove") { asksToRemove = true }
                     .disabled(!writing.mayTakeOut(photo))
             }
         }
-        .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(photo.id, isOverPhoto: true) }
+        .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(photo.id) }
     }
 
     private func button(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {

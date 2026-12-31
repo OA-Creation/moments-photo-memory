@@ -58,7 +58,8 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
         }
         .friendWriting(model, isOverPhoto: true)
         // The page may go while the field is over it.
-        .onDisappear { if model.writing?.editor?.isOverPhoto == true { model.writing?.closeEditor() } }
+        .onAppear { model.writing?.photoOpened() }
+        .onDisappear { model.writing?.photoClosed() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.photo")
     }
@@ -98,34 +99,31 @@ struct FriendPhotoSheet: View { // design-allow: sheet-shell the approved m12 ha
                     ForEach(shown?.words ?? []) { (words: FriendChapterPage.Words) in
                         FriendWordsRow(
                             words: words, faceSide: 28, nameFont: .caption,
-                            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words, isOverPhoto: true) } : nil
+                            onEdit: model.writing?.mayEdit(words) == true ? { model.writing?.edit(words) } : nil
                         )
                     }
                     if let writing = model.writing, let id = shown?.photo {
                         ForEach(writing.unsent(at: id)) { (words: FriendWritingModel.Unsent) in
-                            FriendUnsentRow(words: words, writing: writing, faceSide: 28, nameFont: .caption, isOverPhoto: true)
+                            FriendUnsentRow(words: words, writing: writing, faceSide: 28, nameFont: .caption)
+                        }
+                        if writing.mayWrite {
+                            FriendWordsInlineField(writing: writing, photo: id, starter: model.page?.starter, isFocused: $isTyping)
+                                .id(id)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let writing = model.writing, let shown { actions(writing, shown) }
+            if let writing = model.writing, let shown, shown.addedBy == .me { remove(writing, shown) }
         }
         .padding(20)
     }
 
-    @ViewBuilder
-    private func actions(_ writing: FriendWritingModel, _ shown: FriendChapterPage.Photo) -> some View {
-        if writing.mayWrite, let id = shown.photo {
-            FriendWordsInlineField(writing: writing, photo: id, starter: model.page?.starter, isFocused: $isTyping)
-                .id(shown.id)
-        }
-        if shown.addedBy == .me {
-            Button(String(localized: "Remove…")) { asksToRemove = true }
-                .disabled(!writing.mayTakeOut(shown))
-                .accessibilityIdentifier("friends.photo.remove")
-                .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(shown.id, isOverPhoto: true) }
-        }
+    private func remove(_ writing: FriendWritingModel, _ shown: FriendChapterPage.Photo) -> some View {
+        Button { asksToRemove = true } label: { Label(String(localized: "Remove…"), systemImage: "trash") }
+            .disabled(!writing.mayTakeOut(shown))
+            .accessibilityIdentifier("friends.photo.remove")
+            .friendRemoveQuestion(isAsked: $asksToRemove) { writing.takeOut(shown.id) }
     }
 }
 

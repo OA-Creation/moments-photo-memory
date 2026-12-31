@@ -338,6 +338,157 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(texts(model), ["No room"])
     }
 
+    // MARK: One piece of writing in two places
+
+    /// Words that surely weren't added, and iCloud can be reached again.
+    private func notAdded(_ text: String, in model: FriendReadingModel) async throws -> FriendWritingModel.Unsent {
+        server.isReachable = false
+        try await write(text, in: model, at: photo)
+        server.isReachable = true
+        return try XCTUnwrap(model.writing?.unsent.first)
+    }
+
+    func testThePencilWhileATryIsRunningAddsNothingTwice() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let words = try await notAdded("Later", in: model)
+        async let again: Void = writing.tryAgain(words)
+        await Task.yield()
+        writing.open(words)
+        await again
+        await writing.editor?.send()?.value
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Later"])
+    }
+
+    func testTwoTriesAtTheSameTimeAddThemOnce() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let words = try await notAdded("Later", in: model)
+        async let one: Void = writing.tryAgain(words)
+        async let two: Void = writing.tryAgain(words)
+        _ = await (one, two)
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Later"])
+    }
+
+    /// The field beside a photo on the Mac.
+    func testWordsInAFieldThatStaysAreNotOfferedASecondTime() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        server.isStorageFull = true
+        let field = writing.newWords(at: photo)
+        field.text = "Big"
+        await field.send()?.value
+        await rest(model)
+        guard case .full = field.stage else { return XCTFail("\(field.stage)") }
+        XCTAssertEqual(writing.unsent, [], "They stand in the field")
+        server.isStorageFull = false
+        XCTAssertTrue(field.mayCheck)
+        await field.check()
+        XCTAssertEqual(field.stage, .full(.notAdded))
+        await field.send()?.value
+        await rest(model)
+        XCTAssertTrue(field.isDone)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Big"])
+    }
+
+    func testAFieldLeftWhileSendingComesBackEmpty() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo)
+        field.text = "Once"
+        let sending = field.send()
+        field.leave()
+        let next = writing.newWords(at: photo)
+        XCTAssertEqual(next.text, "", "The same words stand in two fields")
+        await sending?.value
+        await rest(model)
+        if let words = writing.unsent.first { await writing.tryAgain(words) }
+        await next.send()?.value
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["Once"])
+    }
+
+    /// The next photo came while the words were on their way.
+    func testAFieldThatOnlyMakesRoomLetsItsWordsGoOn() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        let field = writing.newWords(at: photo)
+        field.text = "On their way"
+        let sending = field.send()
+        field.leave(stopsSending: false)
+        await sending?.value
+        await rest(model)
+        XCTAssertEqual(texts(model), ["On their way"])
+        XCTAssertEqual(writing.unsent, [])
+    }
+
+    /// Begun over a photo that is closed by now: the page still asks, and
+    /// nothing on it is dead.
+    func testATryThatNeedsAnAnswerShowsWhereThePersonIsNow() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.photoOpened()
+        let words = try await notAdded("Later", in: model)
+        server.isStorageFull = true
+        cloud.meanwhile = { writing.photoClosed() }
+        await writing.tryAgain(words)
+        XCTAssertFalse(writing.isPhotoOpen)
+        XCTAssertNotNil(writing.editor)
+        writing.closeEditor()
+        XCTAssertEqual(writing.unsent.map(\.text), ["Later"])
+        writing.write(at: nil)
+        XCTAssertNotNil(writing.editor)
+        // Another field opened while the words were on their way.
+        writing.closeEditor()
+        server.isStorageFull = false
+        await writing.check(try XCTUnwrap(writing.unsent.first))
+        server.isStorageFull = true
+        cloud.meanwhile = { writing.write(at: nil) }
+        await writing.tryAgain(try XCTUnwrap(writing.unsent.first))
+        await rest(model)
+        XCTAssertNil(writing.editor?.photo)
+        XCTAssertEqual(writing.unsent.map(\.text), ["Later"], "They wait in their row")
+        XCTAssertFalse(writing.isBusy(try XCTUnwrap(writing.unsent.first)))
+    }
+
+    func testADraftBehindWordsThatWereAddedIsOfferedAgain() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        try await write("Later", in: model, at: photo)
+        let entry = try XCTUnwrap(try kept().first)
+        try sender(anna).writing.keepDraft("Much more", id: entry.id, place: try XCTUnwrap(entry.submissions.last?.place))
+        writing.write(at: photo)
+        XCTAssertEqual(writing.editor?.text, "Much more")
+        await writing.editor?.send()?.value
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(Set(there), ["Later", "Much more"])
+        XCTAssertNil(try kept().first { $0.draft != nil })
+    }
+
+    /// An input method finishes a word after the button was pressed.
+    func testALastCorrectionStaysWhenTheAnswerIsLost() async throws {
+        let model = await open(), writing = try XCTUnwrap(model.writing)
+        writing.write(at: photo)
+        let editor = try XCTUnwrap(writing.editor)
+        editor.text = "See you tomorow"
+        cloud.deliveries = [.answerLost]
+        cloud.beforeSend = { [server] in
+            editor.text = "See you tomorrow"
+            server?.isReachable = true
+        }
+        cloud.meanwhile = { [server] in server?.isReachable = false }
+        await editor.send()?.value
+        await rest(model)
+        cloud.beforeSend = {}
+        cloud.meanwhile = {}
+        XCTAssertEqual(writing.unsent.map(\.state), [.unanswered])
+        XCTAssertTrue(try kept().contains { $0.draft?.text == "See you tomorrow" }, "The correction is gone")
+        server.isReachable = true
+        await writing.check(try XCTUnwrap(writing.unsent.first))
+        writing.edit(try mine(model))
+        XCTAssertEqual(writing.editor?.text, "See you tomorrow")
+    }
+
     // MARK: Changing one's own words
 
     func testAChangeReplacesThemAndKeepsBothVersionsHere() async throws {

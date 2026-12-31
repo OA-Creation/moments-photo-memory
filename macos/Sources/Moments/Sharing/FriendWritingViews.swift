@@ -14,7 +14,7 @@ extension FriendWords {
     static func title(_ editor: FriendWordsEditor) -> String {
         switch editor.stage {
         case .compare: String(localized: "These words were changed elsewhere", table: "Friends")
-        case .full(mayTryAgain: true): String(localized: "Not added", table: "Friends")
+        case .full(.notAdded): String(localized: "Not added", table: "Friends")
         case .writing, .sending, .full: editor.record == nil ? write : String(localized: "Edit")
         }
     }
@@ -37,8 +37,8 @@ extension FriendWritingModel {
     /// The field in a sheet, over the page or over an open photo.
     func sheet(isOverPhoto: Bool) -> Binding<FriendWordsEditor?> {
         Binding(
-            get: { self.editor.flatMap { (editor: FriendWordsEditor) in editor.isOverPhoto == isOverPhoto ? editor : nil } },
-            set: { (shown: FriendWordsEditor?) in if shown == nil { self.closeEditor() } }
+            get: { self.isPhotoOpen == isOverPhoto ? self.editor : nil },
+            set: { (shown: FriendWordsEditor?) in if shown == nil, self.isPhotoOpen == isOverPhoto { self.closeEditor() } }
         )
     }
 }
@@ -73,14 +73,13 @@ struct FriendUnsentRow: View {
     let writing: FriendWritingModel
     let faceSide: CGFloat
     let nameFont: Font
-    var isOverPhoto = false
     @State private var isRunning = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             FriendWordsRow(
                 words: FriendChapterPage.Words(id: words.id, writer: .me, text: words.text), faceSide: faceSide, nameFont: nameFont,
-                onEdit: words.state == .unanswered ? nil : { writing.open(words, isOverPhoto: isOverPhoto) }
+                onEdit: words.state == .unanswered || writing.isBusy(words) ? nil : { writing.open(words) }
             )
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { status.fixedSize(); action }
@@ -105,7 +104,7 @@ struct FriendUnsentRow: View {
         if words.state == .unanswered {
             button(FriendWords.check, id: "friends.unsent.check") { await writing.check(words) }
         } else if writing.mayTryAgain(words) {
-            button(FriendWords.tryAgain, id: "friends.unsent.again") { await writing.tryAgain(words, isOverPhoto: isOverPhoto) }
+            button(FriendWords.tryAgain, id: "friends.unsent.again") { await writing.tryAgain(words) }
         }
     }
 
@@ -128,8 +127,8 @@ struct FriendUnsentRow: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isRunning ? 0.45 : 1)
-        .disabled(isRunning)
+        .opacity(isRunning || writing.isBusy(words) ? 0.45 : 1)
+        .disabled(isRunning || writing.isBusy(words))
         .accessibilityIdentifier(id)
     }
 }
@@ -168,13 +167,13 @@ struct FriendWordsFootnote: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if case .full(let mayTryAgain) = editor.stage {
+            if case .full(let state) = editor.stage {
                 if let starter {
                     Text("\(starter)’s iCloud is full", tableName: "Friends")
                         .foregroundStyle(Paper.ink)
                     Text("You can add more once \(starter) has made space.", tableName: "Friends")
                 }
-                Text(verbatim: FriendWords.notAdded(mayTryAgain ? .notAdded : .unanswered))
+                Text(verbatim: FriendWords.notAdded(state))
             } else {
                 if editor.isNotKept {
                     Text(verbatim: String(localized: "Moments couldn’t save this, so it wasn’t sent.", table: "Recent"))
@@ -273,12 +272,12 @@ private struct FriendTakeOutTrouble: ViewModifier {
     let isOverPhoto: Bool
 
     func body(content: Content) -> some View {
-        let trouble: FriendWritingModel.Trouble? = writing?.trouble.flatMap { $0.isOverPhoto == isOverPhoto ? $0 : nil }
+        let trouble: FriendWritingModel.Trouble? = writing?.isPhotoOpen == isOverPhoto ? writing?.trouble : nil
         let words = FriendWords.notice(Self.isOffline(trouble?.why) ? .offline : .failed)
-        let isShown = Binding<Bool>(get: { trouble != nil }, set: { (shown: Bool) in if !shown { writing?.trouble = nil } })
+        let isShown = Binding<Bool>(get: { trouble != nil }, set: { (shown: Bool) in if !shown, writing?.isPhotoOpen == isOverPhoto { writing?.trouble = nil } })
         content.alert(Text(verbatim: words.title), isPresented: isShown, presenting: trouble) { (trouble: FriendWritingModel.Trouble) in
             Button("Cancel", role: .cancel) {}
-            Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name, isOverPhoto: isOverPhoto) }
+            Button(FriendWords.tryAgain) { writing?.takeOut(trouble.name) }
         } message: { (_: FriendWritingModel.Trouble) in
             if let detail = words.detail { Text(verbatim: detail) }
         }

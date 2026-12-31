@@ -5,11 +5,11 @@ extension View {
     /// The field for words, and what couldn't be taken out, over the page of
     /// a chapter or over an open photo.
     func friendWriting(_ model: FriendReadingModel, isOverPhoto: Bool) -> some View {
-        modifier(FriendWriting(model: model, isOverPhoto: isOverPhoto))
+        modifier(FriendWritingSheets(model: model, isOverPhoto: isOverPhoto))
     }
 }
 
-private struct FriendWriting: ViewModifier {
+private struct FriendWritingSheets: ViewModifier {
     let model: FriendReadingModel
     let isOverPhoto: Bool
 
@@ -77,7 +77,6 @@ struct FriendWordsSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Paper.accent)
                 .accessibilityIdentifier("friends.compare.useMine")
-        case .full(mayTryAgain: false): EmptyView()
         case .writing, .sending, .full:
             FriendSendButton(editor: editor)
         }
@@ -89,12 +88,19 @@ struct FriendSendButton: View {
     let editor: FriendWordsEditor
 
     var body: some View {
-        Button(title) { editor.send() }
-            .buttonStyle(.borderedProminent)
-            .tint(Paper.accent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!editor.maySend)
-            .accessibilityIdentifier("friends.write.send")
+        if editor.mayCheck {
+            Button(FriendWords.check) { Task { await editor.check() } }
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
+                .accessibilityIdentifier("friends.write.check")
+        } else {
+            Button(title) { editor.send() }
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!editor.maySend)
+                .accessibilityIdentifier("friends.write.send")
+        }
     }
 
     private var title: String {
@@ -130,20 +136,18 @@ struct FriendWordsInlineField: View {
                         }
                     }
                 FriendWordsFootnote(editor: editor, starter: starter.flatMap(FriendWords.starterName), font: .caption)
-                HStack {
-                    Spacer(minLength: 0)
-                    FriendSendButton(editor: editor)
-                }
+                FriendSendButton(editor: editor)
             }
         }
-        .onAppear { if editor == nil { editor = writing.newWords(at: photo, isOverPhoto: true) } }
+        .onAppear { if editor == nil { editor = writing.newWords(at: photo) } }
         .onDisappear {
-            editor?.leave()
+            // The next photo came: what is on its way goes on.
+            editor?.leave(stopsSending: false)
             editor = nil
         }
         // Added, or shown above as not added: the field is for the next words.
         .onChange(of: editor?.isDone) { (_: Bool?, isDone: Bool?) in
-            if isDone == true { editor = writing.newWords(at: photo, isOverPhoto: true) }
+            if isDone == true { editor = writing.newWords(at: photo) }
         }
     }
 }

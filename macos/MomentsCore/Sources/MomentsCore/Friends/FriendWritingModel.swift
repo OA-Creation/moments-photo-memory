@@ -65,7 +65,6 @@ public final class FriendWritingModel {
         /// The photo or the words.
         public let name: String
         public let why: FriendSendTrouble?
-        public let isOverPhoto: Bool
     }
 
     /// Oldest first.
@@ -76,6 +75,12 @@ public final class FriendWritingModel {
     public private(set) var editor: FriendWordsEditor?
     public private(set) var isWorking = false
     public var trouble: Trouble?
+    /// One photo is open over the page. The field and `trouble` show there,
+    /// also when they came of something begun before.
+    public private(set) var isPhotoOpen = false
+    /// Fields that aren't over, also those whose words are on their way. One
+    /// piece of writing is never in two of them, or it could be added twice.
+    private var fields: [FriendWordsEditor] = []
     /// Being taken out just now.
     private var takingOut: Set<String> = []
     /// Words of this person reached the chapter while their photo went.
@@ -108,6 +113,19 @@ public final class FriendWritingModel {
         guard isGone(photo) else { return nil }
         if unsent.contains(where: { $0.photo == photo && $0.state != .unanswered }) { return false }
         return landedWithoutPhoto.contains(photo) ? true : nil
+    }
+
+    /// In a field, or on their way: nothing else may be done with them.
+    public func isBusy(_ words: Unsent) -> Bool { isInField(words.id) }
+
+    private func isInField(_ id: String) -> Bool { fields.contains { $0.entryID == id } }
+
+    public func photoOpened() { isPhotoOpen = true }
+
+    /// A field over it closes, too.
+    public func photoClosed() {
+        closeEditor()
+        isPhotoOpen = false
     }
 
     func isGone(_ photo: FriendPhotoID) -> Bool { page?.reading?.state(of: photo) == .removed }
@@ -147,7 +165,8 @@ public final class FriendWritingModel {
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
         var found: [Unsent] = []
-        for entry in contents.entries.reversed() {
+        // Those in a field on the page are seen there.
+        for entry in contents.entries.reversed() where !fields.contains(where: { $0.isInline && $0.entryID == entry.id }) {
             guard let shown = unsent(entry, open: open, in: reading) else { continue }
             if settled(shown, entry, in: reading) { continue }
             found.append(shown)
@@ -169,7 +188,7 @@ public final class FriendWritingModel {
         if let last, last.outcome == .notKnown, open.contains(last.id) {
             return last.isBrought == true ? nil : words(.unanswered, last.text, last.place, last.record, last.replacing)
         }
-        let isOpenEnd = last.map { $0.outcome != .added && $0.isBrought != true && $0.isSetAside != true } ?? false
+        let isOpenEnd = Self.isOpenEnd(last)
         let state: Unsent.State = last?.outcome == .notKnown ? .notThere : .notAdded
         if let draft = entry.draft {
             // A draft waits in its field, unless there is none any more.
@@ -178,6 +197,11 @@ public final class FriendWritingModel {
         }
         guard isOpenEnd, let last else { return nil }
         return words(state, last.text, last.place, last.record, last.replacing)
+    }
+
+    /// Sent, not there, and the person hasn't decided about it.
+    private static func isOpenEnd(_ last: MyWriting.Submission?) -> Bool {
+        last.map { $0.outcome != .added && $0.isBrought != true && $0.isSetAside != true } ?? false
     }
 
     private func hasField(_ draft: MyWriting.Draft, in reading: FriendChapterReading?) -> Bool {
@@ -237,49 +261,62 @@ public final class FriendWritingModel {
 
     /// New words under a photo, or about the whole chapter: goes on with what
     /// was typed there and never added.
-    public func write(at photo: FriendPhotoID?, isOverPhoto: Bool = false) {
-        open(newWords(at: photo, isOverPhoto: isOverPhoto))
+    public func write(at photo: FriendPhotoID?) {
+        guard editor == nil else { return }
+        open(field(at: photo, isInline: false))
     }
 
-    /// For a field that stands on the page itself.
-    public func newWords(at photo: FriendPhotoID?, isOverPhoto: Bool = false) -> FriendWordsEditor {
+    /// For a field that stands on the page itself. It must `leave` when it
+    /// goes away.
+    public func newWords(at photo: FriendPhotoID?) -> FriendWordsEditor {
+        let field = field(at: photo, isInline: true)
+        fields.append(field)
+        load()
+        return field
+    }
+
+    private func field(at photo: FriendPhotoID?, isInline: Bool) -> FriendWordsEditor {
         let place = MyWriting.Place(chapterID: zoneName, photoID: photo?.name)
-        if let index = held.firstIndex(where: { $0.place == place && $0.record == nil }) { return held.remove(at: index).again(isOverPhoto) }
-        let waiting = try? writing.contents().entries.first {
-            $0.submissions.isEmpty && $0.draft?.record == nil && $0.draft?.place == place
+        if let index = held.firstIndex(where: { $0.place == place && $0.record == nil && !isInField($0.entryID) }) {
+            return held.remove(at: index).again(isInline: isInline)
+        }
+        let waiting = try? writing.contents().entries.first { entry in
+            guard let draft = entry.draft, draft.record == nil, draft.place == place else { return false }
+            return !Self.isOpenEnd(entry.submissions.last) && !isInField(entry.id)
         }
         return FriendWordsEditor(
             model: self, id: waiting?.id ?? UUID().uuidString, place: place, text: waiting?.draft?.text ?? "", isKept: waiting != nil,
-            isOverPhoto: isOverPhoto
+            isInline: isInline
         )
     }
 
     /// The person's own words in the chapter.
-    public func edit(_ words: FriendChapterPage.Words, isOverPhoto: Bool = false) {
-        guard mayEdit(words), let entry = page?.reading?.entries.first(where: { $0.name == words.id }) else { return }
-        if let index = held.firstIndex(where: { $0.record == words.id }) { return open(held.remove(at: index).again(isOverPhoto)) }
-        if let shown = unsent.first(where: { $0.record == words.id }) { return open(shown, isOverPhoto: isOverPhoto) }
+    public func edit(_ words: FriendChapterPage.Words) {
+        guard editor == nil, mayEdit(words), let entry = page?.reading?.entries.first(where: { $0.name == words.id }) else { return }
+        if let index = held.firstIndex(where: { $0.record == words.id }) { return open(held.remove(at: index).again(isInline: false)) }
+        if let shown = unsent.first(where: { $0.record == words.id }) { return open(shown) }
         let known = known(words.id)
         let draft = known?.draft?.record == words.id ? known?.draft : nil
         open(FriendWordsEditor(
             model: self, id: known?.id ?? Self.id(of: words.id, in: zoneName), place: place(of: entry), text: draft?.text ?? entry.text,
-            isKept: draft != nil, record: words.id, original: draft?.replacing ?? entry.text, now: entry.text, isOverPhoto: isOverPhoto
+            isKept: draft != nil, record: words.id, original: draft?.replacing ?? entry.text, now: entry.text
         ))
     }
 
     /// Words that aren't in the chapter, to go on writing.
-    public func open(_ words: Unsent, isOverPhoto: Bool = false) {
-        guard words.state != .unanswered else { return }
-        open(field(for: words, isOverPhoto: isOverPhoto))
+    public func open(_ words: Unsent) {
+        guard editor == nil, words.state != .unanswered, !isInField(words.id) else { return }
+        if let index = held.firstIndex(where: { $0.entryID == words.id }) { return open(held.remove(at: index).again(isInline: false)) }
+        open(field(for: words))
     }
 
-    private func field(for words: Unsent, isOverPhoto: Bool) -> FriendWordsEditor {
+    private func field(for words: Unsent) -> FriendWordsEditor {
         let place = MyWriting.Place(chapterID: zoneName, photoID: words.photo?.name)
         let entry = page?.reading?.entries.first { $0.name == words.record }
         let isGone = isGone(words)
         return FriendWordsEditor(
             model: self, id: words.id, place: place, text: words.text, isKept: true, wasTried: true,
-            record: isGone ? nil : words.record, original: isGone ? nil : words.replacing, now: entry?.text, isOverPhoto: isOverPhoto
+            record: isGone ? nil : words.record, original: isGone ? nil : words.replacing, now: entry?.text
         )
     }
 
@@ -298,17 +335,24 @@ public final class FriendWritingModel {
 
     /// The same words once more, as the person asks. Where they have to see
     /// something first, the field opens.
-    public func tryAgain(_ words: Unsent, isOverPhoto: Bool = false) async {
-        guard isOpen, mayTryAgain(words), editor == nil else { return }
-        let field = field(for: words, isOverPhoto: isOverPhoto)
+    public func tryAgain(_ words: Unsent) async {
+        guard isOpen, mayTryAgain(words), editor == nil, !isInField(words.id) else { return }
+        // Newer than the row, if this device couldn't store it.
+        guard !held.contains(where: { $0.entryID == words.id }) else { return open(words) }
+        let field = field(for: words)
         guard field.stage == .writing, !isGone(words) else { return open(field) }
+        fields.append(field)
         await field.send()?.value
-        if !field.isDone { open(field) }
+        guard !field.isDone else { return }
+        fields.removeAll { $0 === field }
+        // Another field may be open by now. Then the words wait in their row.
+        if isOpen, editor == nil { open(field) } else { field.leave() }
     }
 
     private func open(_ editor: FriendWordsEditor) {
-        guard isOpen, self.editor == nil else { return }
+        guard isOpen, self.editor == nil, !isInField(editor.entryID) else { return }
         self.editor = editor
+        fields.append(editor)
     }
 
     /// The sheet went away, however that came.
@@ -318,9 +362,17 @@ public final class FriendWritingModel {
         old?.leave()
     }
 
-    func isOver(_ editor: FriendWordsEditor) { if self.editor === editor { self.editor = nil } }
+    /// The field is over.
+    func letGo(_ editor: FriendWordsEditor) {
+        fields.removeAll { $0 === editor }
+        if self.editor === editor { self.editor = nil }
+    }
+
     /// It can't be stored now: it stays in memory for the next opening.
-    func hold(_ editor: FriendWordsEditor) { held.append(editor) }
+    func hold(_ editor: FriendWordsEditor) {
+        letGo(editor)
+        held.append(editor)
+    }
 
     func known(_ record: String) -> MyWriting.Entry? {
         try? writing.contents().entries.first { entry in
@@ -348,13 +400,13 @@ public final class FriendWritingModel {
 
     /// One's own photo, or one's own words, after the person confirmed it.
     /// Others' words under the photo stay.
-    public func takeOut(_ name: String, isOverPhoto: Bool = false) {
+    public func takeOut(_ name: String) {
         guard isOpen, takingOut.insert(name).inserted else { return }
         trouble = nil
-        run { await self.takeOutNow(name, isOverPhoto: isOverPhoto) }
+        run { await self.takeOutNow(name) }
     }
 
-    private func takeOutNow(_ name: String, isOverPhoto: Bool) async {
+    private func takeOutNow(_ name: String) async {
         var why: FriendSendTrouble?
         var isKnown = false
         defer { takingOut.remove(name) }
@@ -391,7 +443,7 @@ public final class FriendWritingModel {
             why = FriendSendTrouble(error)
         }
         load()
-        if !isKnown, isOpen, !Task.isCancelled { trouble = Trouble(name: name, why: why, isOverPhoto: isOverPhoto) }
+        if !isKnown, isOpen, !Task.isCancelled { trouble = Trouble(name: name, why: why) }
         await page?.refresh()
     }
 

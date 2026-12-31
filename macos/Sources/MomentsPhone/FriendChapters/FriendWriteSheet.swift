@@ -5,11 +5,11 @@ extension View {
     /// The field for words, and what couldn't be taken out, over the page of
     /// a chapter or over an open photo.
     func friendWriting(_ model: FriendReadingModel, isOverPhoto: Bool) -> some View {
-        modifier(FriendWriting(model: model, isOverPhoto: isOverPhoto))
+        modifier(FriendWritingSheets(model: model, isOverPhoto: isOverPhoto))
     }
 }
 
-private struct FriendWriting: ViewModifier {
+private struct FriendWritingSheets: ViewModifier {
     let model: FriendReadingModel
     let isOverPhoto: Bool
 
@@ -108,7 +108,9 @@ struct FriendWriteSheet: View {
                 .accessibilityIdentifier("friends.compare.useMine")
             PhoneActionButton(String(localized: "Keep the one in the chapter", table: "Friends"), kind: .plain) { editor.keepTheirs() }
                 .accessibilityIdentifier("friends.compare.keepTheirs")
-        case .full(mayTryAgain: false): EmptyView()
+        case .full(.unanswered):
+            PhoneActionButton(FriendWords.check) { Task { await editor.check() } }
+                .accessibilityIdentifier("friends.write.check")
         case .writing, .sending, .full:
             PhoneActionButton(sendTitle) { editor.send() }
                 .disabled(!editor.maySend)
