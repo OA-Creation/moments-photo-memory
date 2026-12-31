@@ -141,6 +141,8 @@ private struct FriendPhotoWithWords: View {
 /// While a photo is enlarged or two fingers are on it, no drag may close or
 /// turn the page around it (motion.md 6.1). Every gesture further out waits
 /// for this one to fail: at the photo's own size it does at the first move.
+/// Otherwise it begins, so that they fail: failing when the finger lifts
+/// would let them begin then.
 private final class FriendPhotoHoldRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private var start: CGPoint = .zero
 
@@ -161,20 +163,27 @@ private final class FriendPhotoHoldRecognizer: UIGestureRecognizer, UIGestureRec
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if self.touches(in: event).count == 1, let touch = touches.first { start = touch.location(in: nil) }
+        if self.touches(in: event).count > 1 {
+            hold()
+        } else if let touch = touches.first {
+            start = touch.location(in: nil)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard !isEnlarged, self.touches(in: event).count == 1, let touch = touches.first else { return }
+        if state != .possible || isEnlarged || self.touches(in: event).count > 1 { return hold() }
+        guard let touch = touches.first else { return }
         let now: CGPoint = touch.location(in: nil)
         if hypot(now.x - start.x, now.y - start.y) > 3 { state = .failed }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        if self.touches(in: event).isEmpty { state = .failed }
+        if self.touches(in: event).isEmpty { state = state == .possible ? .failed : .ended }
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = state == .possible ? .failed : .cancelled }
+
+    private func hold() { state = state == .possible ? .began : .changed }
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
