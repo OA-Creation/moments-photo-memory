@@ -33,17 +33,25 @@ enum FriendPhotoLooks {
 
     /// The pictures of the chapter, made the way the library's own were. One
     /// that can't be opened is missing: then the person is asked.
-    /// - Parameter file: where a picture that was read is kept.
+    /// - Parameter file: loads a picture, or finds the one that was loaded.
     static func shared(
-        _ photos: [FriendChapterReading.Photo], file: @Sendable (SyncAssetRef) -> URL?
-    ) async throws -> [FriendPhotoID: FriendPhotoMatcher.Look] {
-        var looks: [FriendPhotoID: FriendPhotoMatcher.Look] = [:]
-        for photo in photos {
-            try Task.checkCancellation()
-            guard let url = photo.picture.flatMap(file) else { continue }
-            looks[photo.id] = look(at: url)
+        _ photos: [FriendPhotoID], file: @escaping @Sendable (FriendPhotoID) async -> URL?
+    ) async -> [FriendPhotoID: FriendPhotoMatcher.Look] {
+        await withTaskGroup(of: (FriendPhotoID, FriendPhotoMatcher.Look?).self) { group in
+            var waiting = photos.makeIterator()
+            func next() {
+                guard !Task.isCancelled, let photo = waiting.next() else { return }
+                group.addTask { (photo, await file(photo).flatMap(look)) }
+            }
+            // A few at a time: a chapter may hold hundreds.
+            for _ in 0 ..< 4 { next() }
+            var looks: [FriendPhotoID: FriendPhotoMatcher.Look] = [:]
+            for await (photo, look) in group {
+                looks[photo] = look
+                next()
+            }
+            return looks
         }
-        return looks
     }
 
     private static func look(at url: URL) -> FriendPhotoMatcher.Look? {

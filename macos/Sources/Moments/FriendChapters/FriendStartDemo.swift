@@ -63,21 +63,8 @@ enum FriendStartDemo {
             let mayBring: Bool = state != .asks || answer == true
             return await FriendWordsOffer(
                 container: container, chapterID: chapterID, photoIDs: ids.filter { $0 != FriendStartDemo.video }, history: { mayBring ? .yes : .no },
-                read: { (keys: Set<SyncRecordKey>) async -> FriendWordsRead? in self.read(keys) }
+                read: { (keys: Set<SyncRecordKey>) async -> FriendWordsRead? in FriendBringDemo.read(keys, in: self.container) }
             ).make()
-        }
-
-        /// iCloud has everything as this library has it.
-        private func read(_ keys: Set<SyncRecordKey>) -> FriendWordsRead? {
-            let context = ModelContext(container)
-            var texts: [SyncRecordKey: String] = [:]
-            for memory in (try? context.fetch(FetchDescriptor<Memory>())) ?? [] { texts[SyncRecordKey(.memory, memory.id)] = memory.text }
-            for comment in (try? context.fetch(FetchDescriptor<Comment>())) ?? [] { texts[SyncRecordKey(.comment, comment.id)] = comment.text }
-            for text in (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? [] {
-                texts[SyncRecordKey(.collectionMemory, text.id)] = text.text
-            }
-            let records: [SyncRecordKey: FriendWordsRead.Answer] = Dictionary(uniqueKeysWithValues: keys.map { ($0, FriendWordsRead.Answer.same) })
-            return FriendWordsRead(zones: [.init(isOwn: true, isComplete: true, records: records, texts: texts)], isSharing: false)
         }
 
         var tools: FriendStartTools {

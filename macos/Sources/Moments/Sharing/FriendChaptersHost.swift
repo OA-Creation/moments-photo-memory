@@ -54,7 +54,7 @@ final class FriendChaptersHost {
     @ObservationIgnored private var seen: [FriendChapterZone: FriendSeenChapter] = [:]
     @ObservationIgnored private var readingTools: ((FriendChapterZone) -> FriendReadingTools)?
 
-    @ObservationIgnored private weak var sharing: SharingController?
+    @ObservationIgnored private(set) weak var sharing: SharingController?
     private var account: String?
     @ObservationIgnored private var notes: FriendRequestNotes?
 

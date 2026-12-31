@@ -68,9 +68,9 @@ final class FriendPhotoLooksTests: XCTestCase {
         return FriendChapterReading(records: records, zoneName: "z", me: "_anna", starter: "_ben", withPictures: true)
     }
 
-    private func looks(_ chapter: FriendChapterReading) async throws -> [FriendPhotoID: FriendPhotoMatcher.Look] {
-        let folder: URL = folder
-        return try await FriendPhotoLooks.shared(chapter.photos, file: { folder.appending(path: $0.sha256) })
+    private func looks(_ chapter: FriendChapterReading) async -> [FriendPhotoID: FriendPhotoMatcher.Look] {
+        let files: [FriendPhotoID: URL] = Dictionary(uniqueKeysWithValues: chapter.photos.map { ($0.id, folder.appending(path: $0.picture?.sha256 ?? "")) })
+        return await FriendPhotoLooks.shared(chapter.photos.map(\.id), file: { files[$0] })
     }
 
     private func item(_ id: String, _ image: CGImage?, edit: (MediaItem) -> Void = { _ in }) -> MediaItem {
@@ -91,20 +91,20 @@ final class FriendPhotoLooksTests: XCTestCase {
         XCTAssertEqual(own.map(\.time), [.taken("20260504T183000")])
 
         let same = try chapter([first], at: own[0].time)
-        let found = FriendPhotoMatcher.matches(own, in: same, looks: try await looks(same))
+        let found = FriendPhotoMatcher.matches(own, in: same, looks: await looks(same))
         XCTAssertEqual(found, ["a": .sure(same.photos[0].id)])
         let other = try chapter([second], at: own[0].time)
-        let asked = FriendPhotoMatcher.matches(own, in: other, looks: try await looks(other))
+        let asked = FriendPhotoMatcher.matches(own, in: other, looks: await looks(other))
         XCTAssertEqual(asked, ["a": .ask([other.photos[0].id])])
     }
 
     func testAPictureThatCannotBeOpenedHasNoLook() async throws {
         let chapter = try chapter([try picture(seed: 1)], at: .undated(added: nil))
-        let gone = try await FriendPhotoLooks.shared(chapter.photos, file: { _ in nil })
+        let gone = await FriendPhotoLooks.shared(chapter.photos.map(\.id), file: { _ in nil })
         XCTAssertEqual(gone, [:])
         let broken: URL = folder.appending(path: "broken")
         try Data("no picture".utf8).write(to: broken)
-        let unreadable = try await FriendPhotoLooks.shared(chapter.photos, file: { _ in broken })
+        let unreadable = await FriendPhotoLooks.shared(chapter.photos.map(\.id), file: { _ in broken })
         XCTAssertEqual(unreadable, [:])
     }
 

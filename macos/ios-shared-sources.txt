@@ -193,6 +193,7 @@ Sharing/DailySentPhotos.swift
 Sharing/FriendAddCopies.swift
 Sharing/FriendAddDemo.swift
 Sharing/FriendAddViews.swift
+Sharing/FriendBringDemo.swift
 Sharing/FriendChapterCloud.swift
 Sharing/FriendChapterCloudSink.swift
 Sharing/FriendChaptersDemo.swift
@@ -203,6 +204,7 @@ Sharing/FriendEndDemo.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendMyWordsDemo.swift
 Sharing/FriendMyWordsViews.swift
+Sharing/FriendOwnLibrary.swift
 Sharing/FriendPhotoLooks.swift
 Sharing/FriendPeopleDemo.swift
 Sharing/FriendPeopleViews.swift
@@ -211,6 +213,7 @@ Sharing/FriendReadingDemo.swift
 Sharing/FriendReadingViews.swift
 Sharing/FriendSavedPictures.swift
 Sharing/FriendShelfCloudKit.swift
+Sharing/FriendStartCopies.swift
 Sharing/FriendStayViews.swift
 Sharing/FriendStepPictures.swift
 Sharing/FriendWordsOffer.swift

@@ -145,6 +145,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendAddCopies.swift
       - path: Sources/Moments/Sharing/FriendAddDemo.swift
       - path: Sources/Moments/Sharing/FriendAddViews.swift
+      - path: Sources/Moments/Sharing/FriendBringDemo.swift
       - path: Sources/Moments/Sharing/FriendChapterCloud.swift
       - path: Sources/Moments/Sharing/FriendChapterCloudSink.swift
       - path: Sources/Moments/Sharing/FriendChaptersDemo.swift
@@ -155,6 +156,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendLinkCloudKit.swift
       - path: Sources/Moments/Sharing/FriendMyWordsDemo.swift
       - path: Sources/Moments/Sharing/FriendMyWordsViews.swift
+      - path: Sources/Moments/Sharing/FriendOwnLibrary.swift
       - path: Sources/Moments/Sharing/FriendPhotoLooks.swift
       - path: Sources/Moments/Sharing/FriendPeopleDemo.swift
       - path: Sources/Moments/Sharing/FriendPeopleViews.swift
@@ -163,6 +165,7 @@ targets:
       - path: Sources/Moments/Sharing/FriendReadingViews.swift
       - path: Sources/Moments/Sharing/FriendSavedPictures.swift
       - path: Sources/Moments/Sharing/FriendShelfCloudKit.swift
+      - path: Sources/Moments/Sharing/FriendStartCopies.swift
       - path: Sources/Moments/Sharing/FriendStayViews.swift
       - path: Sources/Moments/Sharing/FriendStepPictures.swift
       - path: Sources/Moments/Sharing/FriendWordsOffer.swift
