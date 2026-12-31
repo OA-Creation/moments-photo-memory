@@ -73,16 +73,20 @@ public enum FriendNotSent: Error, Equatable, Sendable {
     case entryGone
     /// The photos were named for another stay.
     case oldPhotoNames
-    /// A photo stands in it twice, or is in the chapter already.
+    /// A photo stands in it twice, or is in the chapter already; or the same
+    /// words would stand twice at one place.
     case sameTwice
     /// An edit goes alone: found in the chapter, its text says nothing about
     /// anything sent with it.
     case editNotAlone
     case wrongAccount
-    /// A ticked text isn't in the offer, or its photo doesn't go along.
+    /// A ticked text isn't in the offer, or has no place: its photo doesn't go
+    /// along, and the person chose no other. Or a photo isn't this person's own.
     case notOffered
     /// A ticked text stands in the chapter already. Show the words anew.
     case alreadyThere
+    /// A ticked text may stand there already, and only the person can say.
+    case mayBeThere
     /// One of this person's texts in the chapter couldn't be read just now, so
     /// nobody can tell what stands there already. Read again.
     case unread

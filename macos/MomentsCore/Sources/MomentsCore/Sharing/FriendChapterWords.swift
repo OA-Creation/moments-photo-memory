@@ -96,28 +96,35 @@ public struct FriendChapterWords: Equatable, Sendable {
 
     public let chapterID: String
     public let starterID: String
+    /// Whether this library was only ever used with this account. If not, "own" says nothing about its
+    /// photos either: tick none of them beforehand.
+    public let isOwnLibrary: Bool
     public let photos: [Selection]
     public let chapter: [Word]
     public let omissions: [Omission]
 
     /// The same offer: what was left out, or in which order it was read, changes nothing in it.
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.chapterID == rhs.chapterID && lhs.starterID == rhs.starterID
+        lhs.chapterID == rhs.chapterID && lhs.starterID == rhs.starterID && lhs.isOwnLibrary == rhs.isOwnLibrary
             && lhs.photos == rhs.photos && lhs.chapter == rhs.chapter
     }
 
     /// Trip.id and the local author ID, not an iCloud identity. Pass nil, not [],
     /// if the strict library read did not finish and apply for this account and selection.
     /// `notePhotos`: PhotoNote.id to PhotoNote.mediaID, of the notes this library has.
+    /// `isBringing`: the words are for a chapter that somebody already shares, by whoever brings them
+    /// (`starterID` is their local author ID). Then words under the partner's photos count, too: that photo may
+    /// stand there. The photo itself never goes along (``FriendStep``).
     public init?(chapterID: String, starterID: String, onlyCurrentAccount: AccountHistory,
-                 photos: [Photo], notePhotos: [String: String], candidates: [Candidate]?) {
+                 photos: [Photo], notePhotos: [String: String], candidates: [Candidate]?, isBringing: Bool = false) {
         let source = SourceNotes.chapters([chapterID])
         guard let candidates, Self.present(starterID), Self.present(chapterID), source != SourceNotes.unknown else { return nil }
         self.chapterID = chapterID
         self.starterID = starterID
+        isOwnLibrary = onlyCurrentAccount == .yes
         let chosen = Dictionary(grouping: photos, by: \.id)
         let usable = photos.filter {
-            Self.present($0.id) && chosen[$0.id]?.count == 1 && $0.isOwn == true && $0.recentlyDeleted == false
+            Self.present($0.id) && chosen[$0.id]?.count == 1 && ($0.isOwn == true || isBringing && $0.isOwn != nil) && $0.recentlyDeleted == false
         }
         let days = Set(usable.compactMap(\.dayKey))
         let usableIDs = Set(usable.map(\.id))
@@ -166,7 +173,7 @@ public struct FriendChapterWords: Equatable, Sendable {
                 guard let selection = chosen[photoID], let photo = selection.first else { return .photoNotChosen }
                 guard selection.count == 1 else { return .ambiguousID }
                 guard let own = photo.isOwn, let deleted = photo.recentlyDeleted else { return .incomplete }
-                guard own else { return .notOwnPhoto }
+                guard own || isBringing else { return .notOwnPhoto }
                 guard !deleted else { return .recentlyDeleted }
                 return wording(row)
             case .chapter(let key, let origin):
