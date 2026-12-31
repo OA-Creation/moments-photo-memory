@@ -183,6 +183,30 @@ public struct FriendChapterReading: Equatable, Sendable {
         return record.name == FriendRecordName.heading ? .heading : .unknown
     }
 
+    /// With this entry as iCloud confirmed it, new or in place of the one with
+    /// its name, until the next read.
+    func with(_ entry: Entry) -> FriendChapterReading {
+        var next = self
+        if let index = next.entries.firstIndex(where: { $0.name == entry.name }) {
+            next.entries[index] = entry
+        } else {
+            next.entries.append(entry)
+        }
+        return next
+    }
+
+    /// Without photos and entries that are surely gone.
+    func without(_ names: Set<String>) -> FriendChapterReading {
+        var next = self
+        next.photos.removeAll { names.contains($0.id.name) }
+        next.entries.removeAll { names.contains($0.name) }
+        next.unavailable.removeAll { names.contains($0.name) }
+        return next
+    }
+
+    /// Of every photo and entry, and of what can't be shown.
+    var names: Set<String> { Set(photos.map(\.id.name) + entries.map(\.name) + unavailable.map(\.name)) }
+
     /// Whether the photo that words stand under is still in the chapter.
     public func state(of id: FriendPhotoID) -> PhotoState {
         if photos.contains(where: { $0.id == id }) { return .live }

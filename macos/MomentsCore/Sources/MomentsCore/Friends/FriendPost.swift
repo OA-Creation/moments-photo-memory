@@ -15,11 +15,14 @@ public struct FriendPost: Equatable, Sendable {
         public var writingID: String
         public var text: String
         public var target: Target
+        /// From the library, with a `FriendStep`.
+        public var isBrought: Bool
 
-        public init(writingID: String, text: String, target: Target) {
+        public init(writingID: String, text: String, target: Target, isBrought: Bool = false) {
             self.writingID = writingID
             self.text = text
             self.target = target
+            self.isBrought = isBrought
         }
     }
 

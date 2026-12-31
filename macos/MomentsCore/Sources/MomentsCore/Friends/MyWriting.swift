@@ -4,8 +4,8 @@ import Foundation
 /// What one person wrote for chapters with friends, on this device: the draft
 /// they are typing, and the exact words of everything they chose to add.
 ///
-/// - Only what the person typed or chose to publish goes in, never what was
-///   read from a chapter: no other person's words, names or chapter titles.
+/// - Only what the person typed or chose to publish goes in, never what others
+///   have in a chapter: no words of theirs, no names or chapter titles.
 /// - One file per piece of writing, each replaced whole. A damaged file takes
 ///   no other with it and is never overwritten or deleted.
 /// - One folder per iCloud account, beside the library folder and not in it:
@@ -33,6 +33,10 @@ public final class MyWriting {
         public var text: String
         public var place: Place
         public var writtenAt: Date
+        /// For a change of words that stand in the chapter: their record, and
+        /// what they said when the person began.
+        public var record: String?
+        public var replacing: String?
     }
 
     /// Words the person chose to add, exactly as they were then.
@@ -46,6 +50,14 @@ public final class MyWriting {
         public var place: Place
         public var writtenAt: Date
         public var outcome: Outcome
+        /// The record in the chapter that they were sent as.
+        public var record: String?
+        /// What stood in that record, if they were to replace it.
+        public var replacing: String?
+        /// From the library, with a step that says itself what became of it.
+        public var isBrought: Bool?
+        /// They aren't in the chapter, and the person left it at that.
+        public var isSetAside: Bool?
     }
 
     public struct Entry: Equatable, Sendable, Codable, Identifiable {
@@ -131,11 +143,14 @@ public final class MyWriting {
     /// changes nothing: letting words go is `discardDraft`, a choice of theirs.
     /// A save still waiting to run is called off before `discardDraft` or
     /// `keepSubmission`, or it would bring the draft back.
-    public func keepDraft(_ text: String, id: String, place: Place, now: Date = Date()) throws {
+    public func keepDraft(
+        _ text: String, id: String, place: Place, record: String? = nil, replacing: String? = nil, now: Date = Date()
+    ) throws {
         guard !Self.isBlank(text) else { return }
         try change(id, orStart: true) { entry in
-            guard entry.draft?.text != text || entry.draft?.place != place else { return }
-            entry.draft = Draft(text: text, place: place, writtenAt: now)
+            let draft = Draft(text: text, place: place, writtenAt: entry.draft?.writtenAt ?? now, record: record, replacing: replacing)
+            guard entry.draft != draft else { return }
+            entry.draft = Draft(text: text, place: place, writtenAt: now, record: record, replacing: replacing)
         }
     }
 
@@ -144,21 +159,59 @@ public final class MyWriting {
         try change(id, orStart: false) { $0.draft = nil }
     }
 
+    /// Unsent words the person wanted in the chapter, which are not in it: now
+    /// they are no longer a draft. `isSetAside`: the person leaves it at that,
+    /// and the words stay only here.
+    public func keepUnsent(id: String, isSetAside: Bool) throws {
+        try change(id, orStart: false) { entry in
+            if let draft = entry.draft {
+                let last = entry.submissions.last
+                let isSame = last?.outcome == .notAdded && last?.isSetAside != true && last?.text == draft.text
+                    && last?.place == draft.place && last?.record == draft.record && last?.replacing == draft.replacing
+                if !isSame {
+                    entry.submissions.append(Submission(
+                        id: FriendRecordName.newRandom(), text: draft.text, place: draft.place, writtenAt: draft.writtenAt,
+                        outcome: .notAdded, record: draft.record, replacing: draft.replacing
+                    ))
+                }
+                entry.draft = nil
+            }
+            guard isSetAside, let last = entry.submissions.indices.last, entry.submissions[last].outcome != .added else { return }
+            entry.submissions[last].isSetAside = true
+        }
+    }
+
+    /// The person's own words as they stand in the chapter, before those are
+    /// deleted there: they may have been written on another device.
+    public func keepCopy(_ text: String, id: String, place: Place, record: String, writtenAt: Date) throws {
+        guard isOpen else { throw Trouble.closed }
+        try change(id, orStart: true) { entry in
+            guard !entry.submissions.contains(where: { $0.record == record && $0.text == text && $0.outcome == .added }) else { return }
+            entry.submissions.append(Submission(
+                id: FriendRecordName.newRandom(), text: text, place: place, writtenAt: writtenAt, outcome: .added, record: record
+            ))
+        }
+    }
+
     /// Keeps the exact words before they are sent or replace earlier ones. Do
     /// not send when this throws. A draft with the same words is done; one
     /// with other words, typed meanwhile, stays. Calling again with the same ID
     /// is safe until the outcome is known; a new attempt after that is a new
     /// submission with an ID of its own.
-    public func keepSubmission(_ text: String, submissionID: String, id: String, place: Place, now: Date = Date()) throws {
+    public func keepSubmission(
+        _ text: String, submissionID: String, id: String, place: Place, record: String? = nil, replacing: String? = nil,
+        isBrought: Bool = false, now: Date = Date()
+    ) throws {
         guard isOpen else { throw Trouble.closed }
         guard !Self.isBlank(text) else { throw Trouble.blank }
         try change(id, orStart: true, alwaysWrite: true) { entry in
             if let same = entry.submissions.first(where: { $0.id == submissionID }) {
                 guard same.text == text, same.place == place, same.outcome == .notKnown else { throw Trouble.submissionIDTaken }
             } else {
-                entry.submissions.append(
-                    Submission(id: submissionID, text: text, place: place, writtenAt: now, outcome: .notKnown)
-                )
+                entry.submissions.append(Submission(
+                    id: submissionID, text: text, place: place, writtenAt: now, outcome: .notKnown, record: record,
+                    replacing: replacing, isBrought: isBrought ? true : nil
+                ))
             }
             if entry.draft?.text == text, entry.draft?.place == place { entry.draft = nil }
         }

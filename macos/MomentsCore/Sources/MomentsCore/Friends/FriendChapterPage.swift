@@ -17,6 +17,12 @@ public struct FriendChapterPage: Equatable, Sendable {
         public let id: String
         public let writer: Writer
         public let text: String
+
+        public init(id: String, writer: Writer, text: String) {
+            self.id = id
+            self.writer = writer
+            self.text = text
+        }
     }
 
     public struct Photo: Equatable, Sendable, Identifiable {
@@ -59,11 +65,12 @@ public struct FriendChapterPage: Equatable, Sendable {
 
         /// Photos without words go in pairs while the text is not too large
         /// for that; one with words, or without its picture, has the width.
-        public func rows(inPairs: Bool) -> [Row] {
+        /// - Parameter alone: photos with something else under them.
+        public func rows(inPairs: Bool, alone: Set<FriendPhotoID> = []) -> [Row] {
             var rows: [Row] = []
             var waiting: Photo?
             for photo in photos {
-                guard inPairs, photo.look == .picture, photo.words.isEmpty else {
+                guard inPairs, photo.look == .picture, photo.words.isEmpty, photo.photo.map(alone.contains) != true else {
                     if let alone = waiting { rows.append(Row(photos: [alone])) }
                     waiting = nil
                     rows.append(Row(photos: [photo]))
@@ -110,8 +117,11 @@ public struct FriendChapterPage: Equatable, Sendable {
         return calendar
     }()
 
-    /// - Parameter names: what iCloud calls whoever is in, by account.
-    public init(_ reading: FriendChapterReading, names: [String: String]) {
+    /// - Parameters:
+    ///   - names: what iCloud calls whoever is in, by account.
+    ///   - keeping: photos with this person's unsent words, which have their
+    ///     place also once they were taken out.
+    public init(_ reading: FriendChapterReading, names: [String: String], keeping: Set<FriendPhotoID> = []) {
         func writer(_ account: String) -> Writer {
             if account == reading.me { return .me }
             guard let name = names[account]?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return .unknown }
@@ -154,7 +164,8 @@ public struct FriendChapterPage: Equatable, Sendable {
         }
         photoCount = placed.count + nameless
         // What is left stands under a photo that the read didn't name.
-        for id in Array(under.keys) { place(id, .removed, nil) }
+        let placedIDs = Set(placed.map(\.id))
+        for id in Set(under.keys).union(keeping.subtracting(placedIDs)) { place(id, .removed, nil) }
         placed.sort { $0.id < $1.id }
 
         var days: [Day] = []

@@ -18,7 +18,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
     public let zone: FriendChapterZone
     public let account: String
     let journal: FriendJournal
-    private let writing: MyWriting
+    public let writing: MyWriting
     let source: Source
     let sink: Sink
     /// Actions that a call is working on now.
@@ -52,7 +52,10 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
         try journal.begin(action)
         do {
             for (words, item) in zip(action.words, texts) {
-                try writing.keepSubmission(item.text, submissionID: words.submissionID, id: words.entryID, place: item.place)
+                try writing.keepSubmission(
+                    item.text, submissionID: words.submissionID, id: words.entryID, place: item.place,
+                    record: words.record, replacing: item.replacing, isBrought: item.isBrought
+                )
             }
         } catch {
             // Not sent, so there is nothing to find out. If that can't be
@@ -150,7 +153,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
     }
 
     static func names(in chapter: FriendChapterReading) -> Set<String> {
-        Set(chapter.photos.map(\.id.name) + chapter.entries.map(\.name) + chapter.unavailable.map(\.name))
+        chapter.names
     }
 
     /// The records of the action that stand in the chapter as they were sent,
@@ -206,7 +209,12 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
 
     // MARK: The request
 
-    private typealias Text = (text: String, place: MyWriting.Place)
+    private struct Text {
+        let text: String
+        let place: MyWriting.Place
+        let replacing: String?
+        let isBrought: Bool
+    }
 
     private func writerSave(_ writing: FriendWriting, over old: Data) -> FriendSave {
         FriendSave(type: "Trip", name: writerName, systemFields: old, fields: ["name": .string(writing.stored)])
@@ -231,7 +239,7 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
             guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw FriendNotSent.empty }
             var save = FriendSave(type: "Memory", name: FriendRecordName.newEntry(), systemFields: nil, fields: ["text": .string(item.text)])
             var photo: FriendPhotoID?
-            var isEdit = false
+            var isEdit = false, replacing: String?
             switch item.target {
             case .newInChapter: break
             case .newUnder(let id):
@@ -245,11 +253,14 @@ public final class FriendSender<Source: FriendChapterSource, Sink: FriendChapter
                 save.systemFields = version
                 if case .photo(let id) = entry.place { photo = id }
                 isEdit = true
+                replacing = entry.text
             }
             if let photo { save.fields["mediaID"] = .reference(photo.name) }
             saves.append(save)
             words.append(.init(record: save.name, entryID: item.writingID, submissionID: FriendRecordName.newRandom(), isEdit: isEdit))
-            texts.append((item.text, .init(chapterID: zone.zoneName, photoID: photo?.name)))
+            texts.append(Text(
+                text: item.text, place: .init(chapterID: zone.zoneName, photoID: photo?.name), replacing: replacing, isBrought: item.isBrought
+            ))
         }
         guard Set(saves.map(\.name)).count == saves.count else { throw FriendNotSent.sameTwice }
         let action = FriendAction(

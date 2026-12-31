@@ -147,7 +147,7 @@ public struct FriendStep: Equatable, Sendable {
                 return .init(
                     // The same for every try, so `MyWriting` holds the text once.
                     writingID: FilmHash.sha256Hex(Data("\(zoneName)|\(item.word.id)".utf8)),
-                    text: item.word.text, target: target
+                    text: item.word.text, target: target, isBrought: true
                 )
             }
         )
