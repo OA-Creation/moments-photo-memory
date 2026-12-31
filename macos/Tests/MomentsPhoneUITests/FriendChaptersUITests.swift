@@ -59,4 +59,92 @@ final class FriendChaptersUITests: PhoneUITestCase {
         expect("friends.card", "The chapter is not on the list")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "16 photos · 3 people")).firstMatch.exists)
     }
+
+    // MARK: Reading
+
+    private func read(_ state: String, language: String = "zh-Hans") {
+        launch(scenario: "empty", language: language, more: ["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state])
+        XCTAssertTrue(openTab("tab.chapters"), "No Chapters tab")
+        expect("friends.card", "The chapter is not on the list").tap()
+    }
+
+    /// Scrolls until it is on the screen.
+    @discardableResult
+    private func reach(_ element: XCUIElement, _ message: String) -> XCUIElement {
+        for _ in 0 ..< 14 where !(element.exists && element.isHittable) { app.swipeUp() }
+        XCTAssertTrue(element.exists, message)
+        return element
+    }
+
+    /// p09, p10, p20, p48: days and times, who added it, the words, a
+    /// removed photo in its place, and the photos without a date at the end.
+    func testReadingAChapter() {
+        read("whole")
+        expect("friends.read.range", "The cover does not say when it was")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "5 天 · 16 张")).firstMatch.waitForExistence(timeout: timeout))
+        XCTAssertTrue(app.staticTexts["小满开始的"].exists)
+        XCTAssertNil(find("friends.read.note", timeout: 1), "A whole chapter needs no note")
+        let words = app.descendants(matching: .any).matching(identifier: "friends.read.words")
+        reach(words.matching(NSPredicate(format: "label CONTAINS %@", "豆腐比雨还好喝")).firstMatch, "The words under a photo are missing")
+        reach(app.descendants(matching: .any).matching(identifier: "friends.read.removed").firstMatch, "The removed photo has no place")
+        reach(words.matching(NSPredicate(format: "label CONTAINS %@", "竹子比我想的高好多")).firstMatch, "The removed photo's words are gone")
+        let undated = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "friends.read.day", "没有日期"))
+        reach(undated.firstMatch, "The photos without a date have no part of their own")
+        expect("friends.read.back", "No way back").tap()
+        expect("friends.join", "The list did not come back")
+    }
+
+    /// p30: one photo and its words; closes back onto the page.
+    func testOpeningAPhoto() {
+        read("whole")
+        reach(app.descendants(matching: .any).matching(identifier: "friends.read.photo").firstMatch, "No photo").tap()
+        expect("friends.photo.name", "It does not say who added it")
+        app.swipeLeft()
+        XCTAssertTrue(find("friends.photo.name") != nil, "The next photo did not come")
+        expect("friends.photo.close", "No way to close").tap()
+        XCTAssertTrue(app.descendants(matching: .any)["friends.photo.close"].waitForNonExistence(timeout: timeout))
+        expect("friends.read.back", "The page is gone")
+    }
+
+    /// p11: what couldn't be read isn't called removed, and there is another try.
+    func testNotEverythingWasRead() {
+        read("missing")
+        expect("friends.read.note", "It does not say that something may be missing")
+        expect("friends.read.retry", "No other try")
+        reach(app.descendants(matching: .any).matching(identifier: "friends.read.notLoaded").firstMatch, "The photo that was not read has no place")
+    }
+
+    /// p36: as it was seen before, and when. Never seen: no time is made up.
+    func testOffline() {
+        read("offline")
+        expect("friends.read.range", "The first read failed")
+        expect("friends.read.back", "No way back").tap()
+        expect("friends.card", "No list").tap()
+        expect("friends.read.note", "It does not say that this is an earlier state")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "没联网。这是今天")).firstMatch.exists)
+        expect("friends.read.range", "What was seen before is gone")
+        read("never")
+        XCTAssertTrue(app.staticTexts["没有网络"].waitForExistence(timeout: timeout))
+        XCTAssertNil(find("friends.read.range", timeout: 1), "It says how much there is without having read it")
+    }
+
+    /// p29: the page goes, the list says why once.
+    func testAChapterThatClosed() {
+        read("closed")
+        XCTAssertTrue(app.alerts["「京都的秋天」打不开了"].waitForExistence(timeout: timeout))
+        app.alerts.buttons["好"].tap()
+        expect("friends.join", "The list did not come back")
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "It says so twice")
+    }
+
+    /// Without a name there is only the time, and a newer app is said where
+    /// it matters.
+    func testNoNameAndANewerApp() {
+        read("nameless")
+        expect("friends.read.range", "It was not read")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "开始的")).firstMatch.exists)
+        read("newer")
+        expect("friends.read.note", "It does not say that a newer app is needed")
+        XCTAssertNil(find("friends.read.retry", timeout: 1), "Trying again does not help")
+    }
 }
