@@ -209,17 +209,34 @@ final class FriendChaptersHostTests: XCTestCase {
         let host = host(answer: { throw FriendReadFailure.notThere })
         host.openReading(card(zone))
         let page = try XCTUnwrap(host.reading)
+        host.page(page, isNow: .open)
         await page.refresh()
         XCTAssertTrue(page.isGone)
-        host.leaveClosed(page, isOnScreen: true)
+        host.chapterClosed(page)
         XCTAssertNil(host.reading)
         XCTAssertNil(host.closedTitle, "Its page is still on the screen")
-        host.pageWentAway(page)
+        host.page(page, isNow: .gone)
         XCTAssertEqual(host.closedTitle, "Kyoto")
         host.closedTitle = nil
-        host.leaveClosed(page, isOnScreen: true)
-        host.pageWentAway(page)
+        host.chapterClosed(page)
+        host.page(page, isNow: .gone)
         XCTAssertNil(host.closedTitle)
+    }
+
+    /// The read fails before the page has appeared.
+    func testAChapterThatClosedWhileItsPageComesWaitsForIt() async throws {
+        let host = host(answer: { throw FriendReadFailure.notThere })
+        host.openReading(card(try zone("7")))
+        let page = try XCTUnwrap(host.reading)
+        await page.refresh()
+        host.chapterClosed(page)
+        XCTAssertNil(host.closedTitle, "The page is still coming")
+        XCTAssertTrue(host.reading === page)
+        host.page(page, isNow: .open)
+        XCTAssertNil(host.reading)
+        XCTAssertNil(host.closedTitle)
+        host.page(page, isNow: .gone)
+        XCTAssertEqual(host.closedTitle, "Kyoto")
     }
 
     func testAClosedChapterStillGoingAwayIsForgottenForSomebodyElse() async throws {
@@ -228,11 +245,12 @@ final class FriendChaptersHostTests: XCTestCase {
         let host = host(answer: { seen })
         host.openReading(card(zone))
         let page = try XCTUnwrap(host.reading)
-        host.leaveClosed(page, isOnScreen: true)
+        host.page(page, isNow: .open)
+        host.chapterClosed(page)
         XCTAssertFalse(page.isForgotten)
         host.use(nil, reading: nil)
         XCTAssertTrue(page.isForgotten, "Its page may still show")
-        host.pageWentAway(page)
+        host.page(page, isNow: .gone)
         XCTAssertNil(host.closedTitle)
     }
 
@@ -240,17 +258,20 @@ final class FriendChaptersHostTests: XCTestCase {
         let zone = try zone("7")
         let host = host(answer: { throw FriendReadFailure.notThere })
         host.openReading(card(zone))
-        let hidden = try XCTUnwrap(host.reading)
-        host.pageWentAway(hidden)
+        let left = try XCTUnwrap(host.reading)
+        host.page(left, isNow: .open)
+        host.reading = nil
+        host.chapterClosed(left)
+        host.page(left, isNow: .gone)
         XCTAssertNil(host.closedTitle, "Going back is not closing")
-        host.leaveClosed(hidden, isOnScreen: false)
-        XCTAssertEqual(host.closedTitle, "Kyoto", "No page has to go first")
         host.openReading(card(zone))
         let first = try XCTUnwrap(host.reading)
-        host.leaveClosed(first, isOnScreen: true)
+        host.page(first, isNow: .open)
+        host.chapterClosed(first)
         host.openReading(card(zone))
-        host.pageWentAway(first)
+        host.page(first, isNow: .gone)
         XCTAssertNil(host.closedTitle, "Another page is open already")
+        XCTAssertNotNil(host.reading)
     }
 
     func testPicturesStayOnlyForThisAccountsListedChapters() throws {

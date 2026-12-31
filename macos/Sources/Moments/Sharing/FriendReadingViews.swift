@@ -6,12 +6,12 @@ import SwiftUI
 
 /// On the page of one chapter: reads it for whoever is signed in, and again
 /// when the app comes to the front. Put it on a view that stays when the
-/// account changes: `follow` closes the page then.
+/// account changes: `follow` closes the page then. Each app itself tells the
+/// host when the page has arrived (`page(_:isNow: .open)`).
 struct FriendReadingFollowing: ViewModifier {
     let model: FriendReadingModel?
     private let host = FriendChaptersHost.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isOnScreen = false
 
     init(model: FriendReadingModel?) { self.model = model }
 
@@ -26,13 +26,9 @@ struct FriendReadingFollowing: ViewModifier {
                 Task { await model.refresh() }
             }
             .onChange(of: model?.isGone == true, initial: true) { (_: Bool, isGone: Bool) in
-                if isGone, let model { host.leaveClosed(model, isOnScreen: isOnScreen) }
+                if isGone, let model { host.chapterClosed(model) }
             }
-            .onAppear { isOnScreen = true }
-            .onDisappear {
-                isOnScreen = false
-                if let model { host.pageWentAway(model) }
-            }
+            .onDisappear { if let model { host.page(model, isNow: .gone) } }
     }
 }
 
