@@ -645,6 +645,7 @@ final class PhoneSession {
         case .signedOut:
             shareInbox?.queue.invalidateContext()
             status.accountHint = .signedOut
+            sharing?.friendAccountSettled?(nil)
         case .noICloudInThisBuild, .unknown:
             break
         }
@@ -729,8 +730,10 @@ final class PhoneSession {
                     MomentsLog.notice(.sharing, "phone-library-of-another-account")
                 }
                 widgetSnapshotCoordinator.stop(clearSnapshot: true)
+                sharing.friendAccountSettled?(nil)
             }
         case .signedOut:
+            sharing.friendAccountSettled?(nil)
             // Another account's library stays aside from sync either way
             // until a launch moves it; signed out, the welcome shows.
             if status.connection == .otherAccount { status.connection = .unknown }
