@@ -2032,6 +2032,51 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Chapters with friends, on made-up chapters: the list and the join page.
+    func test21FriendChapters() {
+        begin("21", "和朋友的篇章", arguments: ["-MomentsFriendDemo", "empty"])
+        friendShelf("01", "和朋友的篇章（还没有）", when: "friends.none")
+        if let join = control("friends.join") {
+            join.click()
+            settle(0.6)
+            shot("02", "用链接加入")
+        } else {
+            missing("02", "用链接加入", "右上角没有「用链接加入…」")
+        }
+        for (id, title, state, wait) in [
+            ("03", "和朋友的篇章（有一个）", "list", "friends.card"), ("04", "申请之后", "asked", "friends.asked"),
+            ("05", "没有读完", "incomplete", "friends.incomplete"),
+        ] {
+            app.terminate()
+            launch(["-MomentsFriendDemo", state])
+            friendShelf(id, title, when: wait)
+        }
+        app.terminate()
+        launch(["-MomentsFriendDemo", "empty", "-MomentsFriendDemoLink", "https://www.icloud.com/share/demo-yes"])
+        if find("friends.join.before", timeout: 20) != nil {
+            settle(0.6)
+            shot("06", "加入之前")
+        } else {
+            missing("06", "加入之前", "打开已同意的链接后没有出现说明")
+        }
+        finish()
+    }
+
+    /// The section stands under the own chapters; the shelf builds only what
+    /// is near the window.
+    private func friendShelf(_ id: String, _ title: String, when identifier: String) {
+        find("sidebar.trips")?.click()
+        if let shelf = find("trips.shelf", timeout: 20) {
+            for _ in 0 ..< 12 where find(identifier, timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }
+        }
+        if find(identifier, timeout: 2) != nil {
+            settle(0.6)
+            shot(id, title)
+        } else {
+            missing(id, title, "「篇章」下面没有出现「和朋友的篇章」的这个状态")
+        }
+    }
+
     private func begin(_ group: String, _ title: String, arguments: [String]) {
         self.group = group
         groupTitle = title

@@ -351,6 +351,14 @@ final class SelectionModel {
         requestedDestination = .trips
     }
 
+    /// Shows the shelf of chapters, with none open.
+    func showChapters() {
+        rememberCurrentStop()
+        viewerRequest = nil
+        openTripID = nil
+        requestedDestination = .trips
+    }
+
     /// Shows the photo in the Library grid, closing the viewer.
     func revealInLibrary(_ itemID: String) {
         rememberCurrentStop()
