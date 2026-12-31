@@ -198,6 +198,8 @@ Sharing/FriendChaptersViews.swift
 Sharing/FriendDoorCloudKit.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendPhotoLooks.swift
+Sharing/FriendReadingCloudKit.swift
+Sharing/FriendReadingViews.swift
 Sharing/FriendSavedPictures.swift
 Sharing/FriendShelfCloudKit.swift
 Sharing/FriendStepPictures.swift

@@ -56,9 +56,11 @@ struct FriendShelfCloudKit: FriendShelfCloud {
 struct FriendCoverFiles: Sendable {
     let folder: URL
 
+    init(folder: URL) { self.folder = folder }
+
     /// - Parameter caches: the app's own caches folder.
     init(caches: URL, account: String) {
-        folder = SyncStateStore.accountFolder(root: Self.root(caches), accountID: account)
+        self.init(folder: SyncStateStore.accountFolder(root: Self.root(caches), accountID: account))
     }
 
     static func root(_ caches: URL) -> URL { caches.appending(path: "Friend Covers", directoryHint: .isDirectory) }
@@ -70,8 +72,12 @@ struct FriendCoverFiles: Sendable {
         let root = folder.deletingLastPathComponent()
         for other in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         where other.lastPathComponent != folder.lastPathComponent { try? files.removeItem(at: other) }
-        guard let covers else { return }
-        let names = Set(covers.map { file(for: $0).lastPathComponent })
+        if let covers { keepPhotos(covers) }
+    }
+
+    func keepPhotos(_ photos: Set<FriendPhotoID>) {
+        let files = FileManager.default
+        let names = Set(photos.map { file(for: $0).lastPathComponent })
         for old in (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         where !names.contains(old.lastPathComponent) { try? files.removeItem(at: old) }
     }
@@ -83,16 +89,25 @@ struct FriendCoverFiles: Sendable {
     }
 
     /// Nil if it can't be had now.
-    func picture(_ photo: FriendPhotoID, of zone: FriendChapterZone, from cloud: FriendShelfCloudKit) async -> URL? {
+    /// - Parameter isWanted: false once the page that asked is gone, or
+    ///   somebody else is signed in: then nothing is kept.
+    func picture(
+        _ photo: FriendPhotoID, of zone: FriendChapterZone, from cloud: FriendShelfCloudKit, isWanted: @MainActor @Sendable () -> Bool
+    ) async -> URL? {
         let target = file(for: photo)
         if FileManager.default.fileExists(atPath: target.path) { return target }
         let id = CKRecord.ID(recordName: photo.name, zoneID: zone.cloudID)
         let found = try? await cloud.database(of: zone).records(for: [id], desiredKeys: ["preview"])
-        guard !Task.isCancelled, case .success(let record)? = found?[id],
+        guard !Task.isCancelled, await isWanted(), case .success(let record)? = found?[id],
               let source = (record["preview"] as? CKAsset)?.fileURL else { return nil }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: source, to: target)
+            let copy = folder.appending(path: UUID().uuidString, directoryHint: .notDirectory)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            try FileManager.default.copyItem(at: source, to: copy)
+            // The account may have changed, or the page gone, during the copy.
+            guard await isWanted() else { return nil }
+            try FileManager.default.moveItem(at: copy, to: target)
         } catch { return FileManager.default.fileExists(atPath: target.path) ? target : nil }
         return target
     }
