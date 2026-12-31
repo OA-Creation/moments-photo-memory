@@ -23,10 +23,10 @@ maple 2026-12-29 收到全部页面的样稿，请看一遍；答了四个选择
 | mac-friend-chapters.ready | 篇章做好了 | 写要先申请、同意了才进来；链接；「以后再发」「复制链接」「发送…」；后面的篇章按日子排 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m06.jpg | 21-11 | `MomentsUITests/MomentsFriendChaptersUITests/testStartingAChapter` |
 | mac-friend-chapters.join | 用链接加入 | 贴链接的格子和同一段小字；「取消」「申请加入」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m07.jpg | 21-02 | `MomentsUITests/MomentsFriendChaptersUITests/testAskingWithALink` |
 | mac-friend-chapters.people-request | 有人想加入 | 从右上角弹出，内容和 iPhone 一样，最下面「停止共享…」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m08.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.read | 打开篇章 | 日期是标题，照片排成格子，每张下写几点拍的、谁加的，再下面是字 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m09.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.read | 打开篇章 | 日期是标题，照片排成格子，每张下写几点拍的、谁加的，再下面是字 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m09.jpg | 21-15 | `MomentsUITests/MomentsFriendChaptersUITests/testReadingAChapter` |
 | mac-friend-chapters.add-photos | 加照片前 | 和 iPhone 同样的说明，多大写在左下角；「取消」「加进篇章」 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m10.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | mac-friend-chapters.bring | 从我的篇章里带 | 和 iPhone 同样的两块，一页看完 | 2026-12-30 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m11.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
-| mac-friend-chapters.photo | 看一张照片 | 照片在左，字、写字的格子、「存到「照片」App」「移除…」都在右边 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m12.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
+| mac-friend-chapters.photo | 看一张照片 | 照片在左，字、写字的格子、「存到「照片」App」「移除…」都在右边 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m12.jpg | 21-16 | `MomentsUITests/MomentsFriendChaptersUITests/testOpeningAPhoto` |
 | mac-friend-chapters.my-words | 我写过的字 | 和 iPhone 同样的内容；「存成文字…」「完成」 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m13.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | mac-friend-chapters.remove-person | 移出一个人前 | 问一次，写明那个人加的照片会移除、字会留下、已经存下的收不回来 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m14.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
 | mac-friend-chapters.stop | 停止共享前 | 问一次，写明共享的篇章永久删掉、几张照片和所有人的字都没有、先存想留的、自己的篇章不变 | 2026-12-29 | /mnt/project-files/design/approved-mockups/friend-chapters/zh/m15.jpg | — 页面还没做，做的 PR 补上 | — 页面还没做，做的 PR 补上 |
