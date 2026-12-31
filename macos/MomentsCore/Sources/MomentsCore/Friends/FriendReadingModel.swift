@@ -15,30 +15,36 @@ public struct FriendReadingTools {
     public var keepOnly: (Set<FriendPhotoID>) -> Void
     /// The page is gone: nothing that still arrives may be kept.
     public var close: () -> Void
+    /// The chapter's one sender; nil if nothing can be written.
+    public var sender: (any FriendContributing)?
 
     public init(
         read: @escaping () async throws -> FriendChapterReading,
         names: @escaping () async -> [String: String],
         picture: @escaping (FriendPhotoID) async -> URL?,
         keepOnly: @escaping (Set<FriendPhotoID>) -> Void,
-        close: @escaping () -> Void
+        close: @escaping () -> Void,
+        sender: (any FriendContributing)? = nil
     ) {
         self.read = read
         self.names = names
         self.picture = picture
         self.keepOnly = keepOnly
         self.close = close
+        self.sender = sender
     }
 }
 
 /// A page as it was last read whole. Only in memory, never stored.
 public struct FriendSeenChapter: Equatable, Sendable {
     public let page: FriendChapterPage
+    let reading: FriendChapterReading
     public let seenAt: Date
     public let names: [String: String]
 }
 
-/// One open page of a chapter with friends, for both apps. Reads only.
+/// One open page of a chapter with friends, for both apps. It reads; what the
+/// person writes and takes out there is `writing`.
 @MainActor
 @Observable
 public final class FriendReadingModel {
@@ -53,6 +59,7 @@ public final class FriendReadingModel {
     }
 
     public let card: FriendShelfCard
+    public let writing: FriendWritingModel?
     public private(set) var seen: FriendSeenChapter?
     public private(set) var isReading = false
     /// Stopped, or this person is no longer in it. iCloud says the same for
@@ -95,6 +102,9 @@ public final class FriendReadingModel {
         self.calendar = calendar
         self.now = now
         seen = earlier
+        writing = tools.sender.map(FriendWritingModel.init)
+        writing?.page = self
+        writing?.show(earlier?.reading)
     }
 
     /// The page closed. `forgetting` if somebody else is signed in now: then
@@ -106,6 +116,7 @@ public final class FriendReadingModel {
             failed = []
         }
         guard isOpen else { return }
+        writing?.close()
         isOpen = false
         isReading = false
         naming?.cancel()
@@ -133,7 +144,9 @@ public final class FriendReadingModel {
         isReading = false
         switch answer {
         case .success(let reading):
-            let page = show(reading, names: told ?? [:], at: now())
+            show(reading, names: told ?? [:], at: now())
+            writing?.read(reading)
+            guard let page else { return }
             trouble = nil
             let there = Set(page.days.flatMap(\.photos).filter { $0.look != .removed }.compactMap(\.photo))
             failed.formIntersection(there)
@@ -144,7 +157,7 @@ public final class FriendReadingModel {
             Task { [weak self] in
                 let names = await naming.value
                 guard let self, self.isOpen, mine == self.newest, !names.isEmpty else { return }
-                self.show(reading, names: names, at: at)
+                self.show(self.seen?.reading ?? reading, names: names, at: at)
             }
         case .failure(let error):
             // Left the page meanwhile: that says nothing about the chapter.
@@ -168,13 +181,20 @@ public final class FriendReadingModel {
     }
 
     /// A name that was told once stays.
-    @discardableResult
-    private func show(_ reading: FriendChapterReading, names: [String: String], at date: Date) -> FriendChapterPage {
+    private func show(_ reading: FriendChapterReading, names: [String: String], at date: Date) {
         let known = (seen?.names ?? [:]).merging(names) { (_: String, new: String) in new }
-        let page = FriendChapterPage(reading, names: known)
-        seen = FriendSeenChapter(page: page, seenAt: date, names: known)
-        return page
+        let page = FriendChapterPage(reading, names: known, keeping: writing?.photosWithUnsent ?? [])
+        seen = FriendSeenChapter(page: page, reading: reading, seenAt: date, names: known)
     }
+
+    /// The person's unsent words changed, or iCloud confirmed something of
+    /// theirs: shown at once, and the next read decides.
+    func showAgain(_ change: (FriendChapterReading) -> FriendChapterReading = { $0 }) {
+        guard isOpen, let seen else { return }
+        show(change(seen.reading), names: [:], at: seen.seenAt)
+    }
+
+    var reading: FriendChapterReading? { seen?.reading }
 
     public func picture(of photo: FriendPhotoID) async -> URL? {
         guard isOpen else { return nil }
