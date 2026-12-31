@@ -75,7 +75,9 @@ final class FriendWordsFieldTests: XCTestCase {
 
     private func wait(until what: String, _ isSo: () -> Bool) async throws {
         for _ in 0..<200 where !isSo() { try await Task.sleep(for: .milliseconds(25)) }
-        XCTAssertTrue(isSo(), "Not in 5 seconds: \(what)")
+        // Asked before, not inside the assertion.
+        let isThere: Bool = isSo()
+        if !isThere { XCTFail("Not in 5 seconds: \(what). The fields show \(all(in: root()).map { text($0) })") }
     }
 
     /// The page of the made-up chapter, with a field open at its start.
@@ -311,15 +313,24 @@ final class FriendWordsFieldTests: XCTestCase {
         leaveTheField(field)
         try await Task.sleep(for: .milliseconds(100))
         draw(Beside(writing: writing, photo: photos[1]))
-        try await wait(until: "the next photo has an empty field") { () -> Bool in
-            let fields: [FriendWordsSystemField] = all(in: root())
-            return fields.count == 1 && fields[0] !== field && text(fields[0]).isEmpty
-        }
+        let next: [String] = try await texts(as: [""], without: field)
+        XCTAssertEqual(next, [""], "The next photo")
         draw(Beside(writing: writing, photo: photos[0]))
-        try await wait(until: "the letters are back") { () -> Bool in
+        let back: [String] = try await texts(as: ["nihao"], without: field)
+        XCTAssertEqual(back, ["nihao"], "Back at the first photo")
+    }
+
+    /// What the fields show as soon as it is `wanted`, or after 2 seconds, once
+    /// the field that was there before is gone.
+    private func texts(as wanted: [String], without old: FriendWordsSystemField) async throws -> [String] {
+        var shown: [String] = []
+        for _ in 0..<80 {
             let fields: [FriendWordsSystemField] = all(in: root())
-            return fields.count == 1 && text(fields[0]) == "nihao"
+            shown = fields.map { text($0) }
+            if shown == wanted, !fields.contains(where: { $0 === old }) { return shown }
+            try await Task.sleep(for: .milliseconds(25))
         }
+        return all(in: root()).contains { $0 === old } ? shown + ["the old field is still there"] : shown
     }
     #endif
 
