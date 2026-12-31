@@ -184,6 +184,16 @@ public final class MyWriting {
     /// report a late word, but no longer into this piece.
     func take(_ id: String, for field: any MyWritingField) { memory.fields[file(id)] = .init(field: field) }
 
+    func show(on page: any MyWritingPage) {
+        memory.pages.removeAll { $0.page == nil }
+        memory.pages.append(.init(page: page))
+    }
+
+    /// Two windows may show the same chapter.
+    func tellOtherPages(than page: any MyWritingPage) {
+        for other in memory.pages where other.page !== page { other.page?.wordsChanged() }
+    }
+
     func isWritten(_ id: String, by field: any MyWritingField) -> Bool { memory.fields[file(id)]?.field === field }
 
     /// In a field of any page: no other may open it, or the same words could
@@ -459,10 +469,20 @@ public final class MyWritingMemory {
     /// The field that writes each piece, or did last.
     @ObservationIgnored fileprivate var fields: [URL: Holder] = [:]
     fileprivate var refused: Set<URL> = []
+    @ObservationIgnored fileprivate var pages: [Page] = []
 
     public init() {}
 
+    fileprivate struct Page { weak var page: (any MyWritingPage)? }
+
     fileprivate struct Holder { weak var field: (any MyWritingField)? }
+}
+
+/// An open page with rows for these words.
+@MainActor
+protocol MyWritingPage: AnyObject {
+    /// Another page changed them.
+    func wordsChanged()
 }
 
 /// A field for words, as their owner knows it.

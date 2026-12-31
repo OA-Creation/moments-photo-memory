@@ -28,13 +28,17 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     /// Nothing is left to do here: the field goes away, or becomes empty.
     public private(set) var isDone = false
     /// The words in the chapter that these replace; nil for new ones.
-    public private(set) var record: String?
+    public var record: String? { isNew ? nil : base }
+    /// Also if the page says that they were taken out: then the text would be
+    /// new words, unless they turn out to stand there when it is sent.
+    private let base: String?
+    private var isNew: Bool
     /// It stands on the page itself, not in a sheet.
     let isInline: Bool
 
     let place: MyWriting.Place
     private(set) var entryID: String
-    /// What `record` said when the person began, or last saw it.
+    /// What `base` said when the person began, or last saw it.
     private var original: String?
     /// The attempt with which they went out last.
     private var submissionID: String?
@@ -47,16 +51,18 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// - Parameters:
     ///   - id: the piece of writing in `MyWriting`, a new one or one there.
+    ///   - isGone: the page doesn't have `record` any more.
     ///   - now: what `record` says in the chapter now.
     init(
         model: FriendWritingModel, id: String, place: MyWriting.Place, text: String, record: String? = nil, original: String? = nil,
-        now: String? = nil, isInline: Bool = false
+        isGone: Bool = false, now: String? = nil, isInline: Bool = false
     ) {
         self.model = model
         entryID = id
         self.place = place
         self.text = text
-        self.record = record
+        base = record
+        isNew = record == nil || isGone
         self.original = original
         self.isInline = isInline
         if let now, let original, now != original, now != text { stage = .compare(inChapter: now) }
@@ -83,7 +89,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     private func textChanged() {
         wasRefused = false
         entryID = model.writing.type(
-            text, id: entryID, by: self, place: place, record: record, replacing: original, follows: submissionID
+            text, id: entryID, by: self, place: place, record: base, replacing: original, follows: submissionID
         )
         // A late word: the next moment may be the answer, or the last one.
         if stage != .writing || isDone { keep() }
@@ -148,7 +154,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
     public func check() async {
         await model.run {
             guard self.mayCheck, self.keep() else { return }
-            try? await self.model.finishBefore(self.record)
+            try? await self.model.finishBefore(self.base)
             let last = (try? self.model.writing.contents())?.entries.first { $0.id == self.entryID }?.submissions.last
             let isOpen = (try? self.model.sender.notes().contains { note in note.words.contains { $0.submissionID == last?.id } }) ?? true
             guard !isOpen else { return }
@@ -211,7 +217,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     private func deliver() async {
         do {
-            try await model.finishBefore(record)
+            try await model.finishBefore(base)
             let seen = try await model.sender.read()
             guard let target = try target(in: seen.reading) else { return }
             // With what was finished since the button was pressed. Whatever
@@ -229,6 +235,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         }
     }
 
+    /// The field stays, and says so.
     private func couldNotKeep() {
         stage = .writing
         wasRefused = true
@@ -236,6 +243,8 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// Nil if there is something to show first, or nothing to do.
     private func target(in chapter: FriendChapterReading) throws -> FriendPost.Words.Target? {
+        // What the page had read may be older than the words.
+        if let base, isNew, chapter.names.contains(base) { isNew = false }
         guard let record else {
             // The same piece of writing got there another way.
             let entry = try model.writing.contents().entries.first { $0.id == entryID }
@@ -304,7 +313,10 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
 
     /// Nothing was sent. The page shows the words as not added.
     private func notAdded() async {
-        if model.writing.isWritten(entryID, by: self) { try? model.writing.keepUnsent(id: entryID, isSetAside: false) }
+        if model.writing.isWritten(entryID, by: self) {
+            // A draft alone would look as if nobody had wanted to add it.
+            do { try model.writing.keepUnsent(id: entryID, isSetAside: false) } catch { return couldNotKeep() }
+        }
         await over()
     }
 }

@@ -1091,4 +1091,219 @@ final class FriendWritingModelTests: XCTestCase {
         let there = try await onServer()
         XCTAssertEqual(there, ["Once"])
     }
+
+    /// Two windows: what is closed in one waits in a row of the other, too.
+    func testTheOtherPageShowsWhatThisOneChanged() async throws {
+        let one = await open(), two = await open()
+        one.writing?.write(at: photo)
+        let editor = try XCTUnwrap(one.writing?.editor)
+        editor.text = "First"
+        one.writing?.closeEditor()
+        two.writing?.write(at: photo)
+        two.writing?.editor?.text = ""
+        two.writing?.closeEditor()
+        one.writing?.write(at: photo)
+        one.writing?.editor?.text = "Second"
+        one.writing?.closeEditor()
+        editor.text = "First, late"
+        XCTAssertEqual(two.writing?.unsent, one.writing?.unsent)
+        two.writing?.write(at: photo)
+        let seen = [two.writing?.editor?.text].compactMap { $0 } + (two.writing?.unsent.map(\.text) ?? [])
+        XCTAssertEqual(Set(seen), ["First, late", "Second"])
+    }
+
+    /// A take-out that never arrived is finished later: by then the words say something else.
+    func testAResumedTakeOutHasACopyOfWhatItDeletes() async throws {
+        try await elsewhere(anna, "First version", .newUnder(photo))
+        var model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        cloud.deliveries = [.never]
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        XCTAssertNotNil(model.writing?.trouble)
+        XCTAssertEqual(texts(model), ["First version"])
+        try await elsewhere(anna, "Better words from the Mac", .edit(words.id))
+        restart()
+        model = await open()
+        let left = try await onServer()
+        let copies = try kept().flatMap(\.submissions).map(\.text)
+        XCTAssertTrue(left.contains("Better words from the Mac") || copies.contains("Better words from the Mac"), "Deleted without a copy")
+    }
+
+    func testTryingATakeOutAgainHasACopyOfWhatItDeletes() async throws {
+        try await elsewhere(anna, "First version", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        cloud.deliveries = [.never]
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        try await elsewhere(anna, "Better words from the Mac", .edit(words.id))
+        await model.refresh()
+        XCTAssertEqual(texts(model), ["Better words from the Mac"])
+        model.writing?.takeOut(try XCTUnwrap(model.writing?.trouble).name)
+        await rest(model)
+        let left = try await onServer()
+        let copies = try kept().flatMap(\.submissions).map(\.text)
+        XCTAssertTrue(left.contains("Better words from the Mac") || copies.contains("Better words from the Mac"), "Deleted without a copy")
+    }
+
+    /// The person changes their mind and edits the words whose deletion never arrived.
+    func testEditingWordsWhoseTakeOutNeverArrived() async throws {
+        try await elsewhere(anna, "First version", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        cloud.deliveries = [.never]
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        model.writing?.trouble = nil
+        try await elsewhere(anna, "Better words from the Mac", .edit(words.id))
+        await model.refresh()
+        model.writing?.edit(try mine(model))
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Better words, changed here"
+        await editor.send()?.value
+        await rest(model)
+        let left = try await onServer()
+        let copies = try kept().flatMap(\.submissions).map(\.text)
+        XCTAssertTrue(left.contains("Better words from the Mac") || copies.contains("Better words from the Mac"), "Deleted without a copy")
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Better words, changed here"])
+    }
+
+    /// The deletion can't be finished now: what is written over the words
+    /// would go with them later.
+    func testNothingIsAddedOverWordsThatAreStillToBeDeleted() async throws {
+        try await elsewhere(anna, "Mine", .newUnder(photo))
+        let model = await open()
+        model.writing?.edit(try mine(model))
+        cloud.deliveries = [.never]
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        model.writing?.trouble = nil
+        model.writing?.edit(try mine(model))
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Mine, changed"
+        cloud.deliveries = [.never]
+        await editor.send()?.value
+        await rest(model)
+        let left = try await onServer()
+        XCTAssertEqual(left, ["Mine"])
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Mine, changed"])
+    }
+
+    /// Autosaved, then the disk is full and there is no network: "Add".
+    func testNotAddedIsSaidAlsoWithAFullDisk() async throws {
+        let model = await open()
+        model.writing?.write(at: photo)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Precious"
+        editor.keep()
+        isDiskFull = true
+        server.isReachable = false
+        await editor.send()?.value
+        await rest(model)
+        XCTAssertTrue(!editor.isDone || model.writing?.unsent.isEmpty == false, "The field closed as if it were added")
+    }
+
+    func testClosingThePageRightAfterDeleting() async throws {
+        try await write("Mine", in: await open(), at: photo)
+        restart()
+        let model = await open()
+        model.writing?.edit(try mine(model))
+        model.writing?.editor?.deleteFromChapter()
+        model.close()
+        await rest(model)
+        let left = try await onServer()
+        XCTAssertEqual(left, [])
+    }
+
+    func testDoneThenTheSheetIsSwipedAwayAndChangedElsewhere() async throws {
+        try await elsewhere(anna, "First", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "First, by phone"
+        try await elsewhere(anna, "First, by Mac", .edit(words.id))
+        let sending = editor.send()
+        model.writing?.closeEditor()
+        await sending?.value
+        await rest(model)
+        XCTAssertFalse(model.writing?.unsent.isEmpty ?? true, "Nothing says that they weren't added")
+    }
+
+    /// The page closes while the words are on their way, and opens again without a network. A word finished late waits.
+    func testAPageAsSeenBeforeDoesNotAddTheSameWordsAgain() async throws {
+        let before = await open()
+        before.writing?.write(at: photo)
+        let editor = try XCTUnwrap(before.writing?.editor)
+        editor.text = "Red"
+        cloud.meanwhile = {
+            self.cloud.meanwhile = {}
+            editor.text = "Red leaves"
+            before.close()
+            self.server.isReachable = false
+        }
+        await editor.send()?.value
+        let sender = sender(anna)
+        let model = FriendReadingModel(card: before.card, tools: FriendReadingTools(
+            read: { try await sender.read().reading }, names: { [:] }, picture: { _ in nil }, keepOnly: { _ in }, close: {}, sender: sender
+        ), earlier: before.seen)
+        await model.refresh()
+        let row = try XCTUnwrap(model.writing?.unsent.first)
+        server.isReachable = true
+        await model.writing?.tryAgain(row)
+        await model.writing?.editor?.send()?.value
+        await rest(model)
+        let sent = try await onServer()
+        XCTAssertEqual(sent, ["Red leaves"], "The same words stand there twice")
+    }
+
+    /// Two windows: the second one wasn't read since the first one added the words.
+    func testASecondPageDoesNotAddTheSameWordsAgain() async throws {
+        let first = await open(), second = await open()
+        first.writing?.write(at: photo)
+        let editor = try XCTUnwrap(first.writing?.editor)
+        editor.text = "Red"
+        cloud.meanwhile = {
+            self.cloud.meanwhile = {}
+            editor.text = "Red leaves"
+        }
+        await editor.send()?.value
+        await rest(first)
+        second.writing?.write(at: nil)
+        second.writing?.closeEditor()
+        let row = try XCTUnwrap(second.writing?.unsent.first)
+        await second.writing?.tryAgain(row)
+        await second.writing?.editor?.send()?.value
+        await rest(second)
+        let sent = try await onServer()
+        XCTAssertEqual(sent, ["Red leaves"], "The same words stand there twice")
+    }
+
+    /// Two windows: the second one still shows what the words said before another device changed them.
+    func testAnOldPageDoesNotCallUnsentWordsSettled() async throws {
+        try await elsewhere(anna, "Red", .newUnder(photo))
+        let old = await open()
+        let words = try mine(old)
+        try await elsewhere(anna, "Blue", .edit(words.id))
+        let model = await open()
+        XCTAssertEqual(texts(model), ["Blue"])
+        model.writing?.edit(try mine(model))
+        let editor = try XCTUnwrap(model.writing?.editor)
+        editor.text = "Red"
+        server.isReachable = false
+        await editor.send()?.value
+        await rest(model)
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Red"])
+        old.writing?.write(at: nil)
+        old.writing?.closeEditor()
+        server.isReachable = true
+        await model.refresh()
+        await rest(model)
+        let sent = try await onServer()
+        XCTAssertEqual(model.writing?.unsent.map(\.text), ["Red"], "Not in the chapter, and nothing says so")
+    }
 }

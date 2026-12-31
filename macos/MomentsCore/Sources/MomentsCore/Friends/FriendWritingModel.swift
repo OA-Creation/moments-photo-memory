@@ -37,7 +37,7 @@ extension FriendSender: FriendContributing {
 /// new try is theirs, and what may have gone out is only looked after.
 @MainActor
 @Observable
-public final class FriendWritingModel {
+public final class FriendWritingModel: MyWritingPage {
     /// Words that the person wanted in the chapter and that aren't in it, or
     /// may not be.
     public struct Unsent: Equatable, Sendable, Identifiable {
@@ -91,9 +91,14 @@ public final class FriendWritingModel {
     @ObservationIgnored private(set) var isOpen = true
     @ObservationIgnored private var isSettled = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Those that closing the page doesn't stop.
+    @ObservationIgnored private var goingOn: Set<UUID> = []
     @ObservationIgnored private var last: Task<Void, Never>?
 
-    init(sender: any FriendContributing) { self.sender = sender }
+    init(sender: any FriendContributing) {
+        self.sender = sender
+        sender.writing.show(on: self)
+    }
 
     var writing: MyWriting { sender.writing }
     private var zoneName: String { sender.zone.zoneName }
@@ -142,7 +147,7 @@ public final class FriendWritingModel {
 
     /// After each whole read.
     func read(_ reading: FriendChapterReading) {
-        show(reading)
+        show(reading, isRead: true)
         guard !isSettled else { return }
         isSettled = true
         // What may have gone out before the page was opened.
@@ -150,16 +155,25 @@ public final class FriendWritingModel {
     }
 
     /// Also how the chapter was seen before, while it can't be read.
-    func show(_ reading: FriendChapterReading?) {
+    func show(_ reading: FriendChapterReading?, isRead: Bool = false) {
         let me = sender.account
         mayWrite = reading.map { $0.writers[me]?.after(.post, by: me, writer: me, starter: $0.starter) != nil } ?? false
-        load()
+        load(isRead: isRead)
     }
 
     /// One row for every piece of writing that no field shows, and that none
     /// would show if the person opened it. If the files can't be read now,
     /// what was shown stays.
-    func load() {
+    /// - Parameter isRead: the chapter was read this moment. Only then the page
+    ///   can say that words are in it.
+    func load(isRead: Bool = false) {
+        loadHere(isRead: isRead)
+        writing.tellOtherPages(than: self)
+    }
+
+    func wordsChanged() { loadHere(isRead: false) }
+
+    private func loadHere(isRead: Bool) {
         guard isOpen, let entries = try? writing.contents().entries, let notes = try? sender.notes() else { return }
         let open = Set(notes.filter { $0.kind == .post }.flatMap(\.words).map(\.submissionID))
         let reading = page?.reading
@@ -170,7 +184,7 @@ public final class FriendWritingModel {
             if let field, field.isInline, !field.isLeft { continue }
             if field == nil, writing.isInUse(entry.id) { continue }
             guard let shown = unsent(entry, field: field, open: open, among: entries, in: reading) else { continue }
-            if field == nil, settled(shown, entry, in: reading) { continue }
+            if isRead, field == nil, settled(shown, entry, in: reading) { continue }
             found.append(shown)
         }
         guard found != unsent else { return }
@@ -198,9 +212,11 @@ public final class FriendWritingModel {
             if let last { return words(.unanswered, last.text, last.place, last.record, last.replacing) }
         }
         let state: Unsent.State = last?.outcome == .notKnown ? .notThere : .notAdded
-        if let draft, entry.isOpenEnd || !draft.changesNothing {
+        // Put back as they were, but those aren't there any more.
+        let isGone = draft?.record.flatMap { record in reading.map { !$0.names.contains(record) } } ?? false
+        if let draft, entry.isOpenEnd || !draft.changesNothing || isGone {
             // Only typed: it waits in the field one opens there.
-            if !entry.isOpenEnd, field != nil || isBehindAField(entry, draft, among: entries, in: reading) { return nil }
+            if !entry.isOpenEnd, field != nil || isBehindAField(entry, draft, open: open, among: entries, in: reading) { return nil }
             return words(entry.isOpenEnd ? state : .notAdded, draft.text, draft.place, draft.record, draft.replacing)
         }
         guard entry.isOpenEnd, let last else { return nil }
@@ -232,12 +248,16 @@ public final class FriendWritingModel {
     /// The page offers a field at its place, that field takes this draft, and
     /// none with other words is open there.
     private func isBehindAField(
-        _ entry: MyWriting.Entry, _ draft: MyWriting.Draft, among entries: [MyWriting.Entry], in reading: FriendChapterReading?
+        _ entry: MyWriting.Entry, _ draft: MyWriting.Draft, open: Set<String>, among entries: [MyWriting.Entry],
+        in reading: FriendChapterReading?
     ) -> Bool {
         guard mayWrite, let reading else { return false }
         let spot = Spot(draft)
         if let record = draft.record {
             guard reading.entries.contains(where: { $0.name == record && $0.writer == reading.me }) else { return false }
+            // The pencil waits for the answer about other words of theirs.
+            let sent = entries.compactMap(\.submissions.last).filter { $0.outcome == .notKnown && open.contains($0.id) }
+            guard !sent.contains(where: { $0.record == record && $0.replacing != nil }) else { return false }
         } else if let photo = draft.place.photoID {
             guard reading.photos.contains(where: { $0.id.name == photo }) else { return false }
         }
@@ -271,7 +291,7 @@ public final class FriendWritingModel {
     private func finish(_ notes: [FriendAction]) async {
         for note in notes where !Task.isCancelled {
             guard note.kind == .post else {
-                _ = await sender.finishTakingOut(note)
+                _ = try? await takeOut(note)
                 continue
             }
             if case .added(let notThereNow) = await sender.finish(note) { found(note.words.filter { !notThereNow.contains($0.record) }) }
@@ -296,6 +316,9 @@ public final class FriendWritingModel {
     /// wish to delete what these are to replace.
     func finishBefore(_ record: String?) async throws {
         await finish(try sender.notes().filter { note in note.kind == .post || record.map(note.targets.contains) ?? false })
+        // Else the wish would take the new words, later.
+        guard let record, try sender.notes().contains(where: { $0.targets.contains(record) }) else { return }
+        throw FriendNotSent.entryGone
     }
 
     /// The person asks what became of it.
@@ -371,10 +394,9 @@ public final class FriendWritingModel {
     private func field(for words: Unsent) -> FriendWordsEditor {
         let place = MyWriting.Place(chapterID: zoneName, photoID: words.photo?.name)
         let entry = page?.reading?.entries.first { $0.name == words.record }
-        let isGone = isGone(words)
         return FriendWordsEditor(
-            model: self, id: words.id, place: place, text: words.text, record: isGone ? nil : words.record,
-            original: isGone ? nil : words.replacing, now: entry?.text
+            model: self, id: words.id, place: place, text: words.text, record: words.record, original: words.replacing,
+            isGone: isGone(words), now: entry?.text
         )
     }
 
@@ -454,7 +476,31 @@ public final class FriendWritingModel {
     public func takeOut(_ name: String) {
         guard isOpen, takingOut.insert(name).inserted else { return }
         trouble = nil
-        run { await self.takeOutNow(name) }
+        // Confirmed, so it goes on if the page closes.
+        run(untilDone: true) { await self.takeOutNow(name) }
+    }
+
+    /// Goes on with a take-out that may not have got there. The words may say
+    /// something else by now.
+    private func takeOut(_ note: FriendAction) async throws -> FriendTakeOutOutcome {
+        try keepCopies(of: note.targets, in: try await sender.read().reading)
+        return await sender.finishTakingOut(note)
+    }
+
+    /// This person's words, before they are deleted in the chapter. Throws if
+    /// there can't be a copy: then they must stay there.
+    private func keepCopies(of names: [String], in reading: FriendChapterReading) throws {
+        for name in names {
+            if let entry = reading.entries.first(where: { $0.name == name }) {
+                guard entry.writer == sender.account else { continue }
+                try writing.keepCopy(
+                    entry.text, id: known(name)?.id ?? Self.id(of: name, in: zoneName), place: place(of: entry), record: name,
+                    writtenAt: entry.created
+                )
+            } else if let record = reading.unavailable.first(where: { $0.name == name }) {
+                guard case .photo = record.kind else { throw FriendNotTakenOut.notRead }
+            }
+        }
     }
 
     private func takeOutNow(_ name: String) async {
@@ -464,21 +510,13 @@ public final class FriendWritingModel {
         do {
             let outcome: FriendTakeOutOutcome
             if let note = try sender.notes().first(where: { $0.targets.contains(name) }) {
-                outcome = await sender.finishTakingOut(note)
+                outcome = try await takeOut(note)
             } else {
                 // A change of these words may still be on its way.
                 await finish(try sender.notes().filter { $0.words.contains { $0.record == name } })
                 let seen = try await sender.read()
-                if let entry = seen.reading.entries.first(where: { $0.name == name }) {
-                    guard entry.writer == sender.account else { throw FriendNotTakenOut.notYours }
-                    try writing.keepCopy(
-                        entry.text, id: known(name)?.id ?? Self.id(of: name, in: zoneName), place: place(of: entry), record: name,
-                        writtenAt: entry.created
-                    )
-                } else if let record = seen.reading.unavailable.first(where: { $0.name == name }) {
-                    // Words without their text: there would be no copy.
-                    guard case .photo = record.kind else { throw FriendNotTakenOut.notRead }
-                }
+                if seen.reading.entries.contains(where: { $0.name == name && $0.writer != sender.account }) { throw FriendNotTakenOut.notYours }
+                try keepCopies(of: [name], in: seen.reading)
                 let isThere = seen.reading.names.contains(name)
                 outcome = isThere ? try await sender.takeOut([name], seen: seen) : .takenOut
             }
@@ -505,7 +543,7 @@ public final class FriendWritingModel {
 
     /// One after another: one post must be settled before the next.
     @discardableResult
-    func run(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    func run(untilDone: Bool = false, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let id = UUID(), before = last
         isWorking = true
         let task = Task { [weak self] in
@@ -515,9 +553,11 @@ public final class FriendWritingModel {
             // Also for a field that closed while it was sending.
             self.load()
             self.tasks[id] = nil
+            self.goingOn.remove(id)
             self.isWorking = !self.tasks.isEmpty
         }
         tasks[id] = task
+        if untilDone { goingOn.insert(id) }
         last = task
         return task
     }
@@ -530,6 +570,6 @@ public final class FriendWritingModel {
         for field in fields { field.leave() }
         writing.save()
         isOpen = false
-        for task in tasks.values { task.cancel() }
+        for (id, task) in tasks where !goingOn.contains(id) { task.cancel() }
     }
 }
