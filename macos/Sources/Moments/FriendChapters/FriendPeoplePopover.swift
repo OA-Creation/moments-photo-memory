@@ -1,27 +1,38 @@
 import MomentsCore
 import SwiftUI
 
-/// "2 people" at the top right of a chapter that this person started, and
-/// its list (approved mock-up m08). The question before somebody is put out
-/// stands over the page (m14): the popover closes for it.
+/// "2 people" at the top right of a chapter, and its list: with who asks and
+/// "Stop sharing…" for whoever started it (approved mock-up m08), with the way
+/// out for a guest (as p25 on the iPhone). A question stands over the page
+/// (m14, m15): the popover closes for it.
 struct FriendPeopleButton: View {
-    let people: FriendPeopleModel
-    /// As the shelf counted them, until the list was seen.
-    let before: Int
+    let model: FriendReadingModel
     @State private var isShown = false
     @State private var height: CGFloat = 0
 
     var body: some View {
         Button { isShown.toggle() } label: {
-            Label(FriendWords.people(people.count ?? before), systemImage: "person.2")
+            Label(FriendWords.people(model.people?.count ?? model.list?.count ?? model.card.people.count), systemImage: "person.2")
                 .labelStyle(.titleAndIcon)
         }
         .accessibilityIdentifier("friends.people")
         .popover(isPresented: $isShown, arrowEdge: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    FriendPeopleCards(people: people)
-                    FriendPeopleList(people: people, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16)
+                    if let people = model.people {
+                        FriendPeopleCards(people: people)
+                        FriendPeopleList(
+                            people: people, list: model.list, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16
+                        )
+                    }
+                    if let stop = model.stop { stopRow(stop) }
+                    if let stay = model.stay {
+                        FriendStayCards(stay: stay)
+                        if model.listFailed { listNotice }
+                        FriendGuestList(
+                            model: model, stay: stay, group: FriendMacGroup(), nameFont: .body, detailFont: .callout, spacing: 16
+                        )
+                    }
                 }
                 .padding(16)
                 .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
@@ -32,11 +43,36 @@ struct FriendPeopleButton: View {
             }
             .frame(width: 360, height: min(max(height, 160), 560))
             .background(Paper.raised)
-            .task { await people.refresh() }
+            .task { if let people = model.people, !people.needsNewerSystem { await people.refresh() } }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("friends.people.list")
         }
-        .onChange(of: people.question?.id) { (_: UUID?, asked: UUID?) in if asked != nil { isShown = false } }
+        .onChange(of: asked) { (_: UUID?, asked: UUID?) in if asked != nil { isShown = false } }
+        .onChange(of: model.isGone) { (_: Bool, isGone: Bool) in if isGone { isShown = false } }
+    }
+
+    private var asked: UUID? { model.people?.question?.id ?? model.stop?.question?.id ?? model.stay?.question?.id }
+
+    private func stopRow(_ stop: FriendStopModel) -> some View {
+        Button { Task { await stop.ask() } } label: {
+            FriendPeopleRow(
+                symbol: "xmark", title: String(localized: "Stop sharing…", table: "Friends"), color: Paper.accent, nameFont: .body,
+                detailFont: .callout
+            )
+        }
+        .buttonStyle(.plain)
+        .modifier(FriendMacGroup())
+        .disabled(!stop.mayStop)
+        .opacity(stop.mayStop ? 1 : 0.6)
+        .accessibilityIdentifier("friends.people.stop")
+    }
+
+    private var listNotice: some View {
+        let words = FriendWords.peopleNotice(.offline)
+        return FriendShelfNote(symbol: "info.circle", title: words.title, detail: words.detail) {
+            FriendShelfAction(FriendWords.tryAgain, id: "friends.people.retry") { await model.loadList() }
+        }
+        .accessibilityIdentifier("friends.people.notice")
     }
 }
 

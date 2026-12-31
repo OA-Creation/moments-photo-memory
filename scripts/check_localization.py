@@ -115,6 +115,9 @@ NUMBER_KEYS = {
     'The %@ photos you added are removed too. After leaving you can’t change or delete words here.': (['Friends'], {
         ('Moments/Sharing/FriendStayViews.swift', 'photos'): 1,
     }),
+    'This shared chapter is deleted for good, with its %@ photos and everyone’s words. Save the photos you want first. Your own chapters, photos and memories don’t change.': (['Friends'], {
+        ('Moments/FriendChapters/FriendEndViews.swift', 'asked.photos'): 1,
+    }),
     'added %@': (['Friends'], {
         ('Moments/Sharing/FriendPeopleViews.swift', 'photos'): 1,
     }),

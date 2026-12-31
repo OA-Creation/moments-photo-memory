@@ -42,6 +42,7 @@ final class FriendStarting {
     init(host: FriendChaptersHost) {
         self.host = host
         host.accountChanged = { [weak self] in self?.followAccount() }
+        host.stopDoor = { [weak self] (zone: FriendChapterZone) -> (any FriendStopDoor)? in self?.chapter(zone) }
         if host.signedIn != nil { followAccount() }
     }
 

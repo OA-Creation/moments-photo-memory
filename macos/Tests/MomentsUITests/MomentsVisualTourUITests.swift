@@ -2213,6 +2213,36 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("31", "名单里少了人", "篇章上面没有这张卡片")
         }
+        endOfChapterWithFriends()
+    }
+
+    /// Stopping the chapter that I started, and leaving somebody else's.
+    private func endOfChapterWithFriends() {
+        openRead("whole", more: ["-MomentsFriendEndDemo", "stopLost"], list: "asks")
+        control("friends.people", timeout: 20)?.click()
+        control("friends.people.stop", timeout: 20)?.click()
+        if app.sheets.firstMatch.waitForExistence(timeout: 10) {
+            settle(0.6)
+            shot("32", "停止共享前")
+            app.sheets.buttons.element(boundBy: 1).click()
+        } else {
+            missing("32", "停止共享前", "点了「停止共享…」没有问")
+        }
+        if find("friends.stop.card", timeout: 20) != nil {
+            settle(0.6)
+            shot("33", "不确定共享停止了没有")
+        } else {
+            missing("33", "不确定共享停止了没有", "篇章上面没有这张卡片")
+        }
+        openRead("whole")
+        control("friends.people", timeout: 20)?.click()
+        control("friends.people.leave", timeout: 20)?.click()
+        if find("friends.stay.leave", timeout: 20) != nil {
+            settle(0.6)
+            shot("34", "退出前")
+        } else {
+            missing("34", "退出前", "点了「退出」没有问")
+        }
     }
 
     private func downInChapter(to identifier: String) {

@@ -6,7 +6,7 @@ import SwiftUI
 /// missing, gone or offline as on the iPhone): its cover, the words about
 /// all of it, then a grid of photos for each day, each with who added it and
 /// what everybody wrote, where this person writes and adds photos, too.
-/// Whoever started it has its people at the top right (`FriendPeopleButton`).
+/// Its people are at the top right (`FriendPeopleButton`).
 struct FriendChapterReadView: View {
     let model: FriendReadingModel
     private let host = FriendChaptersHost.shared
@@ -34,9 +34,11 @@ struct FriendChapterReadView: View {
         ScrollView {
             if host.isShown, !model.isForgotten {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let stop = model.stop { FriendStopCards(stop: stop) }
                     cover
                     if let note { noteCard(note) }
                     if let people = model.people { FriendPeopleCards(people: people, isOnPage: true) }
+                    if let stay = model.stay { FriendStayCards(stay: stay) }
                     if let notice = model.writing?.photoNotice { photoNotice(notice) }
                     if let page = model.page {
                         ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
@@ -78,17 +80,22 @@ struct FriendChapterReadView: View {
         .navigationSubtitle("")
         .friendWriting(model, isOverPhoto: false)
         .toolbar {
-            if let people = model.people, host.isShown, !model.isForgotten {
-                ToolbarItem(placement: .primaryAction) { FriendPeopleButton(people: people, before: model.card.people.count) }
+            if model.people != nil || model.stay != nil, host.isShown, !model.isForgotten {
+                ToolbarItem(placement: .primaryAction) { FriendPeopleButton(model: model) }
             }
         }
         .friendPeopleQuestion(model.people)
+        .friendStayQuestion(model)
+        .friendStopQuestion(model)
         .sheet(item: $opened) { (photo: FriendOpenedPhoto) in
             FriendPhotoSheet(model: model, first: photo.id, size: Self.sheetSize(in: pageSize)) { opened = nil }
         }
         .onAppear { host.page(model, isNow: .open) }
         // However it goes away: another page, a chapter opened over it.
-        .onDisappear { if host.reading === model { host.reading = nil } }
+        .onDisappear {
+            model.stay?.hideLeaving()
+            if host.reading === model { host.reading = nil }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.read")
     }
