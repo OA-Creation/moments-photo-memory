@@ -4757,6 +4757,12 @@ private struct TripDetailView: View {
                     TripShareButton(tripID: model.id, tripName: realTitleForExternalSharing)
                 }
             }
+            if FriendStarting.shared.isOffered, let model, !trip.isUnsorted, !trip.orderedItems.isEmpty,
+               !TripRegrouping.isPartnerReceivedChapter(model, sharing: sharing, context: modelContext) {
+                ToolbarItem {
+                    FriendStartButton(trip: model, name: realTitleForExternalSharing)
+                }
+            }
             if let target {
                 ToolbarItem {
                     TrailingMenuButton(

@@ -73,6 +73,11 @@ public struct FriendWholeChapter: Equatable, Sendable {
     public let reading: FriendChapterReading
     /// By record name, without the records that weren't read.
     public let systemFields: [String: Data]
+
+    public init(reading: FriendChapterReading, systemFields: [String: Data]) {
+        self.reading = reading
+        self.systemFields = systemFields
+    }
 }
 
 /// Reads one chapter whole, or not at all. Every page is followed; a record
