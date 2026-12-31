@@ -117,15 +117,18 @@ extension FriendWords {
     /// "Nov 27 – Dec 1 · 5 days · 16 photos". The year only if it isn't this one.
     static func range(_ page: FriendChapterPage, now: Date = Date()) -> String {
         var parts: [String] = []
-        if let days = page.range {
-            let years: [Int] = [days.first, days.last].map { (date: Date) -> Int in FriendChapterPage.calendar.component(.year, from: date) }
-            let isThisYear: Bool = years.allSatisfy { $0 == Calendar(identifier: .gregorian).component(.year, from: now) }
-            let style: Date.FormatStyle = isThisYear ? .dateTime.month(.abbreviated).day() : .dateTime.year().month(.abbreviated).day()
-            let first: String = days.first.formatted(inGMT(style)), last: String = days.last.formatted(inGMT(style))
-            parts = [first == last ? first : first + " – " + last, String(localized: "\(days.count) days")]
-        }
+        if let days = page.range { parts = [self.days(days, now: now), String(localized: "\(days.count) days")] }
         if page.photoCount > 0 { parts.append(photos(page.photoCount)) }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Nov 27 – Dec 1"
+    static func days(_ days: ChapterDays, now: Date = Date()) -> String {
+        let years: [Int] = [days.first, days.last].map { (date: Date) -> Int in FriendChapterPage.calendar.component(.year, from: date) }
+        let isThisYear: Bool = years.allSatisfy { $0 == Calendar(identifier: .gregorian).component(.year, from: now) }
+        let style: Date.FormatStyle = isThisYear ? .dateTime.month(.abbreviated).day() : .dateTime.year().month(.abbreviated).day()
+        let first: String = days.first.formatted(inGMT(style)), last: String = days.last.formatted(inGMT(style))
+        return first == last ? first : first + " – " + last
     }
 
     /// Nil if iCloud doesn't say who.

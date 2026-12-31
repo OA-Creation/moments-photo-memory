@@ -131,7 +131,7 @@ struct FriendStartConfirmation: View {
         if !round.photos.isEmpty {
             facts.append(.init(
                 id: "size", symbol: "icloud", title: String(
-                    localized: "About \(FriendStartWords.megabytes(round.bytes)) of your iCloud storage", table: "Friends"
+                    localized: "About \(FriendWords.megabytes(round.bytes)) of your iCloud storage", table: "Friends"
                 ), detail: String(localized: "Photos your friends add count here too.", table: "Friends")
             ))
         }
@@ -288,10 +288,4 @@ enum FriendStartWords {
 
     static func photos(_ count: Int) -> String { String(localized: "\(count) photos") }
     static func texts(_ count: Int) -> String { String(localized: "\(count) texts", table: "Friends") }
-
-    /// Never less than the copies take: rounded up to a tenth, in Apple's MB.
-    static func megabytes(_ bytes: Int) -> String {
-        let tenths: Double = max(1, (Double(bytes) / 100_000).rounded(.up))
-        return (tenths / 10).formatted(.number.precision(.fractionLength(0 ... 1))) + " MB"
-    }
 }

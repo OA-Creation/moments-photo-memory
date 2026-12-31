@@ -142,6 +142,9 @@ targets:
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
       - path: Sources/Moments/Sharing/DailySentPhotos.swift
+      - path: Sources/Moments/Sharing/FriendAddCopies.swift
+      - path: Sources/Moments/Sharing/FriendAddDemo.swift
+      - path: Sources/Moments/Sharing/FriendAddViews.swift
       - path: Sources/Moments/Sharing/FriendChapterCloud.swift
       - path: Sources/Moments/Sharing/FriendChapterCloudSink.swift
       - path: Sources/Moments/Sharing/FriendChaptersDemo.swift

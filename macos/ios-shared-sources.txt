@@ -190,6 +190,9 @@ Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/DailySentPhotos.swift
+Sharing/FriendAddCopies.swift
+Sharing/FriendAddDemo.swift
+Sharing/FriendAddViews.swift
 Sharing/FriendChapterCloud.swift
 Sharing/FriendChapterCloudSink.swift
 Sharing/FriendChaptersDemo.swift

@@ -99,8 +99,20 @@ NUMBER_KEYS = {
     '%@ left.': (['Friends'], {
         ('Moments/FriendChapters/FriendStartPages.swift', 'flow.left'): 1,
         ('Moments/FriendChapters/FriendStartSheet.swift', 'flow.left'): 1,
+        ('Moments/Sharing/FriendAddViews.swift', 'flow.left'): 1,
+    }),
+    'Add %@ photos': (['Friends'], {
+        ('Moments/FriendChapters/FriendStartPages.swift', 'flow.round?.photos.count ?? 0'): 1,
+        ('Moments/Sharing/FriendAddViews.swift', 'flow.round?.photos.count ?? 0'): 1,
+    }),
+    'Without a date: %@. They go to the end of the chapter.': (['Friends'], {
+        ('Moments/Sharing/FriendAddViews.swift', 'round.undated'): 1,
+    }),
+    'Photo %@ is downloading from iCloud. Nothing has been added yet.': (['Friends'], {
+        ('MomentsPhone/FriendChapters/FriendAddSheet.swift', 'current'): 1,
     }),
     'Photo %@ of %@. Some have to be downloaded from iCloud first.': (['Friends'], {
+        ('Moments/FriendChapters/FriendAddSheet.swift', 'current, total'): 1,
         ('Moments/FriendChapters/FriendStartSheet.swift', 'current, total'): 1,
     }),
     'Undo within %@ s to stop notifications': (['Recent'], {

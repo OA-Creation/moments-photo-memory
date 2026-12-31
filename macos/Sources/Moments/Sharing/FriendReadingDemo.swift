@@ -27,7 +27,7 @@ final class FriendReadingDemo {
         case nameless
         /// 60 more photos, to scroll.
         case many
-        /// Mia's iCloud has no space for more words.
+        /// Mia's iCloud has no space for more words and photos.
         case full
         /// The first words arrive, but iCloud's answer doesn't.
         case lost

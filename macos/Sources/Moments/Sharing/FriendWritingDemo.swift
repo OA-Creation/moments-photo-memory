@@ -65,7 +65,7 @@ final class FriendWritingDemo: FriendChapterSource, FriendChapterSink {
         // Long enough to see that something is on its way.
         try? await Task.sleep(for: .milliseconds(300))
         let names: [String] = request.saves.map(\.name) + request.deletes
-        if state == .full, request.saves.contains(where: { $0.type == "Memory" }) {
+        if state == .full, request.saves.contains(where: { $0.type != "Trip" }) {
             let refused = names.map { (name: String) in (name, FriendAnswer.Record.refused(.storageFull)) }
             return FriendAnswer(records: Dictionary(uniqueKeysWithValues: refused), whole: nil)
         }
