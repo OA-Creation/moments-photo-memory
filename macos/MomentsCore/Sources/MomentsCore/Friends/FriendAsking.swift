@@ -102,6 +102,12 @@ public struct FriendRequestNote: Equatable, Sendable, Codable, Identifiable {
     public var askedAt: Date
     /// iCloud took it. If false, it may have arrived or not.
     public var isConfirmed: Bool
+
+    public init(id: String, askedAt: Date, isConfirmed: Bool) {
+        self.id = id
+        self.askedAt = askedAt
+        self.isConfirmed = isConfirmed
+    }
 }
 
 /// The reminders of one account, on this device only and out of backups.
@@ -154,6 +160,9 @@ public final class FriendRequestNotes {
             try disk.remove(file(id))
         }
     }
+
+    /// When the chapter behind this link is there.
+    public func forget(_ link: FriendChapterLink) throws { try forget(link.fingerprint) }
 
     func save(_ note: FriendRequestNote) throws {
         try attempt {
