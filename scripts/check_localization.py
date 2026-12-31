@@ -38,6 +38,7 @@ CATALOGS = 'Sources/Moments/Resources/'
 NUMBER_KEYS = {
     '%@ photos': (['Localizable', 'Friends'], {
         ('Moments/Backup/BackupViews.swift', 'photos'): 1,
+        ('Moments/FriendChapters/FriendStartPages.swift', 'count'): 1,
         ('Moments/Library/CalendarBrowseModel.swift', 'cell.photoCount'): 1,
         ('Moments/Library/CalendarBrowseView.swift', 'day.photoCount'): 1,
         ('Moments/Library/CalendarBrowseView.swift', 'month.photoCount'): 1,
