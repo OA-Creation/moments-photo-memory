@@ -1033,6 +1033,46 @@ final class FriendWritingModelTests: XCTestCase {
         XCTAssertEqual(there, ["Once more"])
     }
 
+    func testWordsThatCantBeReadNowAreNotDeletedWithoutACopy() async throws {
+        try await elsewhere(anna, "From the Mac", .newUnder(photo))
+        let model = await open()
+        let words = try mine(model)
+        model.writing?.edit(words)
+        cloud.unread = [words.id]
+        model.writing?.editor?.deleteFromChapter()
+        await rest(model)
+        let there = try await onServer()
+        XCTAssertEqual(there, ["From the Mac"])
+        XCTAssertEqual(model.writing?.trouble?.name, words.id)
+        // Once they can be read, the person's next try works.
+        cloud.unread = []
+        model.writing?.takeOut(words.id)
+        await rest(model)
+        XCTAssertNil(model.writing?.trouble)
+        XCTAssertEqual(try everything(), ["From the Mac"])
+        let left = try await onServer()
+        XCTAssertEqual(left, [])
+    }
+
+    /// As the app's source gives a record it couldn't have: without a creator.
+    func testTheStartersOwnWordsThatCantBeReadNow() async throws {
+        try await elsewhere(starter, "From my Mac", .newUnder(photo))
+        for isGuest in [true, false] {
+            let me = isGuest ? anna : starter
+            if isGuest { try await elsewhere(anna, "Guest", .newUnder(photo)) }
+            let model = await open(me)
+            let words = try mine(model)
+            model.writing?.edit(words)
+            let c = sender(me).source
+            c.unread = [words.id]; c.unreadHaveNoCreator = true
+            model.writing?.editor?.deleteFromChapter()
+            await rest(model)
+            c.unread = []
+            let mine = try sender(me).writing.contents().entries.flatMap(\.submissions).map(\.text)
+            XCTAssertTrue(server.contents[words.id] != nil || mine.contains(words.text))
+        }
+    }
+
     /// Should the same chapter ever be open twice: a draft is in one field.
     func testADraftIsInOneFieldOfAllPages() async throws {
         let one = await open(), two = await open()

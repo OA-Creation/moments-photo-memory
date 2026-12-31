@@ -475,6 +475,9 @@ public final class FriendWritingModel {
                         entry.text, id: known(name)?.id ?? Self.id(of: name, in: zoneName), place: place(of: entry), record: name,
                         writtenAt: entry.created
                     )
+                } else if let record = seen.reading.unavailable.first(where: { $0.name == name }) {
+                    // Words without their text: there would be no copy.
+                    guard case .photo = record.kind else { throw FriendNotTakenOut.notRead }
                 }
                 let isThere = seen.reading.names.contains(name)
                 outcome = isThere ? try await sender.takeOut([name], seen: seen) : .takenOut

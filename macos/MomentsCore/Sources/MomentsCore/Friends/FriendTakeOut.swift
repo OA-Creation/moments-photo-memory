@@ -10,6 +10,8 @@ public enum FriendNotTakenOut: Error, Equatable, Sendable {
     /// started the chapter can take that out.
     case notYours
     case wrongAccount
+    /// Words whose text can't be read now, so they couldn't be kept here.
+    case notRead
     /// An edit changed words that were there before; taking those out is
     /// something else than taking the edit back.
     case isEdit
