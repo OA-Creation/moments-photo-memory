@@ -122,6 +122,21 @@ final class FriendWritingUITests: PhoneUITestCase {
 
     /// p23: changed on another device meanwhile; the person chooses.
     func testWordsChangedElsewhere() {
+        changeWordsChangedElsewhere()
+        expect("friends.compare.useMine", "No choice").tap()
+        XCTAssertTrue(saying("friends.read.words", " ok").waitForExistence(timeout: timeout))
+    }
+
+    /// The other choice: the page behind the sheet shows the chapter's newer words.
+    func testKeepingTheWordsChangedElsewhere() {
+        changeWordsChangedElsewhere()
+        expect("friends.compare.keepTheirs", "No choice").tap()
+        XCTAssertTrue(any("friends.write.sheet").waitForNonExistence(timeout: timeout), "The sheet stays")
+        XCTAssertTrue(saying("friends.read.words", "豆腐和热茶").waitForExistence(timeout: timeout), "The page shows the old words")
+        XCTAssertFalse(saying("friends.read.words", "豆腐比雨还好喝").exists, "The old words are still there")
+    }
+
+    private func changeWordsChangedElsewhere() {
         read("changed")
         reach(saying("friends.read.words", "豆腐比雨还好喝"), "My words are missing")
         reach(any("friends.words.edit"), "No pencil").tap()
@@ -129,8 +144,6 @@ final class FriendWritingUITests: PhoneUITestCase {
         expect("friends.write.send", "No button").tap()
         XCTAssertTrue(app.staticTexts["这段字刚在别处改过"].waitForExistence(timeout: timeout), "It does not say so")
         expect("friends.compare.chapter", "The chapter's words are missing")
-        expect("friends.compare.useMine", "No choice").tap()
-        XCTAssertTrue(saying("friends.read.words", " ok").waitForExistence(timeout: timeout))
     }
 
     /// p44: the photo goes while the words are on their way.

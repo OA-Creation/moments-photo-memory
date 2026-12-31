@@ -250,8 +250,9 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             // The same piece of writing got there another way.
             let entry = try model.writing.contents().entries.first { $0.id == entryID }
             if let there = entry?.submissions.last(where: { $0.outcome == .added && $0.text == text })?.record,
-               chapter.entries.contains(where: { $0.name == there && $0.text == text }) {
+               let words = chapter.entries.first(where: { $0.name == there && $0.text == text }) {
                 try setAside()
+                model.landed(words)
                 end()
                 return nil
             }
@@ -268,7 +269,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             return nil
         }
         guard entry.text == original else {
-            stage = .compare(inChapter: entry.text)
+            compare(with: entry)
             return nil
         }
         return .edit(record)
@@ -291,7 +292,7 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
             if why == .storageFull {
                 stage = .full(wasNever ? .notAdded : .notThere)
             } else if let now = await changedElsewhere(sent) {
-                stage = .compare(inChapter: now)
+                compare(with: now)
             } else {
                 await over()
             }
@@ -306,10 +307,17 @@ public final class FriendWordsEditor: Identifiable, MyWritingField {
         }
     }
 
-    private func changedElsewhere(_ sent: String) async -> String? {
+    /// The page behind the sheet shows them, too: the person may choose them,
+    /// or just close.
+    private func compare(with now: FriendChapterReading.Entry) {
+        stage = .compare(inChapter: now.text)
+        model.landed(now)
+    }
+
+    private func changedElsewhere(_ sent: String) async -> FriendChapterReading.Entry? {
         guard let record, let seen = try? await model.sender.read(),
               let entry = seen.reading.entries.first(where: { $0.name == record }), entry.text != original, entry.text != sent else { return nil }
-        return entry.text
+        return entry
     }
 
     /// Nothing was sent. The page shows the words as not added.
