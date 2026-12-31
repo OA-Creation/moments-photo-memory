@@ -401,16 +401,20 @@ enum PaperMetrics {
 
 /// The shell for every sheet: a serif title with an optional line under it,
 /// the body, and a footer of buttons set on a slightly darker band. Keeps
-/// every sheet's edges, title and buttons in the same places.
+/// every sheet's edges, title and buttons in the same places. `titleID` names
+/// one page of a sheet that has an identifier of its own: a second one on the
+/// whole page would be lost under the sheet's.
 struct PaperSheet<Content: View, Footer: View>: View {
     let title: String
     var subtitle: String?
+    var titleID: String?
     @ViewBuilder var content: Content
     @ViewBuilder var footer: Footer
 
-    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+    init(_ title: String, subtitle: String? = nil, titleID: String? = nil, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
         self.title = title
         self.subtitle = subtitle
+        self.titleID = titleID
         self.content = content()
         self.footer = footer()
     }
@@ -418,9 +422,7 @@ struct PaperSheet<Content: View, Footer: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(PaperType.title)
-                    .foregroundStyle(Paper.ink)
+                if let titleID { heading.accessibilityIdentifier(titleID) } else { heading }
                 if let subtitle {
                     Text(subtitle)
                         .font(.callout)
@@ -449,6 +451,12 @@ struct PaperSheet<Content: View, Footer: View>: View {
         .background(Paper.canvas)
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)
+    }
+
+    private var heading: some View {
+        Text(title)
+            .font(PaperType.title)
+            .foregroundStyle(Paper.ink)
     }
 }
 

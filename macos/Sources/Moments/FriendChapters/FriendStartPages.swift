@@ -52,7 +52,7 @@ struct FriendStartConfirmation: View {
     @Bindable var flow: FriendStartFlow
 
     var body: some View {
-        PaperSheet(title) {
+        PaperSheet(title, titleID: "friends.start.confirm") {
             VStack(alignment: .leading, spacing: 12) {
                 if !flow.hasLanded { name }
                 FriendStartFacts(facts: facts)
@@ -88,8 +88,6 @@ struct FriendStartConfirmation: View {
         }
         .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("friends.start.confirm")
     }
 
     private var title: String {
@@ -152,7 +150,7 @@ struct FriendStartTrouble: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
 
     var body: some View {
-        PaperSheet(title) {
+        PaperSheet(title, titleID: "friends.start.trouble") {
             VStack(alignment: .leading, spacing: 10) {
                 if let reason {
                     PaperStatus(.info, reason.title)
@@ -192,8 +190,6 @@ struct FriendStartTrouble: View {
         }
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("friends.start.trouble")
     }
 
     private var title: String {

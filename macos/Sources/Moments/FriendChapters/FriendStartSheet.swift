@@ -222,7 +222,7 @@ struct FriendStartSheet: View {
 
     private func preparing(done: Int, total: Int) -> some View {
         let current: Int = min(done + 1, max(total, 1))
-        return PaperSheet(String(localized: "Getting photos ready", table: "Friends")) {
+        return PaperSheet(String(localized: "Getting photos ready", table: "Friends"), titleID: "friends.start.preparing") {
             VStack(alignment: .leading, spacing: 12) {
                 ProgressView(value: Double(min(done, total)), total: Double(max(total, 1)))
                     .tint(Paper.accent)
@@ -244,8 +244,6 @@ struct FriendStartSheet: View {
         }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("friends.start.preparing")
     }
 
     // MARK: The link
