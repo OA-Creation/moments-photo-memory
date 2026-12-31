@@ -189,4 +189,59 @@ final class FriendShelfTests: XCTestCase {
         XCTAssertEqual(heard, 1)
         XCTAssertTrue(model.isReady)
     }
+
+    func testWhatIsNotALinkIsNeverSent() async {
+        let model = FriendChaptersModel()
+        model.use(tools(ask: { _ in XCTFail("Sent"); return .outdated }))
+        let step = await model.askToJoin("https://example.com/abc")
+        XCTAssertEqual(step, .stay)
+        XCTAssertEqual(model.notice, .notALink)
+    }
+
+    func testASecondTapSendsNothing() async {
+        let model = FriendChaptersModel()
+        let text = link.url.absoluteString
+        var asked = 0
+        model.use(tools(ask: { _ in
+            asked += 1
+            if asked == 1 {
+                let second = await model.askToJoin(text)
+                XCTAssertEqual(second, .stay)
+            }
+            return .submitted(FriendRequestNote(id: "a", askedAt: Date(), isConfirmed: true))
+        }))
+        let step = await model.askToJoin(text)
+        XCTAssertEqual(step, .asked)
+        XCTAssertEqual(asked, 1)
+        XCTAssertFalse(model.isJoining)
+    }
+
+    func testEveryAnswerHasItsOwnStep() async {
+        let model = FriendChaptersModel()
+        let cases: [(any Error, FriendChaptersModel.JoinStep, FriendChaptersModel.JoinNotice?)] = [
+            (FriendNotAsked.meaning(.isIn(hers)), .isIn, nil),
+            (FriendNotAsked.meaning(.own(mine)), .isIn, nil),
+            (FriendNotAsked.meaning(.invited(hers)), .mayAccept(link), nil),
+            (FriendNotAsked.meaning(.newerVersion), .stay, .newerVersion),
+            (FriendNotAsked.meaning(.somethingElse), .stay, .notALink),
+            (FriendNotAsked.leadsNowhere, .stay, .leadsNowhere),
+            (FriendSendTrouble.wait(seconds: 1), .stay, .offline),
+            (FriendNotAsked.wrongAccount, .stay, .failed),
+        ]
+        for (error, step, notice) in cases {
+            model.use(tools(ask: { _ in throw error }))
+            let told = await model.askToJoin(link.url.absoluteString)
+            XCTAssertEqual(told, step, "\(error)")
+            XCTAssertEqual(model.notice, notice, "\(error)")
+        }
+        for (entry, step, notice) in [
+            (FriendEntry.canAsk, .stay, nil), (.mayAccept(hers), .mayAccept(link), nil), (.own(mine), .isIn, nil),
+            (.leadsNowhere, .stay, .leadsNowhere), (.notKnown(why: nil), .stay, .failed), (.notKnown(why: .wait(seconds: 1)), .stay, .offline),
+        ] as [(FriendEntry, FriendChaptersModel.JoinStep, FriendChaptersModel.JoinNotice?)] {
+            model.use(tools(open: { _ in entry }))
+            let told = await model.look(at: link)
+            XCTAssertEqual(told, step, "\(entry)")
+            XCTAssertEqual(model.notice, notice, "\(entry)")
+        }
+    }
 }
