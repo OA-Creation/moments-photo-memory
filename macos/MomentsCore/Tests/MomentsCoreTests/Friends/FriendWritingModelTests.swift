@@ -671,6 +671,42 @@ final class FriendWritingModelTests: XCTestCase {
         }
     }
 
+    /// The sheet showed the newer words of the chapter: however it closes, the
+    /// page behind it doesn't show older ones, also if it reads nothing more.
+    func testThePageIsNotOlderThanWhatTheSheetShowed() async throws {
+        try await elsewhere(anna, "Old", .newUnder(photo))
+        for (n, way) in ["keeps theirs", "closed", "closed, changed in the same moment"].enumerated() {
+            let model = await open(), words = try mine(model)
+            model.writing?.edit(words)
+            let editor = try XCTUnwrap(model.writing?.editor)
+            editor.text = "Mine \(n)"
+            let change = { try? await self.elsewhere(self.anna, "Theirs \(n)", .edit(words.id)) }
+            if way == "closed, changed in the same moment" {
+                cloud.beforeSend = {
+                    self.cloud.beforeSend = {}
+                    await change()
+                }
+            } else {
+                await change()
+            }
+            await editor.send()?.value
+            XCTAssertEqual(editor.stage, .compare(inChapter: "Theirs \(n)"), way)
+            isPageOffline = true
+            if way == "keeps theirs" { editor.keepTheirs() } else { model.writing?.closeEditor() }
+            await rest(model)
+            XCTAssertEqual(texts(model), ["Theirs \(n)"], way)
+            isPageOffline = false
+            if way != "keeps theirs" {
+                // What was typed waits behind the pencil, beside the newer words.
+                model.writing?.edit(try mine(model))
+                XCTAssertEqual(model.writing?.editor?.text, "Mine \(n)", way)
+                XCTAssertEqual(model.writing?.editor?.stage, .compare(inChapter: "Theirs \(n)"), way)
+                model.writing?.editor?.keepTheirs()
+            }
+            model.close()
+        }
+    }
+
     func testChangedElsewhereInTheSameMomentAlsoAsks() async throws {
         try await elsewhere(anna, "Old", .newUnder(photo))
         let model = await open()
