@@ -46,11 +46,14 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         public var record: String
         public var entryID: String
         public var submissionID: String
+        /// They replace words that stood there already.
+        public var isEdit: Bool
 
-        public init(record: String, entryID: String, submissionID: String) {
+        public init(record: String, entryID: String, submissionID: String, isEdit: Bool = false) {
             self.record = record
             self.entryID = entryID
             self.submissionID = submissionID
+            self.isEdit = isEdit
         }
     }
 
@@ -65,12 +68,15 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
     /// The names of the records it adds or changes.
     public let records: [String]
     public let writer: Writer?
+    /// The mark of the writer's record that the request writes. Found in the
+    /// chapter, it proves that the request landed.
+    public let mark: String?
     public let words: [Words]
     public internal(set) var phase: Phase
 
     public init(
         _ kind: Kind, in zone: FriendChapterZone, person: String, period: String? = nil, records: [String] = [],
-        writer: Writer? = nil, words: [Words] = [], clearing: [String]? = nil
+        writer: Writer? = nil, mark: String? = nil, words: [Words] = [], clearing: [String]? = nil
     ) {
         id = FriendRecordName.newRandom()
         self.kind = kind
@@ -81,6 +87,7 @@ public struct FriendAction: Equatable, Sendable, Codable, Identifiable {
         self.period = period
         self.records = records
         self.writer = writer
+        self.mark = mark
         self.words = words
         phase = clearing.map(Phase.clearing) ?? .unanswered
     }
