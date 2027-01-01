@@ -399,6 +399,8 @@ actor OwnPreviewTransport {
         } else {
             do {
                 let listed = try await backend.listPresentRecordNames(in: zoneID)
+                // Told to stop meanwhile: the list may be another account's.
+                if Task.isCancelled { return }
                 knownServerRecordNames = listed
                 serverNames = listed
             } catch {

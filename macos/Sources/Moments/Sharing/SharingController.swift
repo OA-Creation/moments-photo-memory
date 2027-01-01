@@ -62,11 +62,13 @@ final class SharingController {
     private(set) var libraryOfAnother: LibraryOfAnotherAccount?
     /// Mac: how often iCloud said that the account may have changed, and how
     /// many of these a later answer settled. Until it did, no engine starts
-    /// and no pass runs: both would work on whichever iCloud is there now.
+    /// and nothing runs (``restUntilAccountIsKnown()``): it would work on
+    /// whichever iCloud is there now.
     @ObservationIgnored private var accountChanges = 0
     @ObservationIgnored private var settledAccountChanges = 0
     /// Mac: an engine said that its account is no longer signed in.
     @ObservationIgnored private var accountIsGone = false
+    @ObservationIgnored private var engineRest: Task<Void, Never>?
     private var accountMayHaveChanged: Bool { !enforcesSingleAccount && accountChanges != settledAccountChanges }
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page consumes it once and replaces any prior pending selection.
@@ -1228,7 +1230,6 @@ final class SharingController {
             return false
         }
 
-        let wasOpen: Bool = accountMayHaveChanged
         if case .couldNotTell = answer {
             // Somebody else may be signed in: what belongs to the account
             // that is gone waits for an answer.
@@ -1237,12 +1238,6 @@ final class SharingController {
             settledAccountChanges = changesSeen
         }
         accountIsGone = false
-        // The same account after all: what had to wait goes on.
-        if wasOpen, !accountMayHaveChanged, !activeEngines.isEmpty, let store = settingsStore,
-           let account = accounts?.currentAccountID, answer == .signedIn(account) {
-            try? await rebuildEngines(folder: store.folder)
-            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
-        }
         if answer == .signedOut {
             do {
                 if !enforcesSingleAccount { try LibraryAccount.keepLast(root: root) }
@@ -4213,6 +4208,7 @@ final class SharingController {
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
         guard !lockedForAccountSwitch else { return }
+        await engineRest?.value
         guard !accountMayHaveChanged else { return await stopEnginesPreservingDiskState() }
         // With no role left, the other person's chapters still here would
         // count as this person's and enter the own zone: nothing syncs until
@@ -4437,7 +4433,7 @@ final class SharingController {
         runningSync = Task {
             await previous?.value
             await self.registerZones(of: enginesToStart, on: board)
-            for eng in enginesToStart where !self.accountMayHaveChanged {
+            for eng in enginesToStart {
                 await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true, on: board)
             }
         }
@@ -4467,6 +4463,7 @@ final class SharingController {
     }
 
     private func wireAndStartEngine(_ eng: CloudSyncEngine, isSharedDB: Bool, startLive: Bool, on board: PlaceBoard?) async {
+        guard !accountMayHaveChanged else { return }
         let membership = self.zoneMembership
         let sharedReadyLock = self.partnerSharedZoneReadyLock
         let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self, weak eng] space, keys in
@@ -4782,10 +4779,27 @@ final class SharingController {
             forName: .CKAccountChanged, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.accountChanges += 1
+                self?.restUntilAccountIsKnown()
                 self?.invalidateInboxVerification()
                 self?.requestAccountCheck(.fetchUserID)
             }
+        }
+    }
+
+    /// Mac: everything that reads or writes iCloud stops at once. When the
+    /// account check finds the same account, it finds no engine and starts
+    /// them anew from what is on disk.
+    private func restUntilAccountIsKnown() {
+        guard !enforcesSingleAccount else { return }
+        accountChanges += 1
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        ownPreviewTransport = nil
+        runningSync?.cancel()
+        let earlier = engineRest
+        engineRest = Task {
+            await earlier?.value
+            await stopEnginesPreservingDiskState()
         }
     }
 
@@ -5654,7 +5668,10 @@ extension SharingController {
     }
 
     /// As when iCloud says that something about the account changed.
-    func testNoteAccountMayHaveChanged() { accountChanges += 1 }
+    func testNoteAccountMayHaveChanged() async {
+        restUntilAccountIsKnown()
+        await engineRest?.value
+    }
 
     /// As when an engine says so.
     func testNoteAccountGone() {

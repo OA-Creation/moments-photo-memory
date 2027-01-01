@@ -104,8 +104,8 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
         XCTAssertEqual(Set(started), [folder("_first").lastPathComponent])
     }
 
-    /// Only a message that something changed: the engines stay, but nothing
-    /// runs until iCloud says who is signed in.
+    /// Only a message that something changed: everything under way stops, and
+    /// nothing runs until iCloud says who is signed in.
     func testNothingRunsWhileItIsOpenWhoIsSignedIn() async throws {
         try write()
         let store = try SyncStateStore(folder: folder("_first"))
@@ -120,11 +120,15 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
             accounts: accounts, previews: SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory))
         )
         let controller = SharingController(phonePushOnly: false)
+        let pass = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
         controller.testConfigureAccountSwitchState(
-            container: container, accountID: "_first", settingsStore: store, ownZoneKey: Data(repeating: 1, count: 32), privateEngine: engine
+            container: container, accountID: "_first", settingsStore: store, ownZoneKey: Data(repeating: 1, count: 32),
+            privateEngine: engine, runningSync: pass
         )
         controller.testOnRebuildEngines = { [weak self] (folder: URL) in self?.started.append(folder.lastPathComponent) }
-        controller.testNoteAccountMayHaveChanged()
+        await controller.testNoteAccountMayHaveChanged()
+        XCTAssertTrue(pass.isCancelled)
+        XCTAssertFalse(controller.testHasActiveEngines)
         XCTAssertFalse(controller.scheduleSync(after: 0, readZone: true))
         await controller.testApplyAccountAnswer(.couldNotTell(.offline), root: root)
         XCTAssertFalse(controller.scheduleSync(after: 0, readZone: true))
