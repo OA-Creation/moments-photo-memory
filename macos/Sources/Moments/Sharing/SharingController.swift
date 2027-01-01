@@ -4200,9 +4200,8 @@ final class SharingController {
                 removedVoiceIDs.append(voice.id)
                 context.delete(voice)
             } else if !survivingMediaIDs.contains(voice.mediaID) {
-                keptWords.add(voice, sound: sound)
                 // One whose sound is not here can't be saved, so it stays.
-                guard removedMediaIDs.contains(voice.mediaID), sound != nil else { continue }
+                guard keptWords.add(voice, sound: sound), removedMediaIDs.contains(voice.mediaID) else { continue }
                 removedVoiceIDs.append(voice.id)
                 context.delete(voice)
             }

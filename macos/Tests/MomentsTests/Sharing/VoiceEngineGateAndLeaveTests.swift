@@ -362,8 +362,12 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         ctx.insert(partnerPhoto); ctx.insert(ownPhoto)
         ctx.insert(VoiceMemory(id: "v-partner-on-p", mediaID: "m-partner", authorAccountID: partnerAccount, durationSeconds: 0.8, byteCount: pOnPartner.byteCount, audioSHA256: pOnPartner.sha256, createdAt: t0, updatedAt: t0))
         ctx.insert(VoiceMemory(id: "v-partner-on-own", mediaID: "m-own", authorAccountID: partnerAccount, durationSeconds: 0.8, byteCount: pOnOwn.byteCount, audioSHA256: pOnOwn.sha256, createdAt: t0, updatedAt: t0))
-        ctx.insert(VoiceMemory(id: "v-own-on-p", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: ownOnPartner.byteCount, audioSHA256: ownOnPartner.sha256, createdAt: t0, updatedAt: t0))
+        ctx.insert(VoiceMemory(id: "v-own-on-p", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: ownOnPartner.byteCount, audioSHA256: "", createdAt: t0, updatedAt: t0))
         ctx.insert(VoiceMemory(id: "v-own-keep", mediaID: "m-own", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: ownOnOwn.byteCount, audioSHA256: ownOnOwn.sha256, createdAt: t0, updatedAt: t0))
+        // Another one of the same day; neither says what its sound is.
+        let second = try writeSyntheticFixture(name: "leave-audio-2", frequencyHz: 880)
+        _ = try VoiceAudioStore.storeSyncedAudio(from: second.url, voiceID: "v-own-2", bucket: .own, in: voiceRoot)
+        ctx.insert(VoiceMemory(id: "v-own-2", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: 1, audioSHA256: "", createdAt: t0, updatedAt: t0))
         // The sound of this one is not on the device and could not be fetched.
         ctx.insert(VoiceMemory(id: "v-own-missing", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: 1, audioSHA256: String(repeating: "0", count: 64), createdAt: t0, updatedAt: t0))
         try ctx.save()
@@ -377,10 +381,12 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
 
         let files = try FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil)
         let sounds = files.filter { $0.pathExtension == "m4a" }
-        XCTAssertEqual(try sounds.map { try Data(contentsOf: $0) }, [sound], "one own recording was here")
+        XCTAssertEqual(Set(try sounds.map { try Data(contentsOf: $0) }), [sound, second.data], "two own recordings were here")
+        XCTAssertEqual(sounds.count, 2)
         let texts = files.filter { $0.pathExtension == "md" }
         XCTAssertEqual(texts.count, 1)
-        XCTAssertTrue(try String(contentsOf: XCTUnwrap(texts.first), encoding: .utf8).contains(try XCTUnwrap(sounds.first).lastPathComponent))
+        let text: String = try String(contentsOf: XCTUnwrap(texts.first), encoding: .utf8)
+        for file in sounds { XCTAssertTrue(text.contains(file.lastPathComponent), text) }
 
         let verify = ModelContext(container)
         let remaining = try verify.fetch(FetchDescriptor<VoiceMemory>())

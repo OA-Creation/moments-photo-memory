@@ -104,17 +104,19 @@ struct WordsKeptOnLeaving {
         add(Line(date: capsule.createdAt, id: capsule.id, text: text), toPhoto: mediaID)
     }
 
-    /// `sound`: the recording on this device.
-    mutating func add(_ voice: VoiceMemory, sound: URL?) {
-        guard AuthorNames.isLocal(voice.authorAccountID) else { return }
+    /// `sound`: the recording on this device. False when its sound can't be saved.
+    @discardableResult
+    mutating func add(_ voice: VoiceMemory, sound: URL?) -> Bool {
+        guard AuthorNames.isLocal(voice.authorAccountID) else { return false }
         add(Line(date: voice.createdAt, id: voice.id, text: voice.transcript ?? "", isVoice: true), toPhoto: voice.mediaID)
-        guard let sound else { return }
-        // The same recording always gets the same name, so a second file about
-        // it names the first copy.
+        guard let sound, let bytes = try? Data(contentsOf: sound), !bytes.isEmpty else { return false }
+        // By its bytes: the same recording always gets the same name, so a
+        // second file about it names the first copy, and another gets another.
         let day: String = photos[voice.mediaID]?.dayKey ?? PhotoNoteDay.key(for: voice.createdAt)
-        let name = "\(String(localized: "Our memories")) \(day) \(voice.audioSHA256.lowercased().prefix(12)).m4a"
+        let name = "\(String(localized: "Our memories")) \(day) \(VoiceMemoryRules.sha256Hex(of: bytes).prefix(12)).m4a"
         recordings[name] = sound
         add(Line(date: voice.createdAt, id: voice.id + ".sound", text: name), toPhoto: voice.mediaID)
+        return true
     }
 
     /// A post in a small group that goes, with its replies and the reply still
