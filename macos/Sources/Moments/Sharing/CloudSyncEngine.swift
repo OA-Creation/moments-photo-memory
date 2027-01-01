@@ -220,6 +220,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var recoveringCircle: Bool { space == .circle && state.isRebuildingEmptyLibrary }
         var fetchBroughtDeletions = false
         var zoneFetchFailed = false
+        /// A small group's zone is gone; this slot never sends again.
+        var circleEnded = false
         var engineReadTheZone = false
         var zoneSavedByEngine = false
         /// Set when a `phonePushOnly` non-partner `.own` slot observes `.zoneNotFound`
@@ -6165,6 +6167,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func circleZoneEnded(slot: ZoneSlot) {
         guard case .circle(let circleID) = slot.kind, !forgotten else { return }
+        slot.circleEnded = true
         if slot.recoveringCircle {
             // Keep the read-only marker until the controller unregisters
             // this slot. A crash before cleanup must never enable creation.

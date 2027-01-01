@@ -1797,6 +1797,15 @@ final class CircleSharingLifecycleTests: XCTestCase {
         await engine.setCircleZoneEndedHandler { _, _ in }
         await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: zone)
         XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+
+        // A sync that was already on its way, then one after the fetch that told.
+        await pass(engine, phone: false)
+        await engine.testEndRunningFetch(ofZoneID: zone)
+        await pass(engine, phone: false)
+        XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+        let pending = await engine.testPendingKeys(for: zone)
+        XCTAssertTrue(pending.saves.isEmpty)
+        XCTAssertTrue(pending.deletes.isEmpty)
     }
 
     /// A fetch already running handed out pages of the zone before the group
