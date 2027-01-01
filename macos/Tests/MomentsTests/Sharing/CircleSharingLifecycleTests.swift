@@ -1761,7 +1761,7 @@ final class CircleSharingLifecycleTests: XCTestCase {
             // A file where the folder for the words belongs: they can't be saved.
             let files = FileManager.default
             let words: URL = WordsKeptOnLeaving.folder(for: container)
-            let aside: URL = dir("words-aside-\(id)").appendingPathComponent("words")
+            let aside: URL = dir("words-aside-\(id)")
             let hadWords: Bool = files.fileExists(atPath: words.path)
             if hadWords { try files.moveItem(at: words, to: aside) }
             try Data().write(to: URL(fileURLWithPath: words.path))
