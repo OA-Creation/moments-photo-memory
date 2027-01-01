@@ -212,6 +212,13 @@ final class MacDailyFeedTests: XCTestCase {
         XCTAssertNotNil(refreshed.promotedMediaID)
     }
 
+    func testCirclesSheetWithoutGroupsOnlyMentionsMakingOneWhileItIsOffered() {
+        let plain = MacDailyCirclesSheet.emptyText(offersNewCircle: false)
+        let offering = MacDailyCirclesSheet.emptyText(offersNewCircle: true)
+        XCTAssertTrue(["No circles yet", "Noch keine Gruppen", "还没有小群"].contains(plain), plain)
+        XCTAssertNotEqual(plain, offering)
+    }
+
     func testCirclesSheetStagesConfirmationBeforeRemovingMember() {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let owner = MacDailyCircleMember(accountID: MomentsAccount.localID, displayName: "Robin", isOwner: true, isLocalUser: true)

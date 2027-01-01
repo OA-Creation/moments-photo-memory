@@ -2,6 +2,7 @@
 
 maple 2026-12-15 拍板定稿方案 A 日常快发（组合液态玻璃发送键、30 分钟默认收件人回落「我们俩」、5 秒客户端真撤回、横排多选收件人面板与独立小群隐私承诺）。
 样稿：`6-share-recents/01-recents-to-send-flow.png`、`02-recipient-sheet-and-button.png`、`06-person-binding-auto-send.png`。
+maple 2027-01-01 定：「新建小群」的入口（头像条里的虚线圆、操作行第一行）先藏起来，开关是 `NewCircleFlag`；已有的小群照常显示。下面的样子不变，重新打开时照它对。
 文案以 `docs/design/copy.md` 第 4 节为准（全量三语存于 `Recent.xcstrings`）。
 
 <!-- approved: macos/Sources/MomentsPhone/Recent/RecipientPickerSheet.swift macos/Sources/MomentsPhone/Recent/CircleManageSheet.swift -->
