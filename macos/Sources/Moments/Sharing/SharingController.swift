@@ -1586,7 +1586,8 @@ final class SharingController {
         case .none:
             phase = .notShared
             sharedTripIDs = []
-            removeDailyLeftBehind()
+            // A zone that is listed without its share may still be one.
+            if !snapshot.sharedZones.contains(where: { $0.zoneName == Self.zoneName }) { removeDailyLeftBehind() }
             if rebuildWhenNone {
                 try await rebuildEngines(folder: store.folder)
             }
@@ -3908,8 +3909,13 @@ final class SharingController {
     /// What a host's share left in Daily: it ended before the app took that
     /// away, or a restored library brought it back.
     private func removeDailyLeftBehind() {
-        guard let modelContainer, settings.role == nil else { return }
+        guard let modelContainer, let store = settingsStore, settings.role == nil else { return }
         do {
+            // What this device knows of a zone goes with its share. Still here,
+            // the share was never let go of (the settings were lost): iCloud
+            // may only be late to list it, and would not bring the posts again.
+            let guest: URL = SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)
+            if FileManager.default.fileExists(atPath: guest.path), try !SyncStateStore(folder: guest).allBaseKeys().isEmpty { return }
             LibraryDecisions.shared.writeNow()
             try DailyOfAnEndedShare.removeLeftBehind(by: hostsOfEndedShares(), in: modelContainer)
         } catch {

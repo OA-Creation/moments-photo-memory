@@ -226,6 +226,30 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         }
     }
 
+    /// The settings were lost, but this device never let go of the share, or
+    /// iCloud lists its zone without the share: nobody knows that it is over.
+    func testALateAnswerFromICloudTakesNothingAway() async throws {
+        for case let (name, hasState, isListed) in [("state", true, false), ("listed", false, true)] {
+            container = try MomentsPersistence.makeContainer(inMemory: true)
+            try addDaily()
+            let (controller, store, _) = try sharingOver(name, traces: [.participant])
+            if hasState {
+                let state = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant))
+                state.setBase(SyncRecord(type: .dailyMoment, id: "d-partner", fields: [:]), recordName: "d-partner", systemFields: nil)
+                try state.flushBases()
+            }
+            if isListed {
+                controller.testRoleDiscoverySnapshot = { (account: String) in
+                    ShareRoleDiscovery.Snapshot(currentAccountID: account, sharedZones: [
+                        .init(zoneName: SharingController.zoneName, ownerName: "_partner", hasShare: false)
+                    ])
+                }
+            }
+            try await controller.testDiscoverRole(accountID: "me-account", store: store)
+            XCTAssertTrue(try ids(DailyMoment.self, \.id).contains("d-partner"), name)
+        }
+    }
+
     /// The person's other device heard of the end first and has joined the same
     /// person again: what is known about that stays as it is.
     func testAShareJoinedAgainElsewhereIsNotTakenForAnUnknownOne() async throws {
