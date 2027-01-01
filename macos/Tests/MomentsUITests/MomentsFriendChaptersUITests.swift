@@ -263,7 +263,7 @@ final class MomentsFriendChaptersUITests: XCTestCase {
     func testMorePhotosWaitForAnotherClick() {
         openStart("rounds")
         expect("friends.start.next").click()
-        expectWords("friends.start.fact.what", "先加")
+        expectWords("friends.start.fact.what", "先加 2 张照片，1 段字")
         expectWords("friends.start.fact.what", "一次最多加 60 张")
         expect("friends.start.create").click()
         expect("friends.start.link")
