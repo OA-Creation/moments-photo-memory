@@ -68,8 +68,22 @@ struct LibraryAccountTests {
         }
     }
 
-    @Test("A move forgets what the account last synced here, and keeps its settings")
-    func moveForgets() throws {
+    /// A restore takes everything out of the folder of an account long gone.
+    @Test("An emptied folder of an earlier account holds nobody back")
+    func emptiedFolder() throws {
+        try inRoot { root in
+            _ = try store("b", root)
+            let emptied: URL = SyncStateStore.accountFolder(root: root, accountID: "a")
+            try FileManager.default.createDirectory(at: emptied, withIntermediateDirectories: true)
+            let mine: URL = SyncStateStore.accountFolder(root: root, accountID: "b")
+            try Data("{}".utf8).write(to: mine.appendingPathComponent("settings.json"))
+            #expect(try ask("a", root) == .anothersLibrary)
+            #expect(try ask("b", root) == .adopt)
+        }
+    }
+
+    @Test("Taking over an empty library forgets what the account last synced here, and keeps its settings")
+    func takeOverForgets() throws {
         try inRoot { root in
             try LibraryAccount.set(accountID: "a", root: root)
             let account = try store("b", root)
@@ -78,7 +92,7 @@ struct LibraryAccountTests {
             let engine = try SyncStateStore(folder: own)
             try engine.saveEngineState(Data("x".utf8), for: .privateDatabase)
             try OwnLibrary.noteRead(in: own)
-            try LibraryAccount.move(to: "b", root: root)
+            try LibraryAccount.takeOver(accountID: "b", root: root)
             #expect(try ask("b", root) == .maySync)
             #expect(try store("b", root).loadSettings().scope == .selectedTrips(["trip"]))
             let opened = try SyncStateStore(folder: own)
@@ -89,13 +103,13 @@ struct LibraryAccountTests {
     }
 
     /// Nothing would tell a fresh engine that the share is gone.
-    @Test("After a move, the account's share is read from iCloud again")
-    func moveForgetsTheShare() throws {
+    @Test("After that, the account's share is read from iCloud again")
+    func takeOverForgetsTheShare() throws {
         for (role, received) in [(SyncStateStore.Role.owner, false), (.participant, true)] {
             try inRoot { root in
                 try store("b", root).saveSettings(.init(partnerAccountID: "p", role: role, zoneOwnerName: "p"))
                 for _ in 0..<2 {
-                    try LibraryAccount.move(to: "b", root: root)
+                    try LibraryAccount.takeOver(accountID: "b", root: root)
                     #expect(try store("b", root).loadSettings() == .init(receivedStays: received ? true : nil))
                     #expect(try store("b", root).formerPartner(among: []) == ShareHistory.unknownPartner)
                 }
@@ -108,29 +122,6 @@ struct LibraryAccountTests {
         try inRoot { root in
             try FileManager.default.createDirectory(at: root.appendingPathComponent("library-account"), withIntermediateDirectories: true)
             #expect(throws: (any Error).self) { try ask("a", root) }
-        }
-    }
-
-    @Test("A move is offered only into an iCloud without a library, and out of no share")
-    func move() throws {
-        try inRoot { root in
-            let before = try store("a", root)
-            func mayMove(_ zones: [String] = ["_defaultZone"]) -> Bool { LibraryAccount.mayMove(to: "b", root: root, zones: zones) }
-            #expect(mayMove())
-            #expect(mayMove([]))
-            #expect(!mayMove(["_defaultZone", SyncStateStore.ownZoneName]))
-            #expect(!mayMove([SyncStateStore.defaultZoneName]))
-            for settings: SyncStateStore.Settings in [
-                .init(role: .owner), .init(partnerAccountID: "p", role: .participant), .init(receivedStays: true)
-            ] {
-                try before.saveSettings(settings)
-                #expect(!mayMove())
-            }
-            try before.saveSettings(.init())
-            #expect(mayMove())
-            let file: URL = before.folder.appendingPathComponent("settings.json")
-            try Data("x".utf8).write(to: file)
-            #expect(!mayMove(), "settings that can't be read")
         }
     }
 }

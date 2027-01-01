@@ -736,9 +736,9 @@ final class SharingController {
                 phase = .signedOut
                 accountProblem = nil
                 return
-            case "anothersLibrary", "anothersLibraryMayMove":
+            case "anothersLibrary":
                 phase = .signedOut
-                libraryOfAnother = .init(signedIn: "", mayMove: problem == "anothersLibraryMayMove")
+                libraryOfAnother = .init(signedIn: "")
                 return
             case "restricted":
                 phase = .signedOut
@@ -790,7 +790,7 @@ final class SharingController {
     /// this build reads. Nothing talks to iCloud.
     static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
     /// UI tests and the release tour: the Sharing page as if checking the
-    /// iCloud account gave this state (`-MomentsUITestAccountProblem signedOut|offline|busy|other|restricted|anothersLibrary|anothersLibraryMayMove`).
+    /// iCloud account gave this state (`-MomentsUITestAccountProblem signedOut|offline|busy|other|restricted|anothersLibrary`).
     /// Nothing talks to iCloud.
     static let uiTestAccountProblem: String? = UserDefaults.standard.string(forKey: "MomentsUITestAccountProblem")
     #endif
@@ -1167,7 +1167,9 @@ final class SharingController {
         let hasRole = settings.role != nil
         let engineRunning = activeShareEngine != nil
         // While joining a share nothing else waits for an account let go of.
-        if allowWhilePaused, !enforcesSingleAccount { await accountChangeTeardownTask?.value }
+        if allowWhilePaused, !enforcesSingleAccount {
+            while let teardown = accountChangeTeardownTask { await teardown.value }
+        }
         let era: Int = accountEra
         // The Mac keeps its library when the account changes, so it never
         // takes for granted that the account is still the same.
@@ -1407,8 +1409,6 @@ final class SharingController {
                 phase = .signedOut
                 accountProblem = nil
                 clearAccountCheckError()
-                let mayMove: Bool = await libraryMayMove(to: accountID, root: root)
-                if libraryOfAnother?.signedIn == accountID { libraryOfAnother?.mayMove = mayMove }
                 return false
             }
             libraryOfAnother = nil
@@ -1420,42 +1420,8 @@ final class SharingController {
             libraryOfAnother = nil
             phase = .checking
             accountProblem = .other
+            retryAccountCheckLater()
             return false
-        }
-    }
-
-    /// See ``LibraryAccount/mayMove(to:root:zones:)``. No answer from iCloud
-    /// is a no.
-    private func libraryMayMove(to accountID: String, root: URL) async -> Bool {
-        guard (try? LibraryOfAnotherAccount.hasGroups(modelContainer)) == false,
-              let found = try? await circleZoneSnapshot(accountID: accountID) else { return false }
-        // The list is of whoever is signed in by now.
-        if let cloud, (try? await cloud.userRecordID().recordName) != accountID { return false }
-        let zones: [String] = found.privateZones.map(\.zoneName) + found.sharedZones.map(\.zoneName)
-        return LibraryAccount.mayMove(to: accountID, root: root, zones: zones)
-    }
-
-    /// The person goes on with the account signed in now: from here on the
-    /// library is its own. What the earlier account has in iCloud stays there.
-    func useLibraryWithThisAccount() async {
-        guard let root = Self.stateRoot else { return }
-        await useLibraryWithThisAccount(root: root)
-        requestAccountCheck(.fetchUserID)
-    }
-
-    private func useLibraryWithThisAccount(root: URL) async {
-        guard let another = libraryOfAnother, another.mayMove else { return }
-        // Another device may have made a library there since.
-        let mayMove: Bool = await libraryMayMove(to: another.signedIn, root: root)
-        guard libraryOfAnother == another else { return }
-        guard mayMove else {
-            libraryOfAnother?.mayMove = false
-            return
-        }
-        do {
-            try LibraryAccount.move(to: another.signedIn, root: root)
-        } catch {
-            MomentsLog.error(.sharing, "library-account-not-kept", error: error)
         }
     }
 
@@ -1812,6 +1778,8 @@ final class SharingController {
         forgetAccountInMemory()
         phase = .checking
         accountProblem = nil
+        accountRetry?.cancel()
+        accountRetry = nil
         accountRetryDelay = 30
         accountCheckQueue.pause()
         let earlier = accountChangeTeardownTask
@@ -1842,7 +1810,7 @@ final class SharingController {
         accountRetryDelay = min(delay * 2, 900)
         accountRetry = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.accountRetry = nil
             guard self.accounts == nil, self.phase == .checking else { return }
             self.requestAccountCheck(.fetchUserID)
@@ -3511,7 +3479,7 @@ final class SharingController {
             },
             setZonePendingDeletion: { [weak self] pending, zoneID in
                 guard let self else { return }
-                if let priv = self.privateEngine {
+                if era == self.accountEra, let priv = self.privateEngine {
                     try await priv.setZonePendingDeletion(pending, zoneID: zoneID)
                 } else if let circleID = CircleZoneDiscovery.circleID(fromZoneName: zoneID.zoneName) {
                     try SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: circleID)).setZonePendingDeletion(pending)
@@ -3523,7 +3491,8 @@ final class SharingController {
                 await target?.setCircleArrivalsSuppressed(suppressed, zoneID: zoneID)
             },
             scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) },
-            notePhoneSave: { [weak self] saved, deleted in self?.notePhoneSave(saved: saved, deleted: deleted) }
+            notePhoneSave: { [weak self] saved, deleted in self?.notePhoneSave(saved: saved, deleted: deleted) },
+            isCurrent: { [weak self] in self?.accountEra == era }
         )
     }
 
@@ -5758,8 +5727,6 @@ extension SharingController {
         letGoOfAccount(after: source)
         if waiting { await accountChangeTeardownTask?.value }
     }
-
-    func testUseLibraryWithThisAccount(root: URL) async { await useLibraryWithThisAccount(root: root) }
 
     func testDiscoverRole(accountID: String, store: SyncStateStore, rebuildWhenNone: Bool = true) async throws {
         try await discoverRole(accountID: accountID, store: store, allowWhilePaused: true, rebuildWhenNone: rebuildWhenNone)

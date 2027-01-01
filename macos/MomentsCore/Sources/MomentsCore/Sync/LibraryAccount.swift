@@ -44,23 +44,17 @@ public enum LibraryAccount {
         try keep(name(accountID, root: root), root: root)
     }
 
-    /// The person goes on with this library in another account. That account
-    /// may have shared it earlier: the folder says so to
-    /// ``SyncStateStore/formerPartner(among:fileManager:)`` when its settings are gone.
-    public static func move(to accountID: String, root: URL) throws {
+    /// From here on the library is this account's. What the account last synced
+    /// on this Mac was another library: read as this one's progress, it would
+    /// take things out of this library or out of iCloud. So it goes first, and
+    /// a stop in the middle leaves the library where it was. That the account
+    /// was in a share stays known (``SyncStateStore/formerPartner(among:fileManager:)``).
+    public static func takeOver(accountID: String, root: URL) throws {
         let folder: URL = SyncStateStore.accountFolder(root: root, accountID: accountID)
         if !SyncStateStore.isInNoShare(accountFolder: folder) {
             _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant))
         }
-        try takeOver(accountID: accountID, root: root)
-    }
-
-    /// From here on the library is this account's. What the account last synced
-    /// on this Mac was another library: read as this one's progress, it would
-    /// take things out of this library or out of iCloud. So it goes first, and
-    /// a stop in the middle leaves the library where it was.
-    public static func takeOver(accountID: String, root: URL) throws {
-        try SyncStateStore.forgetProgress(accountFolder: SyncStateStore.accountFolder(root: root, accountID: accountID))
+        try SyncStateStore.forgetProgress(accountFolder: folder)
         try set(accountID: accountID, root: root)
     }
 
@@ -88,33 +82,21 @@ public enum LibraryAccount {
         guard names.contains(own), let mine = lastWritten(own, root: root) else { return false }
         return others.allSatisfy { (other: String) -> Bool in
             guard let theirs = lastWritten(other, root: root) else { return false }
-            return theirs < mine
+            return theirs < mine || theirs == .distantPast
         }
     }
 
-    /// When something in an account's state folder was last written.
+    /// When something in an account's state folder was last written; long ago
+    /// when nothing is in it (a restore empties it), nil when it can't be read.
     private static func lastWritten(_ name: String, root: URL) -> Date? {
         let folder: URL = root.appendingPathComponent(name, isDirectory: true)
-        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
-        var last: Date?
+        guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil,
+              let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        var last = Date.distantPast
         for case let file as URL in files {
             guard let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { continue }
-            if last.map({ $0 < date }) ?? true { last = date }
+            last = max(last, date)
         }
         return last
-    }
-
-    /// Whether the person may be offered to go on with this library in the
-    /// account signed in now. Not while an account it was used with is in a
-    /// share: whoever is in it must notice nothing. Not when `zones`, the names
-    /// of what the account has in iCloud, show a library: the two would mix for
-    /// good.
-    public static func mayMove(to accountID: String, root: URL, zones: [String]) -> Bool {
-        guard zones.allSatisfy({ $0 == "_defaultZone" }),
-              let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return false }
-        let own: String = name(accountID, root: root)
-        return names.filter { $0.hasPrefix("account-") && $0 != own }.allSatisfy { (name: String) -> Bool in
-            SyncStateStore.isInNoShare(accountFolder: root.appendingPathComponent(name, isDirectory: true))
-        }
     }
 }

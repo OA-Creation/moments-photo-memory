@@ -2863,28 +2863,6 @@
         }
       }
     },
-    "To stay with this account, you can move the library over: words, memories and small pictures are then kept in its iCloud. Once moved, this Mac can’t go back to syncing with the earlier account." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Willst du beim jetzigen Account bleiben, kannst du die Mediathek übernehmen: Texte, Erinnerungen und kleine Bilder liegen dann in dessen iCloud. Danach kann dieser Mac nicht mehr mit dem früheren Account synchronisieren."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "To stay with this account, you can move the library over: words, memories and small pictures are then kept in its iCloud. Once moved, this Mac can’t go back to syncing with the earlier account."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "想以后都用现在这个账号，可以把资料库接过来：文字、回忆和照片小图会存进它的 iCloud。接过来以后，这台 Mac 就不能再换回原来的账号同步了。"
-          }
-        }
-      }
-    },
     "Total" : {
       "localizations" : {
         "de" : {
@@ -2991,28 +2969,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我们俩"
-          }
-        }
-      }
-    },
-    "Use This Account" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diesen Account verwenden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use This Account"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用现在的账号"
           }
         }
       }

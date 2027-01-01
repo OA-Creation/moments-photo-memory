@@ -1543,7 +1543,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("12", "共享：没能确认 iCloud 账号·没联网", "设置里没有没能确认 iCloud 账号的那一行")
         }
         app.terminate()
-        if let settings = settingsWithAccountProblem("anothersLibraryMayMove") {
+        if let settings = settingsWithAccountProblem("anothersLibrary") {
             shot("13", "共享：Apple 账号已更换", base: settings)
         } else {
             missing("13", "共享：Apple 账号已更换", "设置里没有 Apple 账号已更换的那一行")
