@@ -226,6 +226,31 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         }
     }
 
+    /// The person's other device heard of the end first and has joined the same
+    /// person again: what is known about that stays as it is.
+    func testAShareJoinedAgainElsewhereIsNotTakenForAnUnknownOne() async throws {
+        try addDaily()
+        let host: String = SharingController.accountMark(of: partner)
+        let first = ShareHistory.Entry(.start, partner: host, at: t0)
+        let marks: Set<ShareHistory.Entry> = [
+            first, .init(.end, partner: host, at: t0.addingTimeInterval(60)), .init(.start, partner: host, at: t0.addingTimeInterval(120))
+        ]
+        _ = try ShareHistoryMarks.add(marks, to: container)
+        let place: URL = WordsKeptOnLeaving.folder(for: container)
+        let before: Set<URL> = Set(try files(in: place))
+        defer { (try? files(in: place))?.filter { !before.contains($0) }.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let (controller, store) = try partnerController()
+        try store.saveShareHistory([first])
+        controller.testLoadShareHistory()
+        controller.testOnRebuildEngines = { _ in }
+
+        await controller.shareEnded()
+
+        XCTAssertFalse(try ids(DailyMoment.self, \.id).contains("d-partner"))
+        let all: Set<ShareHistory.Entry> = try ShareHistoryMarks.entries(in: ModelContext(container)).union(store.loadShareHistory() ?? [])
+        XCTAssertEqual(Set(all.map(\.partner)), [host])
+    }
+
     /// The partner of an own share that ended, then a guest in somebody
     /// else's: only the host's posts go when that ends.
     func testAnEarlierPartnersPostsStayWhenAnotherShareEnds() async throws {

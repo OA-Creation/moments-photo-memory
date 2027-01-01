@@ -991,8 +991,9 @@ final class SharingController {
                 ?? DailyOfAnEndedShare.formerHosts(in: modelContainer, accountFolder: store.folder)
             func unrecorded() throws -> Set<String> {
                 let entries: Set<ShareHistory.Entry> = try ShareHistoryMarks.entries(in: ModelContext(modelContainer))
-                let kept = ShareHistory((store.loadShareHistory() ?? []).union(entries))
-                return kept.hasEnded(ShareHistory.unknownPartner) ? [] : hosts.filter { !kept.hasEnded($0) }
+                // Also a share that goes on: another device may have joined the same person again.
+                let kept: Set<String> = Set((store.loadShareHistory() ?? []).union(entries).map(\.partner))
+                return kept.contains(ShareHistory.unknownPartner) ? [] : hosts.subtracting(kept)
             }
             if try !unrecorded().isEmpty {
                 keepInShareHistory(try wholeShareHistory().ending(ShareHistory.unknownPartner, now: .now, own: ownShareHistory))
