@@ -3840,7 +3840,10 @@ final class SharingController {
                     }
                 }
             },
-            stopSyncing: { () async -> Void in await self.sharedEngine?.stop() },
+            stopSyncing: { () async -> Void in
+                await self.sharedEngine?.stop()
+                await self.fetchOwnRecordings()
+            },
             askServer: { () async -> ShareExit.Answer in
                 do {
                     guard era == self.accountEra else { throw SharingError.notReady }
@@ -3858,6 +3861,24 @@ final class SharingController {
             }
         ))
         noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to leave the share"))
+    }
+
+    /// Own recordings on the other person's photos are saved as sound files
+    /// when those go: what is not on this device comes from iCloud first, while
+    /// this person is still in the share.
+    private func fetchOwnRecordings() async {
+        guard let modelContainer else { return }
+        let audio = VoiceAudioStore.shared
+        let context = ModelContext(modelContainer)
+        let received: String = SyncModelCoding.sharedSourceRaw
+        let photos = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == received }))
+        let going = Set((photos ?? []).filter { !SyncModelCoding.isOwnPhoto($0) }.map(\.id))
+        let voices: [(id: String, sha: String)] = ((try? context.fetch(FetchDescriptor<VoiceMemory>())) ?? [])
+            .filter { AuthorNames.isLocal($0.authorAccountID) && going.contains($0.mediaID) }
+            .map { (id: $0.id, sha: $0.audioSHA256) }
+        for voice in voices where VoiceAudioStore.existingAudioFileURL(for: voice.id, in: audio.rootFolder) == nil {
+            _ = await audio.fetchAudioOnDemand(voiceID: voice.id, expectedSHA256: voice.sha, isOwn: true)
+        }
     }
 
     /// How many changes this Mac has not sent yet, with the edits of the
@@ -3926,6 +3947,12 @@ final class SharingController {
     /// owner's confirmation said.
     func shareEnded() async {
         guard settingsStore != nil else { return }
+        if settings.role == .participant {
+            let era: Int = accountEra, host: String? = settings.zoneOwnerName, since: Date? = settings.sharingSince
+            await fetchOwnRecordings()
+            // Left, joined again or another account meanwhile.
+            guard era == accountEra, settings.role == .participant, settings.zoneOwnerName == host, settings.sharingSince == since else { return }
+        }
         await forgetSyncing(removingReceived: settings.role == .participant)
     }
 
@@ -3950,6 +3977,8 @@ final class SharingController {
         }()
         guard !sameActiveShare else { return }
         let era: Int = accountEra
+        if settings.role == .participant { await fetchOwnRecordings() }
+        guard era == accountEra else { throw SharingError.notReady }
 
         if let oldShared = sharedEngine {
             sharedEngine = nil
@@ -4002,6 +4031,7 @@ final class SharingController {
     /// this device shares anew. Syncing starts again once they are gone.
     private func removeReceivedLeftBehind() async throws {
         guard settings.role == nil, settings.receivedStays == true else { return }
+        await fetchOwnRecordings()
         await settleReconcile()
         guard settings.role == nil, settings.receivedStays == true else { return }
         try removeReceivedRecords()
@@ -4266,17 +4296,21 @@ final class SharingController {
 
         let removedPosts: Set<String> = try DailyOfAnEndedShare.remove(of: hosts, in: context, keeping: &keptWords)
 
-        // V14 voice memories (18th table): remove partner-authored rows and
-        // orphans on removed photos, delete their cached .m4a files, and keep
+        // V14 voice memories (18th table): remove partner-authored rows and, once
+        // their sound is saved beside the text file, orphans on removed photos, delete their cached .m4a files, and keep
         // 100% of this person's own surviving voice rows and Own/ audio files.
         var removedVoiceIDs: [String] = []
         for voice in try context.fetch(FetchDescriptor<VoiceMemory>()) {
-            if !AuthorNames.isLocal(voice.authorAccountID) || removedMediaIDs.contains(voice.mediaID) {
+            let sound: URL? = voiceAudioRoot.flatMap { VoiceAudioStore.existingAudioFileURL(for: voice.id, in: $0)?.url }
+            if !AuthorNames.isLocal(voice.authorAccountID) {
                 removedVoiceIDs.append(voice.id)
-                keptWords.add(voice)
                 context.delete(voice)
             } else if !survivingMediaIDs.contains(voice.mediaID) {
-                keptWords.add(voice)
+                keptWords.add(voice, sound: sound)
+                // One whose sound is not here can't be saved, so it stays.
+                guard removedMediaIDs.contains(voice.mediaID), sound != nil else { continue }
+                removedVoiceIDs.append(voice.id)
+                context.delete(voice)
             }
         }
 

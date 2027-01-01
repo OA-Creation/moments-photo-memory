@@ -10,7 +10,7 @@ import SwiftData
 /// and stay in the library. `CircleSharingManager.purgeLocalCircleData` does
 /// the same for a small group. The file has the format of "Save Memories as
 /// Text", stays on this device, is never read again, and holds nothing the
-/// other person wrote.
+/// other person wrote. Own recordings lie beside it as sound files, which it names.
 struct WordsKeptOnLeaving {
     private struct Line {
         var date: Date
@@ -30,6 +30,8 @@ struct WordsKeptOnLeaving {
     private var chapterLines: [String: [Line]] = [:]
     private var dayLines: [String: [Line]] = [:]
     private var placeNotes: [MemoryBookPlaceNote] = []
+    /// Own recordings, by the name of their file.
+    private var recordings: [String: URL] = [:]
 
     /// `trips` still has the trips that go; `names` are the names this person
     /// gave shared chapters for themselves.
@@ -102,9 +104,17 @@ struct WordsKeptOnLeaving {
         add(Line(date: capsule.createdAt, id: capsule.id, text: text), toPhoto: mediaID)
     }
 
-    mutating func add(_ voice: VoiceMemory) {
-        guard AuthorNames.isLocal(voice.authorAccountID), let words = voice.transcript else { return }
-        add(Line(date: voice.createdAt, id: voice.id, text: words, isVoice: true), toPhoto: voice.mediaID)
+    /// `sound`: the recording on this device.
+    mutating func add(_ voice: VoiceMemory, sound: URL?) {
+        guard AuthorNames.isLocal(voice.authorAccountID) else { return }
+        add(Line(date: voice.createdAt, id: voice.id, text: voice.transcript ?? "", isVoice: true), toPhoto: voice.mediaID)
+        guard let sound else { return }
+        // The same recording always gets the same name, so a second file about
+        // it names the first copy.
+        let day: String = photos[voice.mediaID]?.dayKey ?? PhotoNoteDay.key(for: voice.createdAt)
+        let name = "\(String(localized: "Our memories")) \(day) \(voice.audioSHA256.lowercased().prefix(12)).m4a"
+        recordings[name] = sound
+        add(Line(date: voice.createdAt, id: voice.id + ".sound", text: name), toPhoto: voice.mediaID)
     }
 
     /// A post in a small group that goes, with its replies and the reply still
@@ -182,6 +192,12 @@ struct WordsKeptOnLeaving {
         let text: String = MemoryArchive.markdown(archive, order: .byChapter, strings: strings)
         let files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, sound) in recordings {
+            let copy: URL = folder.appending(path: name, directoryHint: .notDirectory)
+            if files.contentsEqual(atPath: copy.path(percentEncoded: false), andPath: sound.path(percentEncoded: false)) { continue }
+            // In one step, so that a stop on the way leaves no half a recording.
+            try Data(contentsOf: sound).write(to: copy, options: .atomic)
+        }
         let base = "\(title) \(PhotoNoteDay.key(for: now))"
         var file: URL = folder.appending(path: "\(base).md", directoryHint: .notDirectory)
         var number = 2

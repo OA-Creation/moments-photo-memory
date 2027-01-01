@@ -353,8 +353,8 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         let fixture = try writeSyntheticFixture(name: "leave-audio")
         let pOnPartner = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-partner-on-p", bucket: .cache, in: voiceRoot)
         let pOnOwn = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-partner-on-own", bucket: .cache, in: voiceRoot)
-        // Own recording on partner's photo lives in `.own` on Mac; leaving sharing deletes
-        // both the orphan row and its `.own` audio while keeping surviving own voices intact.
+        // Own recording on partner's photo lives in `.own` on Mac; leaving sharing saves its
+        // sound beside the text file, then deletes the orphan row and its `.own` audio.
         let ownOnPartner = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-own-on-p", bucket: .own, in: voiceRoot)
         let ownOnOwn = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-own-keep", bucket: .own, in: voiceRoot)
 
@@ -364,18 +364,79 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         ctx.insert(VoiceMemory(id: "v-partner-on-own", mediaID: "m-own", authorAccountID: partnerAccount, durationSeconds: 0.8, byteCount: pOnOwn.byteCount, audioSHA256: pOnOwn.sha256, createdAt: t0, updatedAt: t0))
         ctx.insert(VoiceMemory(id: "v-own-on-p", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: ownOnPartner.byteCount, audioSHA256: ownOnPartner.sha256, createdAt: t0, updatedAt: t0))
         ctx.insert(VoiceMemory(id: "v-own-keep", mediaID: "m-own", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: ownOnOwn.byteCount, audioSHA256: ownOnOwn.sha256, createdAt: t0, updatedAt: t0))
+        // The sound of this one is not on the device and could not be fetched.
+        ctx.insert(VoiceMemory(id: "v-own-missing", mediaID: "m-partner", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: 1, audioSHA256: String(repeating: "0", count: 64), createdAt: t0, updatedAt: t0))
         try ctx.save()
+        let sound = try Data(contentsOf: fixture.url)
+        let kept = tempFolder.appending(path: "kept", directoryHint: .isDirectory)
 
         // Runs unconditionally even while VoiceMemoriesFlag.isEnabled == false!
-        try SharingController.removeReceivedRecords(in: container, previews: nil, voiceAudioRoot: voiceRoot, removeThumbnails: false)
+        for _ in 0..<2 {
+            try SharingController.removeReceivedRecords(in: container, previews: nil, voiceAudioRoot: voiceRoot, removeThumbnails: false, keptWordsFolder: kept)
+        }
+
+        let files = try FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil)
+        let sounds = files.filter { $0.pathExtension == "m4a" }
+        XCTAssertEqual(try sounds.map { try Data(contentsOf: $0) }, [sound], "one own recording was here")
+        let texts = files.filter { $0.pathExtension == "md" }
+        XCTAssertEqual(texts.count, 1)
+        XCTAssertTrue(try String(contentsOf: XCTUnwrap(texts.first), encoding: .utf8).contains(try XCTUnwrap(sounds.first).lastPathComponent))
 
         let verify = ModelContext(container)
         let remaining = try verify.fetch(FetchDescriptor<VoiceMemory>())
-        XCTAssertEqual(remaining.map(\.id), ["v-own-keep"], "only own voice on surviving own photo must remain")
+        XCTAssertEqual(Set(remaining.map(\.id)), ["v-own-keep", "v-own-missing"], "what could not be saved stays too")
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-partner-on-p", in: voiceRoot))
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-partner-on-own", in: voiceRoot))
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-own-on-p", in: voiceRoot))
         XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-own-keep", in: voiceRoot)?.bucket, .own)
+    }
+
+    /// A recording whose sound is only in iCloud comes here first and is saved
+    /// too; without an answer its row stays.
+    func testAnOwnRecordingIsFetchedBeforeThePhotoGoes() async throws {
+        final class Backend: VoiceAudioCloudBackend, @unchecked Sendable {
+            let record: CKRecord?
+            init(_ record: CKRecord?) { self.record = record }
+            func fetchVoiceAudioRecord(with id: CKRecord.ID, desiredKeys: [CKRecord.FieldKey]) async throws -> CKRecord? {
+                record?.recordID == id ? record : nil
+            }
+        }
+        let fixture = try writeSyntheticFixture(name: "only-in-icloud")
+        for answers in [true, false] {
+            let id: String = "v-far-\(UUID().uuidString)"
+            let container = try makeContainer()
+            let context: ModelContext = container.mainContext
+            let photo = MediaItem(id: "m-partner", captureDate: t0, width: 1, height: 1, source: .file, updatedAt: t0)
+            photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+            photo.ownerAccountID = partnerAccount
+            context.insert(photo)
+            context.insert(VoiceMemory(id: id, mediaID: photo.id, authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: fixture.data.count, audioSHA256: fixture.sha256, createdAt: t0, updatedAt: t0))
+            try context.save()
+
+            let record = CKRecord(recordType: "VoiceMemory", recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: id), zoneID: sharedZoneID))
+            record["audio"] = CKAsset(fileURL: fixture.url)
+            await VoiceAudioStore.shared.configure(sharedBackend: Backend(answers ? record : nil), sharedZoneID: sharedZoneID, isEnabled: { true })
+            addTeardownBlock { await VoiceAudioStore.shared.configure(isEnabled: { VoiceMemoriesFlag.isEnabled }) }
+
+            let place: URL = WordsKeptOnLeaving.folder(for: container)
+            let list: () -> Set<URL> = { Set((try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []) }
+            let before: Set<URL> = list()
+            addTeardownBlock { list().subtracting(before).forEach { try? FileManager.default.removeItem(at: $0) } }
+
+            let store = try SyncStateStore(folder: tempFolder.appending(path: id, directoryHint: .isDirectory))
+            let settings = SyncStateStore.Settings(partnerAccountID: partnerAccount, role: .participant, zoneOwnerName: partnerAccount, sharingSince: t0)
+            try store.saveSettings(settings)
+            let controller = SharingController()
+            controller.testConfigureLifecycleState(container: container, settingsStore: store, settings: settings, phase: .shared(isOwner: false))
+            await controller.shareEnded()
+
+            let sounds: [URL] = list().subtracting(before).filter { $0.pathExtension == "m4a" }
+            XCTAssertEqual(try sounds.map { try Data(contentsOf: $0) }, answers ? [fixture.data] : [])
+            let check = ModelContext(container)
+            XCTAssertEqual(try check.fetchCount(FetchDescriptor<MediaItem>()), 0)
+            XCTAssertEqual(try check.fetch(FetchDescriptor<VoiceMemory>()).map(\.id), answers ? [] : [id])
+            list().subtracting(before).forEach { try? FileManager.default.removeItem(at: $0) }
+        }
     }
 
     // MARK: - 4. OwnZoneGhostEviction: flag OFF = 0 evicted; flag ON protects voice photo & cleans orphan

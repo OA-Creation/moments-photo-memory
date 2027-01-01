@@ -512,6 +512,7 @@ Change one only with the owner's answer, and keep the privacy policy true to it 
   If the photo is deleted for good, they stay unseen until the zone goes.
   When the share itself ends, by leaving or from the owner's side, the partner's devices remove what it brought, the partner's own words on it included.
   Each device first saves those own words in a text file (`WordsKeptOnLeaving`): on the Mac in the library's `Backups` folder, on the iPhone in the app's Documents folder, which Files shows and nothing else may use.
+  Own recordings on photos that go lie beside it as sound files that it names; one whose sound can't be had stays in the library.
   Own words whose photo or chapter had already left are in the file too. They stay in the library, as what they belong to may still come, so a later file can hold them again.
   In Daily's "Just us", the posts, replies and likes of the person whose share it was leave the partner's devices too (`DailyOfAnEndedShare`, `share-hosts.json`); own posts stay, and own replies under posts that go, sent or still being written, are in the file.
   A share that had ended before the app did this, and what a restored library brings back, is cleared at the next account check, once it is written down that somebody was in a share (`ShareHistory`).
