@@ -147,7 +147,7 @@ final class MomentsSharingUITests: XCTestCase {
     /// offers to go on with this account only when that is possible.
     func testAnotherAccountsLibrarySaysThatSyncingRests() {
         let rests = "这个资料库一直存在另一个 Apple 账号的 iCloud 里，所以同步先停了，什么都没有传到现在的账号。换回原来的账号，会自动接着同步。"
-        let move = "想以后都用现在这个账号，可以把资料库接过来：文字、回忆和照片小图会存进它的 iCloud。"
+        let move = "想以后都用现在这个账号，可以把资料库接过来：文字、回忆和照片小图会存进它的 iCloud。接过来以后，这台 Mac 就不能再换回原来的账号同步了。"
         for (problem, mayMove) in [("anothersLibrary", false), ("anothersLibraryMayMove", true)] {
             let app = launch(as: ["-MomentsUITestAccountProblem", problem])
             let page = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
