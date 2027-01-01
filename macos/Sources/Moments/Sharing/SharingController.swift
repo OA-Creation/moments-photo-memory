@@ -68,6 +68,10 @@ final class SharingController {
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page consumes it once and replaces any prior pending selection.
     private(set) var preselectedTripIDs: Set<String> = []
+    /// Between the end of a share its partner left and the new one.
+    @ObservationIgnored private var chaptersToShareAgain: Set<String>?
+    /// The shared zone in iCloud is a newer one than this device's state is about.
+    @ObservationIgnored private var sharedZoneIsAnother = false
     private(set) var preselectionRevision: Int = 0
     private(set) var sharedTripIDs: Set<String> = [] {
         didSet {
@@ -217,6 +221,9 @@ final class SharingController {
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
     /// Unit-test hook to drive `refreshOwnerShare()` headlessly without live CloudKit.
     @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
+    /// Unit-test hooks for a share made anew: what the zone's listing says, and its end in iCloud.
+    @ObservationIgnored var testHoldsTheWholeSharedZone: Bool?
+    @ObservationIgnored var testEndZoneOverride: (@MainActor () async throws -> Void)?
     /// Unit-test hook to stand in for the share a first invitation makes in iCloud.
     @ObservationIgnored var testSavedShareOverride: (@MainActor () async throws -> CKShare)?
     /// Unit-test hook to stand in for iCloud when the owner's share is saved.
@@ -2015,7 +2022,11 @@ final class SharingController {
                 await shareEnded()
                 throw CancellationError()
             }
-            share = current
+            if everybodyLeft(current) {
+                share = try await endedShareMadeAnew()
+            } else {
+                share = current
+            }
         } else {
             try await removeReceivedLeftBehind()
             guard era == accountEra else { throw CancellationError() }
@@ -2023,7 +2034,9 @@ final class SharingController {
         }
         if settings.role != .owner {
             settings.role = .owner
+            let tripIDs: Set<String> = chaptersToShareAgain ?? tripIDs
             settings.scope = .selectedTrips(tripIDs)
+            chaptersToShareAgain = nil
             settings.zoneOwnerName = accounts.currentAccountID
             settings.sharingSince = share.creationDate
             try store.saveSettings(settings)
@@ -2032,6 +2045,8 @@ final class SharingController {
             if phonePushOnly { pendingPhoneShareTrips.formUnion(tripIDs) }
         } else {
             noteSharingSince(share)
+            await forgetTheZoneOfAnotherShare()
+            guard era == accountEra else { throw CancellationError() }
         }
         if phase != .shared(isOwner: true) { phase = .invited }
         preselectedTripIDs = []
@@ -2040,6 +2055,83 @@ final class SharingController {
         try await rebuildEngines(folder: store.folder)
         scheduleSync(after: 0)
         return share
+    }
+
+    /// Whoever was in this share has left it, and no invitation is open.
+    private func everybodyLeft(_ share: CKShare) -> Bool {
+        let history: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
+        return InvitationLinkPlan.everybodyLeft(
+            planParticipants(of: share), joinedBefore: settings.joinedParticipantIDs ?? [],
+            somebodyWasIn: share.creationDate.map { history.hadSomebody(since: $0) } ?? false
+        )
+    }
+
+    /// The next person gets a zone of their own, with the same chapters, and
+    /// not the one that holds what the last one wrote. That one ends only once
+    /// this library has all of it. If anything stops on the way, the old share
+    /// goes on or none is left, and the page offers the same chapters again.
+    private func endedShareMadeAnew() async throws -> CKShare {
+        let chapters: Set<String> = sharedTripIDs
+        let hasItAll: Bool = try await whileSharingStaysAsItIs {
+            await self.settleReconcile()
+            await self.runningSync?.value
+            return await self.holdsTheWholeSharedZone()
+        }
+        // Asked again: somebody may have joined, or another device invited.
+        guard hasItAll, let current = try await whileSharingStaysAsItIs({ try await self.ownerShare() }),
+              everybodyLeft(current) else { throw SharingError.notReady }
+        let guests: [CKShare.Participant] = current.participants.filter { $0.role != .owner }
+        if !guests.isEmpty {
+            // First, so that nobody comes in by an old link on the way. iCloud
+            // refuses it if the share has changed since.
+            guests.forEach { current.removeParticipant($0) }
+            _ = try await whileSharingStaysAsItIs { try await self.saveOwnShare(current) }
+        }
+        let era: Int = accountEra
+        let (outcome, refusal) = await endOwnShare()
+        guard era == accountEra else { throw CancellationError() }
+        guard outcome == .done else { throw refusal ?? SharingError.notReady }
+        MomentsLog.notice(.sharing, "share-made-anew-after-partner-left")
+        preselectedTripIDs = chapters
+        chaptersToShareAgain = chapters
+        do {
+            return try await whileSharingStaysAsItIs { try await self.savedShare() }
+        } catch {
+            chaptersToShareAgain = nil
+            throw error
+        }
+    }
+
+    private func holdsTheWholeSharedZone() async -> Bool {
+        #if DEBUG
+        if let testHoldsTheWholeSharedZone { return testHoldsTheWholeSharedZone }
+        #endif
+        return await privateEngine?.holdsTheWholeSharedZone() ?? false
+    }
+
+    /// Another of this person's devices ended the share and made a new one:
+    /// what this one knows of the old zone, which has the same name, would keep
+    /// it from sending its part again.
+    private func forgetTheZoneOfAnotherShare() async {
+        guard sharedZoneIsAnother, settings.role == .owner, let store = settingsStore else { return }
+        sharedZoneIsAnother = false
+        let era: Int = accountEra
+        let folder: URL = SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner)
+        // A restored library still compares itself with the zone.
+        if let state = try? SyncStateStore(folder: folder), state.isCatchingUpAfterRestore { return }
+        MomentsLog.notice(.sharing, "shared-zone-is-another")
+        guard let engine = privateEngine else {
+            try? SyncStateStore(folder: folder).reset()
+            try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, space: .own))
+                .clearEngineState(for: .privateDatabase)
+            return
+        }
+        await engine.stop()
+        await settleReconcile()
+        guard era == accountEra, privateEngine === engine else { return }
+        try? await engine.forgetSpaceAndClearSiblingEngineStates(.shared)
+        try? await rebuildEngines(folder: store.folder)
+        scheduleSync(after: 0)
     }
 
     /// The share this account owns, or nil when its zone or share is gone.
@@ -2521,6 +2613,11 @@ final class SharingController {
     /// connection nothing changes (``ShareExit``).
     func stopSharing() async {
         guard settings.role == .owner, !isExiting else { return }
+        let (outcome, refusal) = await endOwnShare()
+        noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to stop sharing"))
+    }
+
+    private func endOwnShare() async -> (outcome: ShareExit.Outcome, refusal: (any Error)?) {
         isExiting = true
         accountCheckQueue.pause()
         defer {
@@ -2544,7 +2641,7 @@ final class SharingController {
             askServer: { () async -> ShareExit.Answer in
                 do {
                     guard era == self.accountEra else { throw SharingError.notReady }
-                    _ = try await self.server().privateCloudDatabase.deleteRecordZone(withID: zoneID)
+                    try await self.deleteOwnSharedZone(zoneID)
                     await self.setZonePendingDeletion(false)
                     return .done
                 } catch {
@@ -2562,7 +2659,14 @@ final class SharingController {
                 await self.forgetSyncing(removingReceived: false)
             }
         ))
-        noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to stop sharing"))
+        return (outcome, refusal)
+    }
+
+    private func deleteOwnSharedZone(_ zoneID: CKRecordZone.ID) async throws {
+        #if DEBUG
+        if let testEndZoneOverride { return try await testEndZoneOverride() }
+        #endif
+        _ = try await server().privateCloudDatabase.deleteRecordZone(withID: zoneID)
     }
 
     private func setZonePendingDeletion(_ pending: Bool) async {
@@ -2886,6 +2990,7 @@ final class SharingController {
             noteShareEnded()
             phase = .invited
         }
+        await forgetTheZoneOfAnotherShare()
     }
 
     /// The share has somebody in it. Nil: iCloud doesn't say who, which is no
@@ -2933,6 +3038,7 @@ final class SharingController {
             noteShareEnded()
             settings.partnerAccountID = nil
             settings.joinedParticipantIDs = nil
+            sharedZoneIsAnother = true
             ownerShareNeedsReading = true
         }
         settings.sharingSince = made

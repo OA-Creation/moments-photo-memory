@@ -25,6 +25,22 @@ extension CloudSyncEngine {
         return await askForFriendWords(keys, news: news)
     }
 
+    /// Whether this library has all that the shared zone holds, before that
+    /// zone ends. iCloud lists the whole zone for it: an ordinary read goes on
+    /// from the last one and would not say what that one missed.
+    func holdsTheWholeSharedZone(news: ZoneNewsReader? = nil) async -> Bool {
+        for _ in 0..<3 {
+            guard let slot = sharedSlot, !Task.isCancelled else { return false }
+            slot.directReadToken.remove()
+            slot.directReadGate.reset()
+            _ = await readZoneDirectly()
+            // A sync that ran meanwhile overtakes the listing: once more.
+            guard await ask(slot, for: [], news: news).isComplete else { continue }
+            return !libraryOwesASave
+        }
+        return false
+    }
+
     private func askForFriendWords(_ keys: Set<SyncRecordKey>, news: ZoneNewsReader?) async -> [FriendWordsRead.Zone] {
         var zones: [FriendWordsRead.Zone] = []
         for slot in slots where slot.kind == .own || slot.kind == .partnerShared {

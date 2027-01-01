@@ -80,4 +80,28 @@ final class InvitationLinkPlanTests: XCTestCase {
         XCTAssertEqual(read([owner, unclear], before: ["partner"]).ids, ["partner"])
         XCTAssertEqual(read([owner, opening, left], before: ["partner"]).left, ["partner"])
     }
+
+    func testANewZoneNeedsEverybodyGoneAndNoOpenInvitation() {
+        func allLeft(_ participants: [Participant], before: [String] = [], was: Bool = false) -> Bool {
+            InvitationLinkPlan.everybodyLeft(participants, joinedBefore: before, somebodyWasIn: was)
+        }
+        var left = byLink
+        left.wasTaken = true
+        XCTAssertTrue(allLeft([owner, left]), "iCloud says the place was taken")
+        XCTAssertTrue(allLeft([owner, byLink], before: [byLink.id]), "this device saw them join")
+        XCTAssertTrue(allLeft([owner], was: true), "their place has ended already")
+        XCTAssertFalse(allLeft([owner]), "nobody has ever joined")
+        XCTAssertFalse(allLeft([owner, byLink], was: true), "an invitation is open")
+        XCTAssertFalse(allLeft([owner, left, byLink], was: true))
+        XCTAssertFalse(allLeft([owner, joined], before: ["partner"], was: true))
+        XCTAssertFalse(allLeft([owner, left, joined], was: true))
+        // Invited by address: iCloud knows the account before anybody joins.
+        var byAddress = left
+        byAddress.hasOneTimeLink = false
+        XCTAssertFalse(allLeft([owner, byAddress], was: true))
+        // Neither accepted nor waiting says nothing about leaving.
+        var unclear = left
+        unclear.isWaiting = false
+        XCTAssertFalse(allLeft([owner, unclear], before: [unclear.id], was: true))
+    }
 }
