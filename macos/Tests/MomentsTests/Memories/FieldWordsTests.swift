@@ -8,7 +8,6 @@ import XCTest
 /// that takes a run with the real Pinyin keyboard.
 @MainActor
 final class FieldWordsTests: XCTestCase {
-    private let pinyin = "com.apple.inputmethod.SCIM.ITABC"
     private var window: NSWindow!
     private var editor: NSTextView!
 
@@ -27,8 +26,8 @@ final class FieldWordsTests: XCTestCase {
         editor = nil
     }
 
-    private func words(_ kind: FieldWords.Kind, source: String) -> FieldWords {
-        FieldWords(kind, testWindow: window, inputSource: { _ in source })
+    private func words(_ kind: FieldWords.Kind) -> FieldWords {
+        FieldWords(kind, testWindow: window)
     }
 
     private func compose(_ letters: String) {
@@ -36,7 +35,7 @@ final class FieldWordsTests: XCTestCase {
     }
 
     func testAButtonGetsAllTheFieldShows() {
-        let shown = words(.editor, source: pinyin)
+        let shown = words(.editor)
         editor.insertText("KEEP n", replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertEqual(shown.now("KEEP n"), "KEEP n")
         compose("i hao")
@@ -45,14 +44,45 @@ final class FieldWordsTests: XCTestCase {
         XCTAssertEqual(editor.string, "KEEP ni hao")
     }
 
-    func testWithoutAnInputMethodTheBindingCounts() {
-        let shown = words(.editor, source: "com.apple.keylayout.US")
-        compose("a prediction")
-        XCTAssertEqual(shown.now(""), "")
+    /// They are marked like unfinished letters, so they must not come at all.
+    func testTheSystemPredictsNothingInTheseFields() {
+        editor.inlinePredictionType = .yes
+        let letter = words(.editor)
+        XCTAssertEqual(letter.now(""), "")
+        XCTAssertEqual(editor.inlinePredictionType, .no)
+    }
+
+    /// A window lends one editor to all its lines: the next one, which isn't
+    /// read, has its predictions again, and the next one that is has none.
+    func testOnlyLinesThatAreReadHaveNoPredictions() {
+        final class Line: NSObject, NSTextViewDelegate {}
+        let line = Line(), search = Line(), next = Line()
+        editor.isFieldEditor = true
+        editor.delegate = line
+        let shown = words(.line), other = words(.line)
+        shown.listen(true)
+        XCTAssertEqual(editor.inlinePredictionType, .no)
+        editor.delegate = search
+        shown.listen(false)
+        XCTAssertEqual(editor.inlinePredictionType, .default)
+        editor.delegate = line
+        shown.listen(true)
+        XCTAssertEqual(editor.inlinePredictionType, .no)
+        // To no field at all.
+        window.makeFirstResponder(nil)
+        shown.listen(false)
+        XCTAssertEqual(editor.inlinePredictionType, .default)
+        window.makeFirstResponder(editor)
+        shown.listen(true)
+        // The next line may hear of its focus first.
+        editor.delegate = next
+        other.listen(true)
+        shown.listen(false)
+        XCTAssertEqual(editor.inlinePredictionType, .no)
     }
 
     func testALineIsReadOnlyWhileItHasTheFocus() {
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         compose("ni hao")
         XCTAssertEqual(shown.now("other"), "other", "These letters stand in another field")
         shown.listen(true)
@@ -62,7 +92,7 @@ final class FieldWordsTests: XCTestCase {
     }
 
     func testTheEditorIsNotTheWindowsSharedLine() {
-        let shown = words(.editor, source: pinyin)
+        let shown = words(.editor)
         editor.isFieldEditor = true
         compose("ni hao")
         XCTAssertEqual(shown.now(""), "")
@@ -70,7 +100,7 @@ final class FieldWordsTests: XCTestCase {
 
     /// Send and Seal are there, or on, while only such letters stand in the field.
     func testEveryChangeIsNoticedWhileComposing() async {
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         shown.listen(true)
         compose("ni")
         await nextTurn()
@@ -84,7 +114,7 @@ final class FieldWordsTests: XCTestCase {
     }
 
     func testWhatIsShownStaysKnownWhenTheFieldGoesFirst() async {
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         shown.listen(true)
         compose("ni hao")
         await nextTurn()
@@ -105,7 +135,7 @@ final class FieldWordsTests: XCTestCase {
         other.contentView?.addSubview(mine)
         XCTAssertTrue(other.makeFirstResponder(mine))
         for kind in [FieldWords.Kind.line, .editor] {
-            let shown = FieldWords(kind, testWindow: other, inputSource: { [pinyin] _ in pinyin })
+            let shown = FieldWords(kind, testWindow: other)
             shown.listen(true)
             compose("a private letter")
             await nextTurn()
@@ -121,7 +151,7 @@ final class FieldWordsTests: XCTestCase {
         final class Line: NSObject, NSTextViewDelegate {}
         let line = Line(), next = Line()
         for ends in [true, false] {
-            let shown = words(.line, source: pinyin)
+            let shown = words(.line)
             editor.delegate = line
             shown.listen(true)
             compose("ni hao")
@@ -144,7 +174,7 @@ final class FieldWordsTests: XCTestCase {
     func testALineIsItsOwnAsLongAsTheSharedEditorIsLentToIt() {
         final class Line: NSObject, NSTextViewDelegate {}
         let line = Line(), next = Line()
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         editor.delegate = line
         shown.listen(true)
         compose("ni hao")
@@ -170,7 +200,7 @@ final class FieldWordsTests: XCTestCase {
     /// and the letters that Escape takes away later are gone.
     func testLettersLeftInALetterAreItsWords() async {
         let typed = Typed("")
-        let shown = words(.editor, source: pinyin)
+        let shown = words(.editor)
         shown.binding = Binding(get: { typed.text }, set: { typed.text = $0 })
         let title = NSTextView(frame: NSRect(x: 0, y: 120, width: 300, height: 20))
         title.isFieldEditor = true
@@ -197,7 +227,7 @@ final class FieldWordsTests: XCTestCase {
         final class Line: NSObject, NSTextViewDelegate {}
         let line = Line(), next = Line()
         let typed = Typed("KEEP n")
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         shown.binding = Binding(get: { typed.text }, set: { typed.text = $0 })
         editor.delegate = line
         editor.string = "KEEP n"
@@ -218,7 +248,7 @@ final class FieldWordsTests: XCTestCase {
     }
 
     func testASentLineIsEmptied() {
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         shown.listen(true)
         compose("ni hao")
         XCTAssertEqual(shown.now(""), "ni hao")
@@ -231,7 +261,7 @@ final class FieldWordsTests: XCTestCase {
     /// Escape takes back some letters and finishes the rest. SwiftUI doesn't
     /// empty the field then (measured), though nothing is composed any more.
     func testASentLineIsEmptiedAfterEscape() async {
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         shown.listen(true)
         compose("KEEP0ni hao")
         await nextTurn()
@@ -248,7 +278,7 @@ final class FieldWordsTests: XCTestCase {
     func testOnlyTheSentLineIsEmptied() {
         final class Line: NSObject, NSTextViewDelegate {}
         let line = Line(), next = Line()
-        let shown = words(.line, source: pinyin)
+        let shown = words(.line)
         editor.delegate = line
         shown.listen(true)
         XCTAssertEqual(shown.now("sent"), "sent")

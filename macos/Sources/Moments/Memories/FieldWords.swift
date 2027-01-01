@@ -32,17 +32,15 @@ final class FieldWords: NSObject {
     @ObservationIgnored private let kind: Kind
     @ObservationIgnored var testWindow: NSWindow?
     @ObservationIgnored var binding: Binding<String>?
-    @ObservationIgnored private let inputSource: @MainActor (NSTextView) -> String?
+    /// The window's shared field editor while this line has it, and which line
+    /// switched the grey predictions off in it last.
+    @ObservationIgnored private weak var lent: NSTextView?
+    private static let quiet = NSMapTable<NSTextView, FieldWords>.weakToWeakObjects()
 
-    /// The last two are for tests.
-    init(
-        _ kind: Kind,
-        testWindow: NSWindow? = nil,
-        inputSource: @escaping @MainActor (NSTextView) -> String? = { $0.inputContext?.selectedKeyboardInputSource }
-    ) {
+    /// The window is for tests.
+    init(_ kind: Kind, testWindow: NSWindow? = nil) {
         self.kind = kind
         self.testWindow = testWindow
-        self.inputSource = inputSource
         super.init()
     }
 
@@ -92,14 +90,14 @@ final class FieldWords: NSObject {
     /// - Returns: what the binding was told, if anything.
     @discardableResult
     private func look() -> String? {
+        if field() == nil { givePredictionsBack() }
         // A field that is gone took nothing back.
         guard home != nil else { return nil }
         var now = shown
         var told: String?
         if let field = field() {
-            told = now.look(
-                at: field.string, hasMarkedText: field.hasMarkedText(), inputSource: inputSource(field), typed: binding?.wrappedValue ?? ""
-            )
+            noPredictions(in: field)
+            told = now.look(at: field.string, hasMarkedText: field.hasMarkedText(), typed: binding?.wrappedValue ?? "")
         } else if let binding {
             told = now.leave(typed: binding.wrappedValue)
         } else {
@@ -109,6 +107,24 @@ final class FieldWords: NSObject {
         guard let told, let binding else { return nil }
         binding.wrappedValue = told
         return told
+    }
+
+    /// The system marks its grey predictions just like unfinished letters, and
+    /// nobody may send words they didn't write. SwiftUI may set the field up
+    /// again, so this is asked at every look.
+    private func noPredictions(in field: NSTextView) {
+        if field.inlinePredictionType != .no { field.inlinePredictionType = .no }
+        guard field.isFieldEditor else { return }
+        lent = field
+        Self.quiet.setObject(self, forKey: field)
+    }
+
+    /// The shared field editor goes to the window's other lines, unless a line
+    /// like this one has it already.
+    private func givePredictionsBack() {
+        guard let lent, Self.quiet.object(forKey: lent) === self else { return }
+        Self.quiet.removeObject(forKey: lent)
+        lent.inlinePredictionType = .default
     }
 
     private var home: NSWindow? { testWindow ?? place?.window }

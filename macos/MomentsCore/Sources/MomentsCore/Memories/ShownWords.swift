@@ -12,36 +12,21 @@ public struct ShownWords: Equatable, Sendable {
 
     public var isComposing: Bool { composed != nil }
 
-    /// Looks at the system's field. `inputSource` is the system's name of the
-    /// keyboard in use. A plain keyboard layout composes nothing: what is
-    /// marked then is the system's own grey prediction (or a lone accent),
-    /// and nobody's words may gain letters they didn't type.
-    public mutating func look(at text: String, hasMarkedText: Bool, inputSource: String?) {
-        let isLayout: Bool = inputSource?.contains(".keylayout.") ?? false
-        composed = hasMarkedText && !isLayout ? text : nil
-    }
-
     /// What the person sees, given what the binding says.
     public func words(_ typed: String) -> String { composed ?? typed }
 
-    /// The same look, for a field whose binding says `typed`.
+    /// Looks at the system's field, whose binding says `typed`. Every marked
+    /// letter counts. The system marks its own grey predictions as well, and
+    /// nothing tells them apart for sure, not even the name of the keyboard:
+    /// so a field read this way must have them switched off.
     /// - Returns: what the binding has to be told. Once it was given letters
     ///   that were being composed (`leave`), it may not hear by itself that the
     ///   person took them back.
-    public mutating func look(at text: String, hasMarkedText: Bool, inputSource: String?, typed: String) -> String? {
+    public mutating func look(at text: String, hasMarkedText: Bool, typed: String) -> String? {
         let wasComposing = isComposing
-        look(at: text, hasMarkedText: hasMarkedText, inputSource: inputSource)
-        // Nothing the binding doesn't have, so it is no prediction.
-        if hasMarkedText, Self.isLeft(text, of: typed) { composed = text }
-        self.typed = isComposing ? typed : nil
+        composed = hasMarkedText ? text : nil
+        self.typed = hasMarkedText ? typed : nil
         return wasComposing && !hasMarkedText && text != typed ? text : nil
-    }
-
-    /// The same, or with letters deleted.
-    private static func isLeft(_ text: String, of all: String) -> Bool {
-        var rest = text[...]
-        for letter in all where letter == rest.first { rest.removeFirst() }
-        return rest.isEmpty
     }
 
     /// The person went to another field. The letters stay on the screen, so
