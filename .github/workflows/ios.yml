@@ -49,7 +49,7 @@ jobs:
     outputs:
       iphone: ${{ steps.changed.outputs.iphone }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -86,7 +86,7 @@ jobs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
       self: ${{ steps.pick.outputs.self }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: scripts/mac_pick.py
@@ -114,7 +114,7 @@ jobs:
     steps: &iphone-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # Full history so each file can get the time of its last commit.
@@ -336,7 +336,7 @@ jobs:
     steps:
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
