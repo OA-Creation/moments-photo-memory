@@ -110,10 +110,11 @@ final class FieldWords: NSObject {
     }
 
     /// The system marks its grey predictions just like unfinished letters, and
-    /// nobody may send words they didn't write. SwiftUI may set the field up
-    /// again, so this is asked at every look.
+    /// nobody may send words, or results of sums, they didn't write.
+    /// SwiftUI may set the field up again, so this is asked at every look.
     private func noPredictions(in field: NSTextView) {
         if field.inlinePredictionType != .no { field.inlinePredictionType = .no }
+        if field.mathExpressionCompletionType != .no { field.mathExpressionCompletionType = .no }
         guard field.isFieldEditor else { return }
         lent = field
         Self.quiet.setObject(self, forKey: field)
@@ -125,6 +126,7 @@ final class FieldWords: NSObject {
         guard let lent, Self.quiet.object(forKey: lent) === self else { return }
         Self.quiet.removeObject(forKey: lent)
         lent.inlinePredictionType = .default
+        lent.mathExpressionCompletionType = .default
     }
 
     private var home: NSWindow? { testWindow ?? place?.window }

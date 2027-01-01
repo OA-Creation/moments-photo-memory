@@ -47,9 +47,10 @@ final class FieldWordsTests: XCTestCase {
     /// They are marked like unfinished letters, so they must not come at all.
     func testTheSystemPredictsNothingInTheseFields() {
         editor.inlinePredictionType = .yes
+        editor.mathExpressionCompletionType = .yes
         let letter = words(.editor)
         XCTAssertEqual(letter.now(""), "")
-        XCTAssertEqual(editor.inlinePredictionType, .no)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.no, .no])
     }
 
     /// A window lends one editor to all its lines: the next one, which isn't
@@ -61,24 +62,24 @@ final class FieldWordsTests: XCTestCase {
         editor.delegate = line
         let shown = words(.line), other = words(.line)
         shown.listen(true)
-        XCTAssertEqual(editor.inlinePredictionType, .no)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.no, .no])
         editor.delegate = search
         shown.listen(false)
-        XCTAssertEqual(editor.inlinePredictionType, .default)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.default, .default])
         editor.delegate = line
         shown.listen(true)
-        XCTAssertEqual(editor.inlinePredictionType, .no)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.no, .no])
         // To no field at all.
         window.makeFirstResponder(nil)
         shown.listen(false)
-        XCTAssertEqual(editor.inlinePredictionType, .default)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.default, .default])
         window.makeFirstResponder(editor)
         shown.listen(true)
         // The next line may hear of its focus first.
         editor.delegate = next
         other.listen(true)
         shown.listen(false)
-        XCTAssertEqual(editor.inlinePredictionType, .no)
+        XCTAssertEqual([editor.inlinePredictionType, editor.mathExpressionCompletionType], [.no, .no])
     }
 
     func testALineIsReadOnlyWhileItHasTheFocus() {
