@@ -126,6 +126,9 @@ enum CloudKitRecordCoding {
                 continue
             }
             let encoded = value(record.fields[field.name], assetFile: { assetFileByField(field.name, $0) })
+            // A Daily post's picture is only a file here, which a restored Mac may
+            // not have. Writing nil would take it from everybody: leave it out.
+            if encoded == nil, reusedSystemFields, field.kind == .asset, record.type == .dailyMoment { continue }
             write(encoded, forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
         }
         let midValue = record.fields[SyncSchema.idField]?.stringValue as NSString?
