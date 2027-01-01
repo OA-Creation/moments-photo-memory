@@ -134,22 +134,8 @@ final class ShareHistoryGate: @unchecked Sendable {
     /// only asked when there is somebody something could be kept from.
     func holds(_ key: SyncRecordKey, forGood: Bool, in context: ModelContext, find: (SyncRecordKey) -> SyncRecord?) -> Bool {
         guard key.type.isCouplesOwn else { return false }
-        let now = ContinuousClock.now
-        let writeCount: UInt64 = ShareHistoryMarks.writeCount
-        var current: State = state.withLock { $0 }
-        if current.libraryEntries == nil || current.writeCount != writeCount || Self.freshFor < now - current.readAt {
-            // Without an answer nothing goes; it is asked again next time.
-            guard let entries = try? ShareHistoryMarks.entries(in: context) else { return !forGood }
-            current.libraryEntries = entries
-            state.withLock {
-                $0.libraryEntries = entries
-                $0.writeCount = writeCount
-                $0.readAt = now
-            }
-        }
-        let history = ShareHistory(current.ownEntries.union(current.libraryEntries ?? []))
-        // Another device may know already that this partner's share is over.
-        let partner: String? = current.partner.flatMap { history.hasEnded($0) ? nil : $0 }
+        // Without an answer nothing goes; it is asked again next time.
+        guard let (current, history, partner) = read(in: context) else { return !forGood }
         if current.waitsForOwnZoneSince == nil, history.concernsOnly(partner) { return false }
         var subject: SyncRecord? = find(key)
         if key.type == .dailyReply || key.type == .dailyReaction {
@@ -162,6 +148,30 @@ final class ShareHistoryGate: @unchecked Sendable {
            SharingController.accountMark(of: author) == partner { return false }
         if let since = current.waitsForOwnZoneSince, date < since { return !forGood }
         return history.holds(madeAt: date, from: partner)
+    }
+
+    /// Whether `account` is the other person in the share now.
+    func isPartner(_ account: String, in context: ModelContext) -> Bool {
+        read(in: context)?.partner == SharingController.accountMark(of: account)
+    }
+
+    /// Nil when the library can't be read.
+    private func read(in context: ModelContext) -> (state: State, history: ShareHistory, partner: String?)? {
+        let now = ContinuousClock.now
+        let writeCount: UInt64 = ShareHistoryMarks.writeCount
+        var current: State = state.withLock { $0 }
+        if current.libraryEntries == nil || current.writeCount != writeCount || Self.freshFor < now - current.readAt {
+            guard let entries = try? ShareHistoryMarks.entries(in: context) else { return nil }
+            current.libraryEntries = entries
+            state.withLock {
+                $0.libraryEntries = entries
+                $0.writeCount = writeCount
+                $0.readAt = now
+            }
+        }
+        let history = ShareHistory(current.ownEntries.union(current.libraryEntries ?? []))
+        // Another device may know already that this partner's share is over.
+        return (current, history, current.partner.flatMap { history.hasEnded($0) ? nil : $0 })
     }
 }
 
@@ -176,6 +186,41 @@ extension CloudSyncEngine {
     /// person joined, or it is known only now who did.
     func lookForSharedThingsAgain() {
         sharedSlot?.didPhoneLaunchCatchUp = false
+    }
+}
+
+extension CloudSyncEngine.ZoneSlot {
+    /// What the chosen chapters put into the shared zone from the owner's Mac,
+    /// as on the iPhone (`PhoneWriteRule.isOwnMediaItem`): their own photos.
+    /// The other person's own devices add theirs; while they are in the share,
+    /// theirs also go again from here.
+    func ownerKeys(
+        scope: SharingScope, records: [SyncRecord], sharedDailyMomentIDs: Set<String>,
+        coupleRitualsEnabled: Bool, voiceMemoriesEnabled: Bool, in context: ModelContext
+    ) -> Set<SyncRecordKey> {
+        // Decided once each: a chapter may hold many photos of one person.
+        var people: [String: Bool] = [:]
+        // Of the same file imported here, this person has a copy of their own.
+        var imported: Set<String>?
+        return SharingScopeResolver.ownerKeys(
+            scope: scope, records: records, sharedDailyMomentIDs: sharedDailyMomentIDs,
+            coupleRitualsEnabled: coupleRitualsEnabled, voiceMemoriesEnabled: voiceMemoriesEnabled,
+            isInZone: { self.state.hasBase(for: $0) },
+            mayGo: { (photo: SyncRecord, owner: String) -> Bool in
+                let person: Bool = people[owner] ?? (self.shareHistory?.isPartner(owner, in: context) ?? true || self.state.isOwnEarlierAccount(owner))
+                people[owner] = person
+                if person { return true }
+                if imported == nil {
+                    let shared: String = SyncModelCoding.sharedSourceRaw
+                    let me: String? = MomentsAccount.localID
+                    let here: [MediaItem]? = try? context.fetch(FetchDescriptor<MediaItem>(
+                        predicate: #Predicate { $0.sourceRaw != shared && $0.ownerAccountID != nil && $0.ownerAccountID != me }
+                    ))
+                    imported = Set((here ?? []).map(\.id))
+                }
+                return imported?.contains(photo.id) == true
+            }
+        )
     }
 }
 
