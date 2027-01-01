@@ -495,7 +495,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var handlingOwnZoneRemoteDeletion = false
     private var ownZoneDeletedInCurrentFetch = false
     private var reconciles = 0
-    private(set) var libraryOwesASave = false
+    private var libraryOwesASave = false
     private var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and

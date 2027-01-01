@@ -269,39 +269,6 @@ final class FriendWordsOfferTests: XCTestCase {
         }
     }
 
-    /// Before the shared zone ends, the library takes in what it lacks, also
-    /// what an earlier read went past.
-    func testTheWholeSharedZoneIsHereBeforeItEnds() async throws {
-        let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
-        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
-        for (label, isReadable, news, expected) in [
-            ("taken in", true, CloudSyncEngine.ZoneNews(), true), ("unreadable", false, .init(), false), ("news", true, .init(missed: true), false)
-        ] {
-            let library = try MomentsPersistence.makeContainer(inMemory: true)
-            let record = SyncRecord(type: .trip, id: label, fields: [
-                "id": .string(label), "name": .string("Synthetic"), "startDate": .date(t0), "endDate": .date(t0),
-                "updatedAt": .date(t0), "updatedBy": .string("_synthetic-partner"), SyncSchema.formatField: .int(1)
-            ])
-            let theirs: CKRecord = CloudKitRecordCoding.ckRecord(
-                from: record, recordName: SyncRecordName.make(type: .trip, id: label), zoneID: shared, systemFields: nil, assetFile: { _ in nil }
-            )
-            let fake = FakeCloudSyncBackend(initialZones: [shared], initialRecords: [theirs])
-            if !isReadable { fake.omitPointReads(true) }
-            let engine = try CloudSyncEngine.makeForTesting(
-                container: library, scope: .privateDatabase,
-                zones: [.init(space: .shared, zoneID: shared, stateFolder: folder.appending(path: UUID().uuidString))],
-                accounts: accounts, previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), scaleEnabled: { true }
-            )
-            await engine.testAttachFakeSyncBackend(fake)
-            await engine.testConfigureDirectRead(now: { Date.now }, handler: nil)
-            await engine.start()
-            await engine.testMarkZoneComplete(for: .shared)
-            let holds: Bool = await engine.holdsTheWholeSharedZone { _ in news }
-            XCTAssertEqual(holds, expected, label)
-            XCTAssertEqual(try ModelContext(library).fetch(FetchDescriptor<Trip>()).count, isReadable ? 1 : 0, label)
-        }
-    }
-
     func testAFailedReadIsNotComplete() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [try tagged("one", tripRecord)])
         let engine = try await engine(fake)

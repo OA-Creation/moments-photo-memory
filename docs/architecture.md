@@ -516,7 +516,6 @@ Change one only with the owner's answer, and keep the privacy policy true to it 
   Own words whose photo or chapter had already left are in the file too. They stay in the library, as what they belong to may still come, so a later file can hold them again.
   In Daily's "Just us", the posts, replies and likes of the person whose share it was leave the partner's devices too (`DailyOfAnEndedShare`, `share-hosts.json`); own posts stay, and own replies under posts that go, sent or still being written, are in the file.
   A share that had ended before the app did this, and what a restored library brings back, is cleared at the next account check, once it is written down that somebody was in a share (`ShareHistory`).
-  When the partner left and the owner makes the next link, the old shared zone ends and a new one starts with the same chapters (`endedShareMadeAnew`), so nobody finds there what somebody else wrote. It needs everybody gone, no open invitation (`InvitationLinkPlan.everybodyLeft`) and the whole zone in the owner's library (`holdsTheWholeSharedZone`).
   If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again when the app comes to the front and before this device takes up or starts another share.
   Until then the device syncs nothing, as the other person's chapters would count as its person's own.
   The file never syncs and is never read back; after joining again the zone's own copies return.

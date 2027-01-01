@@ -65,18 +65,6 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         }
     }
 
-    /// Whether whoever was in the share has left it, and nobody can be joining:
-    /// only what iCloud reports as waiting again after it was taken counts as
-    /// left, and a place nobody took is an open invitation.
-    public static func everybodyLeft(_ participants: [Participant], joinedBefore: [String], somebodyWasIn: Bool) -> Bool {
-        let guests = participants.filter { !$0.isOwner }
-        guard !guests.isEmpty else { return somebodyWasIn }
-        return guests.allSatisfy { guest in
-            !guest.hasAccepted && guest.isWaiting
-                && (joinedBefore.contains(guest.id) || (guest.hasOneTimeLink && guest.wasTaken))
-        }
-    }
-
     /// Who joined, kept from one read of the share to the next.
     public struct Joined: Equatable, Sendable {
         /// Everyone still on the share who has joined, now or before.

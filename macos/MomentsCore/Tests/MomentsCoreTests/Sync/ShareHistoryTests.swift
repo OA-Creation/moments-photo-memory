@@ -215,16 +215,4 @@ struct ShareHistoryTests {
         #expect(try former([], earlier: ["before": .init(partnerAccountID: "me", role: .owner)]) == ShareHistory.unknownPartner)
         #expect(try former(["first"], earlier: ["before": .init()]) == ShareHistory.unknownPartner)
     }
-
-    @Test("Whether somebody was in the share made at a time")
-    func somebodyInAShare() {
-        let made = Date(timeIntervalSince1970: 1_000)
-        let before = ShareHistory([.init(.start, partner: "a", at: made.addingTimeInterval(-20)), .init(.end, partner: "a", at: made.addingTimeInterval(-10))])
-        #expect(!ShareHistory().hadSomebody(since: made))
-        #expect(!before.hadSomebody(since: made))
-        #expect(ShareHistory(before.entries.union([.init(.start, partner: "b", at: made)])).hadSomebody(since: made))
-        // From before this was kept: only the end has a time.
-        let older = ShareHistory().ending("a", now: made.addingTimeInterval(5), own: ShareHistory())
-        #expect(ShareHistory(older).hadSomebody(since: made))
-    }
 }

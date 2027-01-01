@@ -124,11 +124,6 @@ public struct ShareHistory: Equatable, Sendable {
         lastStart(of: partner).map { end(after: $0) != nil } ?? false
     }
 
-    /// Whether somebody joined, or left, a share made at `date`.
-    public func hadSomebody(since date: Date) -> Bool {
-        entries.contains { !($0.at < date) }
-    }
-
     /// The person whose share is not over as far as this device wrote down.
     public var openPartner: String? {
         entries.filter { $0.kind == .start && end(after: $0) == nil }.max(by: isEarlier)?.partner
