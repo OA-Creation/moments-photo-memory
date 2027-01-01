@@ -94,7 +94,8 @@ final class WordsKeptOnLeavingTests: XCTestCase {
             Memory(id: "m-own", text: "SECRET seen words", authorAccountID: me, mediaItem: own),
             Comment(id: "c-own", memoryID: "m-own", text: "SECRET seen reply", authorAccountID: me),
             PhotoNote(id: "n-own", mediaID: "p-own", authorAccountID: me, text: "SECRET seen note", status: .waiting),
-            CollectionMemory(id: "cm-own", scope: .trip, scopeKey: "g-own", text: "SECRET seen line", authorAccountID: me)
+            CollectionMemory(id: "cm-own", scope: .trip, scopeKey: "g-own", text: "SECRET seen line", authorAccountID: me),
+            CollectionMemory(id: "cm-draft", scope: .photo, scopeKey: CrossDeviceSyncKeys.recentDraftPrefix + "cloud-1", text: "SECRET draft", authorAccountID: me)
         ]
         rows.forEach { context.insert($0) }
         try context.save()
@@ -110,7 +111,7 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertEqual(Set(try after.fetch(FetchDescriptor<Memory>()).map(\.id)), ["m-gone", "m-own"])
         XCTAssertEqual(Set(try after.fetch(FetchDescriptor<Comment>()).map(\.id)), ["c-gone", "c-theirs", "c-own", "c-other"])
         XCTAssertEqual(try after.fetchCount(FetchDescriptor<PhotoNote>()), 3)
-        XCTAssertEqual(try after.fetchCount(FetchDescriptor<CollectionMemory>()), 2)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<CollectionMemory>()), 3)
         XCTAssertEqual(try after.fetchCount(FetchDescriptor<VoiceMemory>()), 1)
     }
 

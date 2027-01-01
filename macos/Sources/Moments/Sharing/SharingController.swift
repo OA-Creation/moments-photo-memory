@@ -3673,8 +3673,8 @@ final class SharingController {
             if shouldRemove {
                 keptWords.add(memory)
                 context.delete(memory)
-            } else if memory.scope == .trip && !chapterIDs.contains(memory.scopeKey)
-                        || memory.scope == .photo && !survivingMediaIDs.contains(memory.scopeKey) {
+            } else if memory.scope == .trip, !chapterIDs.contains(memory.scopeKey) {
+                // Not `.photo`: those are drafts that the Recent page still shows.
                 keptWords.add(memory)
             }
         }
