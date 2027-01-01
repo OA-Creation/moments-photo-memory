@@ -45,6 +45,7 @@ final class SharingController {
     private(set) var phase: Phase = .checking {
         didSet {
             guard phase != oldValue else { return }
+            updateShareHistoryGate()
             invalidateInboxVerification()
             onInboxVerification?(nil)
             if case .shared = phase {
@@ -247,6 +248,10 @@ final class SharingController {
     }
 
     private var modelContainer: ModelContainer?
+    /// Keeps what was shared with an earlier partner from the next one.
+    @ObservationIgnored let shareHistoryGate = ShareHistoryGate()
+    /// What this device wrote down itself (`share-history.json`).
+    @ObservationIgnored private var ownShareHistory = ShareHistory()
     private var cloud: CKContainer?
     private var accounts: SyncAccountMap? {
         didSet {
@@ -258,6 +263,7 @@ final class SharingController {
     private var settingsStore: SyncStateStore?
     private var settings = SyncStateStore.Settings() {
         didSet {
+            updateShareHistoryGate()
             if settings.scope != oldValue.scope || settings.role != oldValue.role {
                 ownerScopeClock.withLock { $0.version &+= 1 }
             }
@@ -909,6 +915,103 @@ final class SharingController {
         }
     }
 
+    // MARK: With whom things were shared (`ShareHistory`)
+
+    private func updateShareHistoryGate() {
+        // The settings still name a partner who left by themselves.
+        let partner: String? = settings.role == nil || phase == .invited ? nil
+            : settings.partnerAccountID.map { Self.accountMark(of: $0) }.flatMap { ownShareHistory.hasEnded($0) ? nil : $0 }
+        shareHistoryGate.update(partner: partner, entries: ownShareHistory.entries)
+    }
+
+    /// Writes `entries` down beside the settings and in the library, which
+    /// this person's other devices get, with whatever the library lacks. What
+    /// could not be written is tried again at the next launch.
+    private func keepInShareHistory(_ entries: Set<ShareHistory.Entry>) {
+        guard let store = settingsStore else { return }
+        ownShareHistory = ShareHistory(ownShareHistory.entries.union(entries))
+        updateShareHistoryGate()
+        do {
+            if !entries.isEmpty || store.loadShareHistory() == nil { try store.saveShareHistory(ownShareHistory.entries) }
+            guard let modelContainer else { return }
+            let added: Set<SyncRecordKey> = try ShareHistoryMarks.add(ownShareHistory.entries, to: modelContainer)
+            if phonePushOnly { pendingPhoneSaved.formUnion(added) }
+        } catch {
+            MomentsLog.error(.sharing, "share-history-not-kept", error: error)
+        }
+    }
+
+    /// With what this person's other devices wrote down.
+    private func wholeShareHistory() throws -> ShareHistory {
+        guard let modelContainer else { return ownShareHistory }
+        return ShareHistory(ownShareHistory.entries.union(try ShareHistoryMarks.entries(in: ModelContext(modelContainer))))
+    }
+
+    /// The partner in the settings is in the share, as iCloud says.
+    private func notePartnerJoined() {
+        guard settings.role != nil, let partner = settings.partnerAccountID.map({ Self.accountMark(of: $0) }) else { return }
+        let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
+        keepInShareHistory(whole.joining(partner, now: .now, own: ownShareHistory))
+    }
+
+    /// The share in the settings is over, or its partner left it.
+    private func noteShareEnded() {
+        guard settings.role != nil else { return }
+        // Somebody joined, and it was never known who: nobody gets it again.
+        let partner: String? = settings.partnerAccountID.map { Self.accountMark(of: $0) }
+            ?? (settings.joinedParticipantIDs?.isEmpty == false ? ShareHistory.unknownPartner : nil)
+        guard let partner else { return }
+        let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
+        keepInShareHistory(whole.ending(partner, now: .now, own: ownShareHistory))
+    }
+
+    /// At launch: what an interrupted end or join left out, and once for a
+    /// library from before this was kept, the partner of a share that is over.
+    private func loadShareHistory(of store: SyncStateStore) {
+        let saved: Set<ShareHistory.Entry>? = store.loadShareHistory()
+        ownShareHistory = ShareHistory(saved ?? [])
+        updateShareHistoryGate()
+        do {
+            let whole: ShareHistory = try wholeShareHistory()
+            var entries = Set<ShareHistory.Entry>()
+            if settings.role == nil, let open = ownShareHistory.openPartner {
+                entries = whole.ending(open, now: .now, own: ownShareHistory)
+            } else if settings.role == .participant, let partner = settings.partnerAccountID.map({ Self.accountMark(of: $0) }),
+                      ownShareHistory.hasEnded(partner) {
+                entries = whole.joining(partner, now: .now, own: ownShareHistory)
+            } else if saved == nil, whole.entries.isEmpty,
+                      settings.role == nil || (settings.partnerAccountID == nil && settings.joinedParticipantIDs?.isEmpty != false),
+                      let account = accounts?.currentAccountID, let modelContainer {
+                // The settings name only somebody who joined.
+                let others: Set<String> = try settings.partnerAccountID.map { Set<String>([$0]) }
+                    ?? ShareHistoryMarks.otherPeople(in: modelContainer, account: account)
+                // Whoever joined somebody's share has this folder. An owner's is
+                // also there when nobody came.
+                let hadShare: Bool = FileManager.default.fileExists(
+                    atPath: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant).path
+                )
+                if let former = ShareHistory.formerPartner(among: others, hadShare: hadShare) {
+                    let partner: String = former == ShareHistory.unknownPartner ? former : Self.accountMark(of: former)
+                    entries = whole.ending(partner, now: .now, own: ownShareHistory)
+                }
+            }
+            keepInShareHistory(entries)
+        } catch {
+            MomentsLog.error(.sharing, "share-history-not-read", error: error)
+        }
+    }
+
+    /// Someone joined, or it is known only now who did: what was shared with
+    /// this same person before may go again.
+    func lookForWhatMayGoAgain() {
+        let engine = activeShareEngine
+        unsyncedChanges = .unknown
+        Task { @MainActor in
+            await engine?.lookForSharedThingsAgain()
+            self.scheduleSync(after: 0)
+        }
+    }
+
     /// Opaque SHA-256 prefix matching `PhoneAccount.mark(of:)`.
     nonisolated static func accountMark(of recordName: String) -> String {
         SHA256.hash(data: Data(recordName.utf8))
@@ -1222,6 +1325,7 @@ final class SharingController {
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
             noteOwnPerson(accountID, root: root)
+            loadShareHistory(of: store)
             if case .selectedTrips(let ids) = settings.scope {
                 sharedTripIDs = ids
             } else {
@@ -1384,6 +1488,7 @@ final class SharingController {
             sharedTripIDs = discoveredTripIDs
             _ = reloadOwnerSharingScopeFromStore()
             phase = partnerJoined ? .shared(isOwner: true) : .invited
+            if partnerJoined { notePartnerJoined() }
             MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
             try await rebuildEngines(folder: store.folder)
         case .participant(let owner, _):
@@ -1399,6 +1504,7 @@ final class SharingController {
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
             sharedTripIDs = []
             phase = .shared(isOwner: false)
+            notePartnerJoined()
             MomentsLog.notice(.sharing, "share-role-discovered-participant")
             try await rebuildEngines(folder: store.folder)
         }
@@ -2342,6 +2448,7 @@ final class SharingController {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
         invalidateTranslationsForReset()
+        noteShareEnded()
         settings = SyncStateStore.Settings(receivedStays: receivedStays ? true : nil)
         do {
             try settingsStore?.saveSettings(settings)
@@ -2567,15 +2674,23 @@ final class SharingController {
         if read == ownerShareReads { ownerShareNeedsReading = !placesEnded }
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
+            let wasInvited: Bool = phase == .invited
+            let id: String? = partner.userIdentity.userRecordID?.recordName
+            // Someone else took the place of who was in this share before.
+            if settings.partnerAccountID != nil, id != settings.partnerAccountID { noteShareEnded() }
             phase = .shared(isOwner: true)
-            if let id = partner.userIdentity.userRecordID?.recordName, id != settings.partnerAccountID {
+            let isNew: Bool = id != nil && id != settings.partnerAccountID
+            if let id, isNew {
                 settings.partnerAccountID = id
                 try? settingsStore?.saveSettings(settings)
                 if let current = accounts?.currentAccountID {
                     accounts = SyncAccountMap(currentAccountID: current, partnerAccountID: id)
                 }
             }
+            if id != nil { notePartnerJoined() }
+            if isNew || wasInvited { lookForWhatMayGoAgain() }
         } else {
+            noteShareEnded()
             phase = .invited
         }
     }
@@ -2586,12 +2701,24 @@ final class SharingController {
     /// Kept for a share made before this was saved, too, once it is read.
     private func noteSharingSince(_ share: CKShare) {
         guard let made = share.creationDate else { return }
+        noteSharingSince(made)
+    }
+
+    private func noteSharingSince(_ made: Date) {
         #if os(iOS)
         if settings.sharingSince == made { return }
         #else
         if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
         #endif
         phoneRemovalIDs.withLock { $0 = .init() }
+        if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) >= 1 {
+            // Another share than the one this device knew: that one ended
+            // while it was away. Who is in this one is read next.
+            noteShareEnded()
+            settings.partnerAccountID = nil
+            settings.joinedParticipantIDs = nil
+            ownerShareNeedsReading = true
+        }
         settings.sharingSince = made
         if phonePushOnly { _ = reloadOwnerSharingScopeFromStore() }
         try? settingsStore?.saveSettings(settings)
@@ -2890,6 +3017,7 @@ final class SharingController {
             try store.saveSettings(settings)
             self.accounts = SyncAccountMap(currentAccountID: accounts.currentAccountID, partnerAccountID: settings.partnerAccountID)
             phase = .shared(isOwner: false)
+            notePartnerJoined()
             try await rebuildAndSync(store.folder)
             joining = nil
             return .acceptedPartnerShare
@@ -3516,6 +3644,7 @@ final class SharingController {
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
+        noteShareEnded()
         if let problem {
             settings = SyncStateStore.Settings(receivedStays: true)
             phase = .notShared
@@ -4061,6 +4190,7 @@ final class SharingController {
                         phonePushOnly: phonePushOnly,
                         isOwner: isOwnerRole,
                         inboxGate: inboxGate,
+                        shareHistory: shareHistoryGate,
                         ownerSharedTripIDsProvider: ownerSharedProvider
                     )
                 )
@@ -4074,6 +4204,7 @@ final class SharingController {
                             phonePushOnly: phonePushOnly,
                             isPartner: isPartnerRole,
                             isOwner: isOwnerRole,
+                            shareHistory: shareHistoryGate,
                             othersTripsProvider: partnerSharedTripsProvider,
                             sharedZoneReadyProvider: partnerSharedReadyProvider,
                             ownerSharedTripIDsProvider: ownerSharedProvider,
@@ -4086,6 +4217,8 @@ final class SharingController {
             }
         }
 
+        shareHistoryGate.enginesStart(hasOwnZone: privateZones.contains { $0.space == .own })
+
         var sharedZones: [CloudSyncEngine.ZoneRegistration] = []
         if plan.sharedSpaces.contains(.shared) {
             let zoneOwner = settings.zoneOwnerName ?? CKCurrentUserDefaultName
@@ -4096,7 +4229,8 @@ final class SharingController {
                     stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant),
                     phonePushOnly: phonePushOnly,
                     isPartner: true,
-                    inboxGate: inboxGate
+                    inboxGate: inboxGate,
+                    shareHistory: shareHistoryGate
                 )
             )
         }
@@ -5435,6 +5569,12 @@ extension SharingController {
     }
 
     func testFetchCompleted(broughtShare: Bool) async { await fetchCompleted(broughtShare: broughtShare) }
+    func testNoteSharingSince(_ made: Date) { noteSharingSince(made) }
+    func testLoadShareHistory() {
+        guard let settingsStore else { return }
+        loadShareHistory(of: settingsStore)
+    }
+    func testNotePartnerJoined() { notePartnerJoined() }
     func testRefreshOwnerShare() async throws {
         try await refreshOwnerShare()
     }

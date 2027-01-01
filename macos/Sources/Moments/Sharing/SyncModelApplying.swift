@@ -848,6 +848,12 @@ struct SyncModelApplier {
             return
         }
 
+        if ShareHistoryMarks.isKey(decisionKey) {
+            try writeDecision(key: decisionKey, value: ShareHistoryMarks.entryValue, updatedAt: stamp)
+            ShareHistoryMarks.noteWrite()
+            return
+        }
+
         if decisionKey == CrossDeviceSyncKeys.personRecipientBindingsKey {
             let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -1362,6 +1368,8 @@ struct SyncModelApplier {
             // The list of saved friends' pictures only grows: this entry stays
             // and is sent again.
             if FriendSavedPictures.isKey(decisionKey) { return [] }
+            // Nor is it ever forgotten with whom something was shared.
+            if ShareHistoryMarks.isKey(decisionKey) { return [] }
             guard CrossDeviceSyncKeys.isSyncedDecisionKey(
                 decisionKey,
                 dailyCirclesEnabled: dailyCirclesEnabled,
@@ -2425,7 +2433,7 @@ enum OwnZoneGhostEviction {
                 // Never delete pre-import user-written drafts.
                 if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
                 // Nor what keeps friends' saved pictures out of the library.
-                if FriendSavedPictures.isKey(row.key) { continue }
+                if FriendSavedPictures.isKey(row.key) || ShareHistoryMarks.isKey(row.key) { continue }
                 let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)
                 guard ownZoneBaseKeys.contains(SyncRecordKey(.peopleGroup, recordID)) else { continue }
                 deleteDecision(row)
