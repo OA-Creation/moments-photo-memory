@@ -88,6 +88,30 @@ final class OwnLibraryTests: XCTestCase {
         XCTAssertFalse(try SyncStateStore(folder: folder).isCatchingUpAfterRestore)
     }
 
+    /// Without the mark the store must not look like one that never held the zone.
+    func testAStoreInUseKeepsEverythingUnlessItsMarkIsWritten() throws {
+        let folder = SyncStateStore.circleEngineFolder(accountFolder: root, circleID: "group")
+        let record = SyncRecord(type: .dailyMoment, id: "post")
+        let state = try SyncStateStore(folder: folder)
+        state.setBase(record, recordName: "post", systemFields: nil)
+        try state.flushBases()
+        XCTAssertFalse(state.isRebuildingEmptyLibrary)
+
+        let aside = root.appendingPathComponent("aside")
+        try FileManager.default.moveItem(at: folder, to: aside)
+        XCTAssertThrowsError(try state.startReadingWholeZone())
+        XCTAssertEqual(state.allBaseKeys(), [record.key])
+        try FileManager.default.moveItem(at: aside, to: folder)
+        XCTAssertEqual(try SyncStateStore(folder: folder).allBaseKeys(), [record.key])
+
+        try state.startReadingWholeZone()
+        try state.flushBases()
+        for store in [state, try SyncStateStore(folder: folder)] {
+            XCTAssertTrue(store.isRebuildingEmptyLibrary)
+            XCTAssertTrue(store.allBaseKeys().isEmpty)
+        }
+    }
+
     /// Asked once a second until it is over or `upTo` seconds went by; how long it took.
     private func ask(_ wait: inout OwnLibraryWait, batches: Int, from start: Int, upTo seconds: Int = 1_000) -> Int? {
         (0...seconds).first { wait.isOver(wasRead: false, batches: batches, now: Double(start + $0)) }

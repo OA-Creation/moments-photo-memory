@@ -332,6 +332,7 @@ final class CircleSharingManager {
             .matches(circleID: validID, isSharedDatabase: true, zoneOwnerName: circle.zoneOwnerName) else {
             throw CircleSharingError.circleNotFound
         }
+        try Self.requireWholeCircle(validID, context: context)
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: circle.zoneOwnerName)
         await context.setCircleArrivalsSuppressed?(true, zoneID, true)
         do {
@@ -349,6 +350,7 @@ final class CircleSharingManager {
         let validID = try Self.validateCircleID(circleID)
         let context = try requireContext()
         let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context)
+        try Self.requireWholeCircle(validID, context: context)
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: CKCurrentUserDefaultName)
 
         try? await context.setZonePendingDeletion(true, zoneID)
@@ -395,13 +397,24 @@ final class CircleSharingManager {
         guard let context = contextProvider() else { throw CircleSharingError.notReady }
         return context
     }
+    /// Words of this person that are still on their way from iCloud can't be
+    /// saved in the file. So a group is left or dissolved only once all of it
+    /// is here; until then the action fails, and the rest is fetched.
+    private static func requireWholeCircle(_ circleID: String, context: CircleSharingContext) throws {
+        let folder: URL = SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)
+        guard try SyncStateStore(folder: folder).isRebuildingEmptyLibrary else { return }
+        context.scheduleSync(true)
+        throw CircleSharingError.notReady
+    }
     private static func registration(circleID: String, zoneID: CKRecordZone.ID, context: CircleSharingContext) -> CloudSyncEngine.ZoneRegistration {
         CloudSyncEngine.ZoneRegistration(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID), phonePushOnly: context.phonePushOnly)
     }
     private func cleanupCircleLocalState(circleID: String, zoneID: CKRecordZone.ID, isSharedDatabase: Bool, context: CircleSharingContext) async throws -> Int {
-        _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, true)
         // The group stays known until its rows are gone. If its words could
-        // not be saved, it is read again, found ended, and cleared then.
+        // not be saved, it is read again, found ended, and cleared then. What
+        // the engine kept goes only once the mark is on the disk: without
+        // either, the next launch would take the zone for one still to create.
+        _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, false)
         let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)
         try? SyncStateStore.readWholeZoneFirst(in: stateFolder)
         let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))

@@ -2784,7 +2784,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !recordChanges.isEmpty { engine.state.remove(pendingRecordZoneChanges: recordChanges) }
     }
 
-    private func clearSlotRuntimeAndState(_ slot: ZoneSlot) throws {
+    private func clearSlotRuntimeAndState(_ slot: ZoneSlot, zoneEnded: Bool = false) throws {
         if slot === sharedSlot { cancelOwnerExitRetry(resetBackoff: true) }
         if slot.space == .shared {
             cancelSharedPreviewStream()
@@ -2819,7 +2819,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID }
         slot.troubles.reset()
         slot.pendingArrivalNames.removeAll()
-        try slot.state.reset()
+        if zoneEnded { try slot.state.startReadingWholeZone() } else { try slot.state.reset() }
     }
 
     private func forget(slot: ZoneSlot) throws {
@@ -6170,7 +6170,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // this slot. A crash before cleanup must never enable creation.
             removePendingZoneSaves(for: slot.zoneID)
         } else {
-            try? forget(slot: slot)
+            // Marked before anything is forgotten, for the same reason.
+            try? clearSlotRuntimeAndState(slot, zoneEnded: true)
+            publish(slot: slot)
         }
         MomentsLog.notice(.sharing, "circle-zone-ended")
         onCircleZoneEnded?(circleID, slot.zoneID)

@@ -1723,6 +1723,82 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).map(\.name), ["Other account"])
     }
 
+    /// A group is left or dissolved only once all of it is here. If its words
+    /// can't be saved then, its rows stay, and the zone is never created again.
+    func testAGroupGoesOnlyWhenAllOfItIsHereAndItsWordsAreSaved() async throws {
+        for id in ["mine", "theirs"] {
+            let (controller, store, container) = try makeNewDevice(phone: false, name: "going-\(id)")
+            let cloud = FakeCircleCloud()
+            controller.testCircleCloud = cloud
+            let isMine: Bool = id == "mine"
+            let found = isMine ? snapshot(owned: [id]) : snapshot(joined: [id])
+            controller.testCircleZoneSnapshot = { _ in found }
+            await controller.testApplyAccountAnswer(.signedIn("_me"), root: store.folder.deletingLastPathComponent())
+            let engine = try XCTUnwrap(isMine ? controller.testPrivateEngine : controller.testSharedEngine)
+            let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: isMine ? CKCurrentUserDefaultName : "_friend")
+            let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: id)
+            let meta: CKRecord = try makeCircleMetaCK(circleID: id, name: "Group", ownerAccountID: isMine ? "_me" : "_friend", zoneID: zone)
+            _ = await engine.testApplyFetched(modifications: [meta], finishFetch: false)
+            func go() async throws {
+                if isMine { try await controller.dissolveCircle(circleID: id) } else { try await controller.leaveCircle(circleID: id) }
+            }
+            func groups() throws -> [String] { try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).map(\.id) }
+
+            // Only a part is here.
+            await XCTAssertThrowsErrorAsync(try await go()) { error in
+                XCTAssertEqual(error as? CircleSharingError, .notReady)
+            }
+            XCTAssertEqual(cloud.totalCallCount, 0)
+            XCTAssertEqual(try groups(), [id])
+
+            await engine.testCompleteFetchPass(forZoneID: zone)
+            await pass(engine, phone: false)
+            XCTAssertFalse(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+            let context = ModelContext(container)
+            context.insert(DailyMoment(id: "own", circleID: id, createdAt: t0, remarkText: "Own words"))
+            try context.save()
+
+            // A file where the folder for the words belongs: they can't be saved.
+            let files = FileManager.default
+            let words: URL = WordsKeptOnLeaving.folder(for: container)
+            let aside: URL = dir("words-aside-\(id)").appendingPathComponent("words")
+            let hadWords: Bool = files.fileExists(atPath: words.path)
+            if hadWords { try files.moveItem(at: words, to: aside) }
+            try Data().write(to: URL(fileURLWithPath: words.path))
+            await XCTAssertThrowsErrorAsync(try await go()) { _ in }
+            try files.removeItem(atPath: words.path)
+            if hadWords { try files.moveItem(at: aside, to: words) }
+            XCTAssertEqual(cloud.totalCallCount, 1)
+            XCTAssertEqual(try groups(), [id])
+            XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+
+            // The next read finds the zone gone.
+            _ = await controller.handleRemoteCircleZoneEnded(circleID: id, zoneID: zone, isSharedDatabase: !isMine)
+            XCTAssertEqual(try groups(), [])
+        }
+    }
+
+    /// The app may end before the group is cleared: from then on its zone is
+    /// only read.
+    func testAnEndedGroupIsOnlyReadUntilItIsCleared() async throws {
+        let (controller, store, _) = try makeNewDevice(phone: false, name: "ended")
+        let found = snapshot(owned: ["mine"])
+        controller.testCircleZoneSnapshot = { _ in found }
+        await controller.testApplyAccountAnswer(.signedIn("_me"), root: store.folder.deletingLastPathComponent())
+        let engine = try XCTUnwrap(controller.testPrivateEngine)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "mine"), ownerName: CKCurrentUserDefaultName)
+        let meta: CKRecord = try makeCircleMetaCK(circleID: "mine", name: "Group", ownerAccountID: "_me", zoneID: zone)
+        _ = await engine.testApplyFetched(modifications: [meta], finishFetch: false)
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        await pass(engine, phone: false)
+        let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: "mine")
+        XCTAssertFalse(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+
+        await engine.setCircleZoneEndedHandler { _, _ in }
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: zone)
+        XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+    }
+
     /// A fetch already running handed out pages of the zone before the group
     /// was registered: its end must not count as the whole zone.
     func testAGroupTakenUpDuringAFetchWaitsForAWholeRead() async throws {
