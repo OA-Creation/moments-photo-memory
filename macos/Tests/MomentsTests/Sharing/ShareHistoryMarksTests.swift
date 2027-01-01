@@ -196,13 +196,13 @@ final class ShareHistoryMarksTests: XCTestCase {
             let over = try await queued(container, gate(partner: "_first"), phone: phone)
             XCTAssertTrue(over.isDisjoint(with: gone), "phone \(phone): their share is over until they join again")
 
-            let (again, _) = try self.controller(
+            let (rejoined, _) = try self.controller(
                 container, settings: .init(partnerAccountID: "_first", role: .owner), phone: phone, name: "account-\(phone)"
             )
-            again.testLoadShareHistory()
-            again.testNotePartnerJoined()
+            rejoined.testLoadShareHistory()
+            rejoined.testNotePartnerJoined()
             XCTAssertFalse(try history(container).hasEnded(mark("_first")))
-            let first = try await queued(container, again.shareHistoryGate, phone: phone)
+            let first = try await queued(container, rejoined.shareHistoryGate, phone: phone)
             // The phone sends a reply once the zone has its post.
             let again: Set<SyncRecordKey> = phone ? gone.subtracting([SyncRecordKey(.dailyReply, "reply")]) : gone
             XCTAssertTrue(first.isSuperset(of: again), "phone \(phone): \(again.subtracting(first))")
