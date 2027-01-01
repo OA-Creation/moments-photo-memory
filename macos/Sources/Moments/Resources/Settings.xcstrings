@@ -2797,6 +2797,28 @@
         }
       }
     },
+    "This library is kept in another Apple Account’s iCloud, so syncing has paused and nothing went to the account signed in now. Switch back to the earlier account and it picks up by itself." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Mediathek liegt in der iCloud eines anderen Apple Accounts. Deshalb ruht die Synchronisierung, und nichts ging an den jetzigen Account. Wechselst du zum früheren Account zurück, geht es von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This library is kept in another Apple Account’s iCloud, so syncing has paused and nothing went to the account signed in now. Switch back to the earlier account and it picks up by itself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个资料库一直存在另一个 Apple 账号的 iCloud 里，所以同步先停了，什么都没有传到现在的账号。换回原来的账号，会自动接着同步。"
+          }
+        }
+      }
+    },
     "To find a place name, Moments sends the photo’s location to Apple. If you search for a place, Apple receives the words you type. For that day’s weather it sends only a rough location (about 10 km) and the date. You can turn the weather off in Settings." : {
       "localizations" : {
         "de" : {
@@ -2837,6 +2859,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "为了显示天气，会把粗略位置（约 10 公里）发给 Apple。"
+          }
+        }
+      }
+    },
+    "To stay with this account, you can move the library over: words, memories and small pictures are then kept in its iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Willst du beim jetzigen Account bleiben, kannst du die Mediathek übernehmen: Texte, Erinnerungen und kleine Bilder liegen dann in dessen iCloud."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To stay with this account, you can move the library over: words, memories and small pictures are then kept in its iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "想以后都用现在这个账号，可以把资料库接过来：文字、回忆和照片小图会存进它的 iCloud。"
           }
         }
       }
@@ -2947,6 +2991,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我们俩"
+          }
+        }
+      }
+    },
+    "Use This Account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesen Account verwenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use This Account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用现在的账号"
           }
         }
       }

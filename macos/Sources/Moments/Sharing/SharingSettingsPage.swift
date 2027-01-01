@@ -61,7 +61,20 @@ struct SharingSettingsSections: View {
             }
         case .signedOut:
             Section(String(localized: "Sharing")) {
-                if sharing.accountProblem == .restricted {
+                if let another = sharing.libraryOfAnother {
+                    SharingMessageRow(
+                        symbol: "icloud",
+                        title: String(localized: "Apple Account changed", table: "Settings"),
+                        detail: anothersLibraryDetail(mayMove: another.mayMove),
+                        action: another.mayMove ? (String(localized: "Use This Account", table: "Settings"), {
+                            Task { await sharing.useLibraryWithThisAccount() }
+                        }) : nil,
+                        linkAction: (String(localized: "Check Again"), { sharing.checkAccountNow() }),
+                        identifier: "settings.sharing-account",
+                        detailIdentifier: "settings.sharing-account-detail",
+                        linkIdentifier: "settings.sharing-check-again"
+                    )
+                } else if sharing.accountProblem == .restricted {
                     SharingMessageRow(
                         symbol: "icloud.slash",
                         title: String(localized: "iCloud is restricted on this Mac"),
@@ -93,6 +106,12 @@ struct SharingSettingsSections: View {
             // the app's model container.
             SharingLibrarySections()
         }
+    }
+
+    private func anothersLibraryDetail(mayMove: Bool) -> String {
+        let rests = String(localized: "This library is kept in another Apple Account’s iCloud, so syncing has paused and nothing went to the account signed in now. Switch back to the earlier account and it picks up by itself.", table: "Settings")
+        guard mayMove else { return rests }
+        return rests + "\n\n" + String(localized: "To stay with this account, you can move the library over: words, memories and small pictures are then kept in its iCloud.", table: "Settings")
     }
 
     private func accountProblemDetail(_ problem: SharingAccountProblem) -> String {

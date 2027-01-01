@@ -1,0 +1,140 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// The Mac keeps its library when another Apple Account signs in, and that
+/// account gets nothing of it by itself.
+@MainActor
+final class LibraryOfAnotherAccountTests: XCTestCase {
+    private var root: URL!
+    private var container: ModelContainer!
+    /// The accounts whose syncing was started.
+    private var started: [String] = []
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appending(path: "LibraryOfAnotherAccountTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        container = try MomentsPersistence.makeContainer(inMemory: true)
+    }
+
+    override func tearDown() {
+        container = nil
+        started = []
+        try? FileManager.default.removeItem(at: root)
+        super.tearDown()
+    }
+
+    private func write() throws {
+        container.mainContext.insert(Memory(text: "Mine", mediaID: "photo"))
+        try container.mainContext.save()
+    }
+
+    /// A start of the app, with `_first` signed in and its library open.
+    private func launch(zones: [String] = ["_defaultZone"]) async throws -> SharingController {
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "_first"))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "_first", settingsStore: store)
+        controller.testOnRebuildEngines = { [weak self] (folder: URL) in self?.started.append(folder.lastPathComponent) }
+        controller.testCircleZoneSnapshot = { (account: String) in
+            ShareRoleDiscovery.Snapshot(
+                currentAccountID: account, privateZones: zones.map { ShareRoleDiscovery.PrivateZone(zoneName: $0, hasShare: false) }, sharedZones: []
+            )
+        }
+        await controller.testApplyAccountAnswer(.signedOut, root: root)
+        await controller.testApplyAccountAnswer(.signedIn("_first"), root: root)
+        XCTAssertEqual(controller.testCurrentAccountID, "_first")
+        XCTAssertNil(controller.libraryOfAnother)
+        started = []
+        return controller
+    }
+
+    private func folder(_ account: String) -> URL { SyncStateStore.accountFolder(root: root, accountID: account) }
+
+    func testAnotherAccountGetsNothingAndTheEarlierOneGoesOn() async throws {
+        try write()
+        let controller = try await launch()
+        for signsOutFirst in [true, false] {
+            if signsOutFirst { await controller.testApplyAccountAnswer(.signedOut, root: root) }
+            for _ in 0..<2 {
+                await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+                XCTAssertEqual(controller.phase, .signedOut)
+                XCTAssertEqual(controller.libraryOfAnother, .init(signedIn: "_second", mayMove: true))
+                XCTAssertNil(controller.testCurrentAccountID)
+                XCTAssertFalse(controller.testHasSettingsStore)
+                XCTAssertFalse(controller.testHasActiveEngines)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: folder("_second").path))
+            }
+            XCTAssertEqual(started, [])
+            await controller.testApplyAccountAnswer(.couldNotTell(.offline), root: root)
+            XCTAssertNil(controller.testCurrentAccountID)
+
+            await controller.testApplyAccountAnswer(.signedIn("_first"), root: root)
+            XCTAssertNil(controller.libraryOfAnother)
+            XCTAssertEqual(controller.testCurrentAccountID, "_first")
+            XCTAssertEqual(Set(started), [folder("_first").lastPathComponent])
+            started = []
+        }
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<Memory>()).map(\.text), ["Mine"])
+    }
+
+    func testThePersonGoesOnWithTheNewAccount() async throws {
+        try write()
+        let controller = try await launch()
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        await controller.testUseLibraryWithThisAccount(root: root)
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertNil(controller.libraryOfAnother)
+        XCTAssertEqual(controller.testCurrentAccountID, "_second")
+        XCTAssertEqual(Set(started), [folder("_second").lastPathComponent])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder("_first").path), "the earlier account's state stays")
+        await controller.testApplyAccountAnswer(.signedIn("_first"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.signedIn, "_first")
+    }
+
+    /// Two libraries must not mix, also when the other one came after the
+    /// button was shown.
+    func testAnAccountWithALibraryOfItsOwnIsNotOffered() async throws {
+        try write()
+        let controller = try await launch()
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.mayMove, true)
+        controller.testCircleZoneSnapshot = { (account: String) in
+            ShareRoleDiscovery.Snapshot(
+                currentAccountID: account, privateZones: [.init(zoneName: SyncStateStore.ownZoneName, hasShare: false)], sharedZones: []
+            )
+        }
+        await controller.testUseLibraryWithThisAccount(root: root)
+        XCTAssertEqual(controller.libraryOfAnother, .init(signedIn: "_second", mayMove: false))
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother, .init(signedIn: "_second", mayMove: false))
+        controller.testCircleZoneSnapshot = { _ in throw CKError(.networkFailure) }
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.mayMove, false)
+    }
+
+    func testASmallGroupOrAShareOfTheEarlierAccountIsNotLeftBehind() async throws {
+        try write()
+        let controller = try await launch()
+        let store = try SyncStateStore(folder: folder("_first"))
+        try store.saveSettings(.init(partnerAccountID: "_partner", role: .owner))
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.mayMove, false)
+        try store.saveSettings(.init())
+        container.mainContext.insert(DailyCircle(
+            id: "group", zoneName: SyncStateStore.circleZoneName(for: "group"), zoneOwnerName: CKCurrentUserDefaultName, name: "Group"
+        ))
+        try container.mainContext.save()
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.mayMove, false)
+    }
+
+    func testAnEmptyLibraryGoesWithWhoeverSignsIn() async throws {
+        let controller = try await launch()
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertNil(controller.libraryOfAnother)
+        XCTAssertEqual(controller.testCurrentAccountID, "_second")
+    }
+}

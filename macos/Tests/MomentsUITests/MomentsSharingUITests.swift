@@ -143,6 +143,23 @@ final class MomentsSharingUITests: XCTestCase {
         offline.terminate()
     }
 
+    /// The library of another Apple Account says that syncing rests, and
+    /// offers to go on with this account only when that is possible.
+    func testAnotherAccountsLibrarySaysThatSyncingRests() {
+        let rests = "这个资料库一直存在另一个 Apple 账号的 iCloud 里，所以同步先停了，什么都没有传到现在的账号。换回原来的账号，会自动接着同步。"
+        let move = "想以后都用现在这个账号，可以把资料库接过来：文字、回忆和照片小图会存进它的 iCloud。"
+        for (problem, mayMove) in [("anothersLibrary", false), ("anothersLibraryMayMove", true)] {
+            let app = launch(as: ["-MomentsUITestAccountProblem", problem])
+            let page = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+            assertLine("settings.sharing-account", says: "Apple 账号已更换", in: app, "The title is missing")
+            assertLine("settings.sharing-account-detail", says: mayMove ? rests + "\n\n" + move : rests, in: app, "The explanation is not the approved one")
+            XCTAssertEqual(app.buttons["用现在的账号"].exists, mayMove)
+            capture(app, named: "account-\(problem)-evidence")
+            app.terminate()
+        }
+    }
+
     /// Review item 9: Leave names the changes not sent yet and offers to
     /// sync first. Offline, neither way leaves; each says a connection is
     /// needed, and the changes still wait.

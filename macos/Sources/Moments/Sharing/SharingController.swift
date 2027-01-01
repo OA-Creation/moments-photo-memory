@@ -57,6 +57,9 @@ final class SharingController {
     /// busy, other), or why iCloud is restricted on this Mac. Kept apart from
     /// `Phase` so iPhone's switches over `Phase` stay untouched.
     private(set) var accountProblem: SharingAccountProblem?
+    /// Mac: the library belongs to another Apple Account than the one signed
+    /// in now, so syncing rests.
+    private(set) var libraryOfAnother: LibraryOfAnotherAccount?
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page consumes it once and replaces any prior pending selection.
     private(set) var preselectedTripIDs: Set<String> = []
@@ -728,6 +731,10 @@ final class SharingController {
                 phase = .signedOut
                 accountProblem = nil
                 return
+            case "anothersLibrary", "anothersLibraryMayMove":
+                phase = .signedOut
+                libraryOfAnother = .init(signedIn: "", mayMove: problem == "anothersLibraryMayMove")
+                return
             case "restricted":
                 phase = .signedOut
                 accountProblem = .restricted
@@ -778,7 +785,7 @@ final class SharingController {
     /// this build reads. Nothing talks to iCloud.
     static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
     /// UI tests and the release tour: the Sharing page as if checking the
-    /// iCloud account gave this state (`-MomentsUITestAccountProblem signedOut|offline|busy|other|restricted`).
+    /// iCloud account gave this state (`-MomentsUITestAccountProblem signedOut|offline|busy|other|restricted|anothersLibrary|anothersLibraryMayMove`).
     /// Nothing talks to iCloud.
     static let uiTestAccountProblem: String? = UserDefaults.standard.string(forKey: "MomentsUITestAccountProblem")
     #endif
@@ -1209,6 +1216,7 @@ final class SharingController {
         }
 
         if answer == .signedOut { noteOwnPerson(nil, root: root) }
+        if let another = libraryOfAnother, answer != .signedIn(another.signedIn) { libraryOfAnother = nil }
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
         let liveEngineRunning = activeShareEngine != nil
@@ -1312,6 +1320,7 @@ final class SharingController {
         if enforcesSingleAccount, boundAccountID == nil {
             boundAccountID = accountID
         }
+        guard await libraryMaySync(with: accountID, root: root) else { return }
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         do {
             let store = try SyncStateStore(folder: folder)
@@ -1350,6 +1359,75 @@ final class SharingController {
             return
         }
         await takeUpCirclesFoundInCloud()
+    }
+
+    /// The Mac keeps its library when another Apple Account signs in. That
+    /// account gets nothing of it by itself. (The iPhone has a library for
+    /// each account, see ``isForeignAccount(_:)``.)
+    private func libraryMaySync(with accountID: String, root: URL) async -> Bool {
+        guard !enforcesSingleAccount else { return true }
+        do {
+            switch try LibraryAccount.ask(
+                accountID: accountID, root: root, libraryIsEmpty: { try LibraryOfAnotherAccount.isEmpty(modelContainer) }
+            ) {
+            case .maySync:
+                break
+            case .adopt:
+                try LibraryAccount.set(accountID: accountID, root: root)
+            case .anothersLibrary:
+                if accounts != nil || !activeEngines.isEmpty { await dropAccount() }
+                if libraryOfAnother?.signedIn != accountID { libraryOfAnother = .init(signedIn: accountID) }
+                phase = .signedOut
+                accountProblem = nil
+                clearAccountCheckError()
+                let mayMove: Bool = await libraryMayMove(to: accountID, root: root)
+                if libraryOfAnother?.signedIn == accountID { libraryOfAnother?.mayMove = mayMove }
+                return false
+            }
+            libraryOfAnother = nil
+            return true
+        } catch {
+            // Whose library it is can't be told now: nothing goes anywhere.
+            MomentsLog.error(.sharing, "library-account-not-read", error: error)
+            if accounts != nil || !activeEngines.isEmpty { await dropAccount() }
+            libraryOfAnother = nil
+            phase = .checking
+            accountProblem = .other
+            return false
+        }
+    }
+
+    /// See ``LibraryAccount/mayMove(to:root:zones:)``. No answer from iCloud
+    /// is a no.
+    private func libraryMayMove(to accountID: String, root: URL) async -> Bool {
+        guard (try? LibraryOfAnotherAccount.hasGroups(modelContainer)) == false,
+              let found = try? await circleZoneSnapshot(accountID: accountID) else { return false }
+        let zones: [String] = found.privateZones.map(\.zoneName) + found.sharedZones.map(\.zoneName)
+        return LibraryAccount.mayMove(to: accountID, root: root, zones: zones)
+    }
+
+    /// The person goes on with the account signed in now: from here on the
+    /// library is its own. What the earlier account has in iCloud stays there.
+    func useLibraryWithThisAccount() async {
+        guard let root = Self.stateRoot else { return }
+        await useLibraryWithThisAccount(root: root)
+        requestAccountCheck(.fetchUserID)
+    }
+
+    private func useLibraryWithThisAccount(root: URL) async {
+        guard let another = libraryOfAnother, another.mayMove else { return }
+        // Another device may have made a library there since.
+        let mayMove: Bool = await libraryMayMove(to: another.signedIn, root: root)
+        guard libraryOfAnother == another else { return }
+        guard mayMove else {
+            libraryOfAnother?.mayMove = false
+            return
+        }
+        do {
+            try LibraryAccount.set(accountID: another.signedIn, root: root)
+        } catch {
+            MomentsLog.error(.sharing, "library-account-not-kept", error: error)
+        }
     }
 
     /// Small groups are listed on this device only. At launch, and when a full
@@ -2988,6 +3066,10 @@ final class SharingController {
             // ended one, so iCloud is asked first.
             if settingsStore == nil { await refreshAccountAfterAccept() }
             guard let account = accounts?.currentAccountID, let store = settingsStore else {
+                if libraryOfAnother != nil {
+                    joining = .failed(String(localized: "Apple Account changed", table: "Settings"))
+                    return .failedPartnerShare
+                }
                 let why: any Error = phase == .signedOut ? CKError(.notAuthenticated) : SharingError.notReady
                 throw why
             }
@@ -5523,6 +5605,8 @@ extension SharingController {
             root: root
         )
     }
+
+    func testUseLibraryWithThisAccount(root: URL) async { await useLibraryWithThisAccount(root: root) }
 
     func testDiscoverRole(accountID: String, store: SyncStateStore, rebuildWhenNone: Bool = true) async throws {
         try await discoverRole(accountID: accountID, store: store, allowWhilePaused: true, rebuildWhenNone: rebuildWhenNone)

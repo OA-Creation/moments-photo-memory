@@ -646,6 +646,15 @@ public final class SyncStateStore {
         return joinedOne || sharedOne || somebodyElse ? ShareHistory.unknownPartner : nil
     }
 
+    /// Whether the account with this folder is in no share, by its settings;
+    /// false when they can't be read.
+    static func isInNoShare(accountFolder: URL) -> Bool {
+        let file: URL = accountFolder.appendingPathComponent(settingsFileName)
+        guard FileManager.default.fileExists(atPath: file.path) else { return true }
+        guard let data = try? Data(contentsOf: file), let settings = try? decoder.decode(Settings.self, from: data) else { return false }
+        return settings.role == nil && settings.receivedStays != true
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {
