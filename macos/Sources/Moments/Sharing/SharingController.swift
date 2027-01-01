@@ -953,6 +953,8 @@ final class SharingController {
             guard let modelContainer else { return }
             let added: Set<SyncRecordKey> = try ShareHistoryMarks.add(ownShareHistory.entries, to: modelContainer)
             if phonePushOnly { pendingPhoneSaved.formUnion(added) }
+            // What was worked out before they were written waits (`ownerScopeCheck`).
+            if !added.isEmpty, settings.role == .owner { lookForWhatMayGoAgain() }
         } catch {
             MomentsLog.error(.sharing, "share-history-not-kept", error: error)
         }

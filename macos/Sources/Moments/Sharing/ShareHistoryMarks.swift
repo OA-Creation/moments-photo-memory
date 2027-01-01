@@ -17,6 +17,8 @@ enum ShareHistoryMarks {
     /// are saved: only then other contexts see them.
     static var writeCount: UInt64 { writes.withLock { $0.count } }
     static func noteWrite() { writes.withLock { $0 = ($0.count &+ 1, true) } }
+    /// Entries were written and saved in one go: no later save has to tell.
+    private static func noteSavedWrite() { writes.withLock { $0.count &+= 1 } }
     /// True when there were some.
     @discardableResult
     static func noteSaved() -> Bool {
@@ -46,7 +48,7 @@ enum ShareHistoryMarks {
             context.insert(LocalDecision(key: entry.key, value: value, updatedAt: entry.at))
         }
         try context.save()
-        noteWrite()
+        noteSavedWrite()
         return Set(missing.map { CrossDeviceSyncKeys.syncedDecisionRecordKey(forKey: $0.key) })
     }
 
