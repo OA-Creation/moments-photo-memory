@@ -175,4 +175,41 @@ struct ShareHistoryTests {
         #expect(ShareHistory.date(of: record(.milestoneDate, ShareHistory.reusedDateID)) == day(2))
         #expect(ShareHistory.date(of: record(.memory)) == nil)
     }
+
+    /// Runs `body` in a sync folder with the account `me` and, when named,
+    /// earlier ones with their settings.
+    private func former(
+        _ others: Set<String>, joined: [String] = [], earlier: [String: SyncStateStore.Settings] = [:]
+    ) throws -> String? {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("former-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "me"))
+        for (account, settings) in earlier {
+            try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: account)).saveSettings(settings)
+        }
+        for account in joined {
+            let folder: URL = SyncStateStore.accountFolder(root: root, accountID: account)
+            _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant))
+        }
+        return store.formerPartner(among: others)
+    }
+
+    @Test("An older library, one account on this device")
+    func olderLibrary() throws {
+        #expect(try former([]) == nil)
+        #expect(try former(["first"]) == "first")
+        #expect(try former(["first"], joined: ["me"]) == "first")
+        #expect(try former([], joined: ["me"]) == ShareHistory.unknownPartner)
+        #expect(try former(["first", "second"]) == ShareHistory.unknownPartner)
+    }
+
+    @Test("An older library, several accounts on this device: any share was with somebody unknown")
+    func olderLibraryOfSeveralAccounts() throws {
+        #expect(try former(["before"], earlier: ["before": .init()]) == nil)
+        #expect(try former(["before"], joined: ["before"], earlier: ["before": .init()]) == ShareHistory.unknownPartner)
+        #expect(try former([], joined: ["me"], earlier: ["before": .init()]) == ShareHistory.unknownPartner)
+        #expect(try former(["second"], earlier: ["before": .init(partnerAccountID: "first")]) == ShareHistory.unknownPartner)
+        #expect(try former([], earlier: ["before": .init(partnerAccountID: "me", role: .owner)]) == ShareHistory.unknownPartner)
+        #expect(try former(["first"], earlier: ["before": .init()]) == ShareHistory.unknownPartner)
+    }
 }

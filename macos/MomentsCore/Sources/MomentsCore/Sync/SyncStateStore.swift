@@ -618,6 +618,34 @@ public final class SyncStateStore {
         }
     }
 
+    /// ``ShareHistory/formerPartner(among:hadShare:)`` for this account's
+    /// folder. `others`: the accounts other than this one that the library
+    /// names. With several accounts on this device nothing says under which of
+    /// them something was shared, or which are the same person's: then any
+    /// trace of a share means that it isn't known with whom.
+    public func formerPartner(among others: Set<String>, fileManager: FileManager = .default) -> String? {
+        let root: URL = folder.deletingLastPathComponent()
+        let own: String = folder.lastPathComponent
+        guard let names = try? fileManager.contentsOfDirectory(atPath: root.path) else { return ShareHistory.unknownPartner }
+        let earlier: [URL] = names.filter { $0.hasPrefix("account-") && $0 != own }.map { root.appendingPathComponent($0, isDirectory: true) }
+        // Whoever joined somebody's share has this folder. An owner's is also
+        // there when nobody came.
+        let joinedOne: Bool = ([folder] + earlier).contains {
+            fileManager.fileExists(atPath: Self.engineFolder(accountFolder: $0, role: .participant).path)
+        }
+        if earlier.isEmpty { return ShareHistory.formerPartner(among: others, hadShare: joinedOne) }
+        let sharedOne: Bool = earlier.contains { (account: URL) -> Bool in
+            let file: URL = account.appendingPathComponent(Self.settingsFileName)
+            guard fileManager.fileExists(atPath: file.path) else { return false }
+            guard let data = try? Data(contentsOf: file), let settings = try? Self.decoder.decode(Settings.self, from: data) else { return true }
+            return settings.role != nil || settings.partnerAccountID != nil || settings.joinedParticipantIDs?.isEmpty == false
+        }
+        let somebodyElse: Bool = others.contains {
+            !fileManager.fileExists(atPath: Self.accountFolder(root: root, accountID: $0).path)
+        }
+        return joinedOne || sharedOne || somebodyElse ? ShareHistory.unknownPartner : nil
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {

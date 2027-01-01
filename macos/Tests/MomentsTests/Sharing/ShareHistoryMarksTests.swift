@@ -55,7 +55,9 @@ final class ShareHistoryMarksTests: XCTestCase {
     private func controller(
         _ container: ModelContainer, settings: SyncStateStore.Settings, phone: Bool = false, name: String = "account"
     ) throws -> (controller: SharingController, store: SyncStateStore) {
-        let store = try SyncStateStore(folder: folder.appending(path: name, directoryHint: .isDirectory))
+        let store = try SyncStateStore(
+            folder: SyncStateStore.accountFolder(root: folder.appending(path: name, directoryHint: .isDirectory), accountID: "_me")
+        )
         try store.saveSettings(settings)
         let controller = SharingController(phonePushOnly: phone)
         controller.testOnRebuildEngines = { _ in }
@@ -222,6 +224,41 @@ final class ShareHistoryMarksTests: XCTestCase {
         place.updatedBy = "_first"
         try container.mainContext.save()
         XCTAssertEqual(try ShareHistoryMarks.otherPeople(in: container, account: "_me"), ["_first"])
+    }
+
+    /// The person used this library with another account of theirs before.
+    func testAnEarlierAccountOfOnesOwnIsNotSomebodyElse() throws {
+        for joinedOne in [false, true] { try checkEarlierAccount(joinedOne: joinedOne) }
+    }
+
+    /// `joinedOne`: with that account they once were in somebody's share.
+    private func checkEarlierAccount(joinedOne: Bool) throws {
+        let container = try library()
+        container.mainContext.insert(Memory(text: "Mine", updatedBy: "_me-before", mediaID: "photo"))
+        try container.mainContext.save()
+        let root = folder.appending(path: "root-\(joinedOne)", directoryHint: .isDirectory)
+        let before: URL = SyncStateStore.accountFolder(root: root, accountID: "_me-before")
+        _ = try SyncStateStore(folder: before)
+        if joinedOne { _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: before, role: .participant)) }
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "_me"))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "_me", settingsStore: store)
+        controller.testLoadShareHistory()
+        XCTAssertEqual(try history(container).holds(madeAt: t0, from: mark("_second")), joinedOne)
+    }
+
+    /// Only another name says that the partner is gone.
+    func testAnAcceptedPartnerWithoutANameIsNotGone() throws {
+        let container = try library()
+        let (controller, store) = try self.controller(container, settings: .init(partnerAccountID: "_first", role: .owner))
+        controller.testNotePartnerAccepted("_first")
+        controller.testNotePartnerAccepted(nil)
+        XCTAssertFalse(try history(container).hasEnded(mark("_first")))
+        XCTAssertEqual(store.loadSettings().partnerAccountID, "_first")
+        controller.testNotePartnerAccepted("_second")
+        XCTAssertTrue(try history(container).hasEnded(mark("_first")))
+        XCTAssertEqual(try history(container).partner(at: .now), mark("_second"))
+        XCTAssertEqual(store.loadSettings().partnerAccountID, "_second")
     }
 
     func testAnotherShareFoundAfterBeingAwayEndsTheOneKnown() throws {

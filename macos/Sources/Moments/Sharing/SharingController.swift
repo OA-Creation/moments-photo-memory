@@ -982,15 +982,10 @@ final class SharingController {
             } else if saved == nil, whole.entries.isEmpty,
                       settings.role == nil || (settings.partnerAccountID == nil && settings.joinedParticipantIDs?.isEmpty != false),
                       let account = accounts?.currentAccountID, let modelContainer {
+                var others: Set<String> = try ShareHistoryMarks.otherPeople(in: modelContainer, account: account)
                 // The settings name only somebody who joined.
-                let others: Set<String> = try settings.partnerAccountID.map { Set<String>([$0]) }
-                    ?? ShareHistoryMarks.otherPeople(in: modelContainer, account: account)
-                // Whoever joined somebody's share has this folder. An owner's is
-                // also there when nobody came.
-                let hadShare: Bool = FileManager.default.fileExists(
-                    atPath: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant).path
-                )
-                if let former = ShareHistory.formerPartner(among: others, hadShare: hadShare) {
+                if let partner = settings.partnerAccountID { others.insert(partner) }
+                if let former = store.formerPartner(among: others) {
                     let partner: String = former == ShareHistory.unknownPartner ? former : Self.accountMark(of: former)
                     entries = whole.ending(partner, now: .now, own: ownShareHistory)
                 }
@@ -2675,24 +2670,35 @@ final class SharingController {
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             let wasInvited: Bool = phase == .invited
-            let id: String? = partner.userIdentity.userRecordID?.recordName
-            // Someone else took the place of who was in this share before.
-            if settings.partnerAccountID != nil, id != settings.partnerAccountID { noteShareEnded() }
             phase = .shared(isOwner: true)
-            let isNew: Bool = id != nil && id != settings.partnerAccountID
-            if let id, isNew {
-                settings.partnerAccountID = id
-                try? settingsStore?.saveSettings(settings)
-                if let current = accounts?.currentAccountID {
-                    accounts = SyncAccountMap(currentAccountID: current, partnerAccountID: id)
-                }
-            }
-            if id != nil { notePartnerJoined() }
-            if isNew || wasInvited { lookForWhatMayGoAgain() }
+            notePartnerAccepted(partner.userIdentity.userRecordID?.recordName, wasInvited: wasInvited)
         } else {
             noteShareEnded()
             phase = .invited
         }
+    }
+
+    /// The share has somebody in it. Nil: iCloud doesn't say who, which is no
+    /// sign that whoever was in it before is gone.
+    private func notePartnerAccepted(_ id: String?, wasInvited: Bool) {
+        guard let id else {
+            if wasInvited { lookForWhatMayGoAgain() }
+            return
+        }
+        let before: String? = settings.partnerAccountID
+        let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
+        let wasGone: Bool = before.map { whole.hasEnded(Self.accountMark(of: $0)) } ?? true
+        if id != before {
+            // Someone else took the place of who was in this share before.
+            if before != nil { noteShareEnded() }
+            settings.partnerAccountID = id
+            try? settingsStore?.saveSettings(settings)
+            if let current = accounts?.currentAccountID {
+                accounts = SyncAccountMap(currentAccountID: current, partnerAccountID: id)
+            }
+        }
+        notePartnerJoined()
+        if id != before || wasGone || wasInvited { lookForWhatMayGoAgain() }
     }
 
     /// When the share now in place was made, by the server's clock
@@ -5575,6 +5581,7 @@ extension SharingController {
         loadShareHistory(of: settingsStore)
     }
     func testNotePartnerJoined() { notePartnerJoined() }
+    func testNotePartnerAccepted(_ id: String?) { notePartnerAccepted(id, wasInvited: false) }
     func testRefreshOwnerShare() async throws {
         try await refreshOwnerShare()
     }

@@ -55,16 +55,26 @@ enum ShareHistoryMarks {
         others.formUnion(try context.fetch(FetchDescriptor<TimeCapsule>()).map(\.authorAccountID))
         others.formUnion(try context.fetch(FetchDescriptor<MilestoneDate>()).map(\.createdByAccountID))
         others.formUnion(try context.fetch(FetchDescriptor<WishlistPlace>()).map(\.proposedByAccountID))
-        others.formUnion(try context.fetch(FetchDescriptor<Memory>()).compactMap(\.authorAccountID))
-        others.formUnion(try context.fetch(FetchDescriptor<MediaItem>()).compactMap(\.ownerAccountID))
         others.formUnion(try context.fetch(FetchDescriptor<Comment>()).map(\.authorAccountID))
         others.formUnion(try context.fetch(FetchDescriptor<VoiceMemory>()).map(\.authorAccountID))
         let posts = Set(try context.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == couple })).map(\.id))
         others.formUnion(try context.fetch(FetchDescriptor<DailyReply>()).filter { posts.contains($0.dailyMomentID) }.map(\.authorAccountID))
         others.formUnion(try context.fetch(FetchDescriptor<DailyReaction>()).filter { posts.contains($0.dailyMomentID) }.map(\.accountID))
+        // A library has many of these: only somebody else's are read, and of
+        // them only who it was.
+        var photos = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.ownerAccountID != nil && $0.ownerAccountID != me && $0.ownerAccountID != account })
+        photos.propertiesToFetch = [\.ownerAccountID]
+        others.formUnion(try context.fetch(photos).compactMap(\.ownerAccountID))
+        var memories = FetchDescriptor<Memory>(predicate: #Predicate { $0.authorAccountID != nil && $0.authorAccountID != me && $0.authorAccountID != account })
+        memories.propertiesToFetch = [\.authorAccountID]
+        others.formUnion(try context.fetch(memories).compactMap(\.authorAccountID))
         // Who changed something is not always an account: those begin with "_".
-        var editors: [String?] = try context.fetch(FetchDescriptor<Memory>()).map(\.updatedBy)
-        editors += try context.fetch(FetchDescriptor<MemoryRevision>()).map(\.editedBy)
+        var changed = FetchDescriptor<Memory>(predicate: #Predicate { $0.updatedBy != nil && $0.updatedBy != me && $0.updatedBy != account })
+        changed.propertiesToFetch = [\.updatedBy]
+        var editors: [String?] = try context.fetch(changed).map(\.updatedBy)
+        var revisions = FetchDescriptor<MemoryRevision>(predicate: #Predicate { $0.editedBy != nil && $0.editedBy != me && $0.editedBy != account })
+        revisions.propertiesToFetch = [\.editedBy]
+        editors += try context.fetch(revisions).map(\.editedBy)
         editors += try context.fetch(FetchDescriptor<Trip>()).map(\.updatedBy)
         editors += try context.fetch(FetchDescriptor<MilestoneDate>()).map(\.updatedBy)
         editors += try context.fetch(FetchDescriptor<WishlistPlace>()).map(\.updatedBy)
