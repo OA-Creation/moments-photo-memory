@@ -73,6 +73,48 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.id), ["m-own"])
     }
 
+    /// The photo, or the chapter, left before the share ended: its words are in
+    /// the library and on no page. They go into the file and stay where they are.
+    func testWordsWhosePhotoLeftEarlierAreInTheFileAndStay() throws {
+        let context: ModelContext = container.mainContext
+        let own = MediaItem(id: "p-own", captureDate: t0, width: 1, height: 1, source: .file)
+        own.ownerAccountID = me
+        let byHand = UserGroup(id: "g-own", name: "Chapter by hand", kind: .chapter)
+        let rows: [any PersistentModel] = [
+            own, byHand,
+            Memory(id: "m-gone", text: "Own early words", authorAccountID: me, createdAt: t0, mediaID: "p-gone"),
+            Comment(id: "c-gone", memoryID: "m-gone", text: "Own early reply", authorAccountID: me),
+            Comment(id: "c-theirs", memoryID: "m-theirs-gone", text: "Own reply to what left", authorAccountID: me),
+            Comment(id: "c-other", memoryID: "m-gone", text: "SECRET reply", authorAccountID: partner),
+            PhotoNote(id: "n-gone", mediaID: "p-gone-2", authorAccountID: me, text: "Own early note", status: .waiting),
+            PhotoNote(id: "n-deleted", mediaID: "p-gone-3", authorAccountID: me, text: "SECRET words deleted by hand", status: .done),
+            CollectionMemory(id: "cm-gone", scope: .trip, scopeKey: "t-gone", text: "Own early chapter line", authorAccountID: me),
+            VoiceMemory(id: "v-gone", mediaID: "p-gone", authorAccountID: me, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "Own early spoken words"),
+            // All of this is still on a page.
+            Memory(id: "m-own", text: "SECRET seen words", authorAccountID: me, mediaItem: own),
+            Comment(id: "c-own", memoryID: "m-own", text: "SECRET seen reply", authorAccountID: me),
+            PhotoNote(id: "n-own", mediaID: "p-own", authorAccountID: me, text: "SECRET seen note", status: .waiting),
+            CollectionMemory(id: "cm-own", scope: .trip, scopeKey: "g-own", text: "SECRET seen line", authorAccountID: me),
+            CollectionMemory(id: "cm-draft", scope: .photo, scopeKey: CrossDeviceSyncKeys.recentDraftPrefix + "cloud-1", text: "SECRET draft", authorAccountID: me)
+        ]
+        rows.forEach { context.insert($0) }
+        try context.save()
+
+        try remove()
+
+        let text: String = try onlyFile()
+        for words in ["early words", "early reply", "reply to what left", "early note", "early chapter line", "early spoken words"] {
+            XCTAssertEqual(text.components(separatedBy: "Own " + words).count, 2, "\(words) is not there once in:\n\(text)")
+        }
+        XCTAssertFalse(text.contains("SECRET"), text)
+        let after = ModelContext(container)
+        XCTAssertEqual(Set(try after.fetch(FetchDescriptor<Memory>()).map(\.id)), ["m-gone", "m-own"])
+        XCTAssertEqual(Set(try after.fetch(FetchDescriptor<Comment>()).map(\.id)), ["c-gone", "c-theirs", "c-own", "c-other"])
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<PhotoNote>()), 3)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<CollectionMemory>()), 3)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<VoiceMemory>()), 1)
+    }
+
     func testWithoutTheFileNothingGoes() throws {
         try addReceivedPhoto(words: "Must survive")
         // A file where the folder should be: it can't be made, as with no permission.

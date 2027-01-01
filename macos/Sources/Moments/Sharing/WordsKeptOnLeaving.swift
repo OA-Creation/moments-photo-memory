@@ -6,9 +6,11 @@ import SwiftData
 /// This person's own words that go with the other person's photos when the
 /// share ends: `SharingController.removeReceivedRecords` hands over each
 /// record just before it deletes it, and saves the file before it saves the
-/// library. So does `CircleSharingManager.purgeLocalCircleData` for a small
-/// group. The file has the format of "Save Memories as Text", stays on this
-/// device, is never read again, and holds nothing the other person wrote.
+/// library. Own words whose photo or chapter left earlier are in the file too
+/// and stay in the library. `CircleSharingManager.purgeLocalCircleData` does
+/// the same for a small group. The file has the format of "Save Memories as
+/// Text", stays on this device, is never read again, and holds nothing the
+/// other person wrote.
 struct WordsKeptOnLeaving {
     private struct Line {
         var date: Date
