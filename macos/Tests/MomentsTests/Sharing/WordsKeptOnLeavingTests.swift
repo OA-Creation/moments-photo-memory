@@ -179,7 +179,8 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         }
         func leave() throws {
             try SharingController.removeReceivedRecords(
-                in: container, previews: previews, voiceAudioRoot: nil, removeThumbnails: false, keptWordsFolder: kept
+                in: container, dailyOf: [SharingController.accountMark(of: partner)], previews: previews,
+                voiceAudioRoot: nil, removeThumbnails: false, keptWordsFolder: kept
             )
         }
         try Data().write(to: kept)
@@ -201,41 +202,54 @@ final class WordsKeptOnLeavingTests: XCTestCase {
     }
 
     /// A share left before the app did this: who it was is written down first,
-    /// then the posts go. Who ever shared their own library keeps them.
+    /// then the posts go. Who shared their own library keeps them.
     func testTheDailyLeftBehindGoesOnceItIsKnownWhoseItWas() async throws {
-        let place: URL = WordsKeptOnLeaving.folder(for: container)
-        for hasShared in [true, false] {
+        for (name, traces) in [("guest", [SyncStateStore.Role.participant]), ("owner", [.owner, .participant]), ("neither", [])] {
             container = try MomentsPersistence.makeContainer(inMemory: true)
             try addDaily()
-            let before: Set<URL> = Set(try files(in: place))
-            defer { (try? files(in: place))?.filter { !before.contains($0) }.forEach { try? FileManager.default.removeItem(at: $0) } }
-            let store = try SyncStateStore(folder: folder.appending(path: "Left-\(hasShared)", directoryHint: .isDirectory))
-            _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant))
-            if hasShared { _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner)) }
-            try store.saveSettings(.init())
-            #if os(iOS)
-            let controller = SharingController(phonePushOnly: true)
-            #else
-            let controller = SharingController()
-            #endif
-            controller.testConfigureAccountSwitchState(container: container, accountID: "me-account", settingsStore: store)
-            controller.testRoleDiscoverySnapshot = { (account: String) in ShareRoleDiscovery.Snapshot(currentAccountID: account) }
-            controller.testOnRebuildEngines = { _ in }
-
-            // Not known yet who it was: nothing goes.
+            let (controller, store, newFiles) = try sharingOver(name, traces: traces)
             try await controller.testDiscoverRole(accountID: "me-account", store: store)
-            XCTAssertEqual(try ids(DailyMoment.self, \.id).count, 4)
+            let isGuest: Bool = name == "guest"
+            XCTAssertEqual(try ids(DailyMoment.self, \.id), isGuest ? ["d-blank", "d-group", "d-me"] : ["d-blank", "d-group", "d-me", "d-partner"], name)
+            XCTAssertEqual(try newFiles().count, isGuest ? 1 : 0, name)
+            XCTAssertEqual(store.loadShareHosts(), isGuest ? [SharingController.accountMark(of: partner)] : [], name)
+            guard isGuest else { continue }
+            XCTAssertTrue(ShareHistory(store.loadShareHistory() ?? []).hasEnded(ShareHistory.unknownPartner), "somebody was in a share")
 
-            controller.testLoadShareHistory()
-            let partners: Set<String> = Set((store.loadShareHistory() ?? []).map(\.partner))
-            XCTAssertEqual(partners, [SharingController.accountMark(of: partner)])
+            // A backup brings them back.
+            let again = DailyMoment(id: "d-again", circleID: SyncModelCoding.coupleCircleID, authorAccountID: partner, createdAt: t0, remarkText: "SECRET")
+            container.mainContext.insert(again)
+            try container.mainContext.save()
+            try FileManager.default.removeItem(at: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant))
             try await controller.testDiscoverRole(accountID: "me-account", store: store)
-            XCTAssertEqual(try ids(DailyMoment.self, \.id).contains("d-partner"), hasShared)
-            XCTAssertTrue(try ids(DailyMoment.self, \.id).contains("d-me"))
-            let new: [URL] = try files(in: place).filter { !before.contains($0) }
-            XCTAssertEqual(new.count, hasShared ? 0 : 1)
-            XCTAssertEqual(Set((store.loadShareHistory() ?? []).map(\.partner)), partners, "still known afterwards")
+            XCTAssertEqual(try ids(DailyMoment.self, \.id), ["d-blank", "d-group", "d-me"])
         }
+    }
+
+    /// The partner of an own share that ended, then a guest in somebody
+    /// else's: only the host's posts go when that ends.
+    func testAnEarlierPartnersPostsStayWhenAnotherShareEnds() async throws {
+        try addDaily()
+        container.mainContext.insert(DailyMoment(
+            id: "d-earlier", circleID: SyncModelCoding.coupleCircleID, authorAccountID: "_earlier", createdAt: t0, remarkText: "SECRET earlier"
+        ))
+        try container.mainContext.save()
+        let place: URL = WordsKeptOnLeaving.folder(for: container)
+        let before: Set<URL> = Set(try files(in: place))
+        defer { (try? files(in: place))?.filter { !before.contains($0) }.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let (controller, store) = try partnerController()
+        try store.saveShareHistory([
+            .init(.start, partner: SharingController.accountMark(of: "_earlier"), at: t0),
+            .init(.end, partner: SharingController.accountMark(of: "_earlier"), at: t0.addingTimeInterval(60))
+        ])
+        _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner))
+        controller.testOnRebuildEngines = { _ in }
+
+        await controller.shareEnded()
+
+        XCTAssertEqual(try ids(DailyMoment.self, \.id), ["d-blank", "d-earlier", "d-group", "d-me"])
+        XCTAssertEqual(store.loadShareHosts(), [SharingController.accountMark(of: partner)])
+        XCTAssertTrue(ShareHistory(store.loadShareHistory() ?? []).hasEnded(SharingController.accountMark(of: partner)))
     }
 
     func testEndingTwiceAndJoiningAgainNeverTouchTheFirstFile() throws {
@@ -376,6 +390,28 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         }
         try context.save()
         return photo
+    }
+
+    /// An account in no share any more, and what its words' folder got since.
+    private func sharingOver(_ name: String, traces: [SyncStateStore.Role]) throws -> (SharingController, SyncStateStore, @MainActor () throws -> [URL]) {
+        let store = try SyncStateStore(folder: folder.appending(path: name, directoryHint: .isDirectory))
+        for role in traces { _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: role)) }
+        try store.saveSettings(.init())
+        #if os(iOS)
+        let controller = SharingController(phonePushOnly: true)
+        #else
+        let controller = SharingController()
+        #endif
+        controller.testConfigureAccountSwitchState(container: container, accountID: "me-account", settingsStore: store)
+        controller.testRoleDiscoverySnapshot = { (account: String) in ShareRoleDiscovery.Snapshot(currentAccountID: account) }
+        controller.testOnRebuildEngines = { _ in }
+        let place: URL = WordsKeptOnLeaving.folder(for: container)
+        let before: Set<URL> = Set(try files(in: place))
+        addTeardownBlock { @MainActor in
+            let now: [URL] = (try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []
+            now.filter { !before.contains($0) }.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+        return (controller, store, { [unowned self] in try self.files(in: place).filter { !before.contains($0) } })
     }
 
     private func addDaily() throws {

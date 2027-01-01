@@ -964,6 +964,45 @@ final class SharingController {
         guard settings.role != nil, let partner = settings.partnerAccountID.map({ Self.accountMark(of: $0) }) else { return }
         let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
         keepInShareHistory(whole.joining(partner, now: .now, own: ownShareHistory))
+        noteHost(partner, isHost: settings.role == .participant)
+    }
+
+    /// Writes down whether `partner` is somebody in whose share this person is
+    /// a guest (``DailyOfAnEndedShare``).
+    private func noteHost(_ partner: String, isHost: Bool) {
+        guard let store = settingsStore, let modelContainer else { return }
+        do {
+            let known: Set<String>? = store.loadShareHosts()
+            var hosts: Set<String> = try known ?? DailyOfAnEndedShare.formerHosts(in: modelContainer, accountFolder: store.folder)
+            if isHost { hosts.insert(partner) } else { hosts.remove(partner) }
+            if hosts != known { try store.saveShareHosts(hosts) }
+        } catch {
+            MomentsLog.error(.sharing, "share-host-not-kept", error: error)
+        }
+    }
+
+    /// Once no share is left: the people in whose share this person was a guest.
+    /// Only if it is kept that somebody was in a share before, as what they
+    /// posted may be the last thing that says so.
+    private func hostsOfEndedShares() -> Set<String> {
+        guard let store = settingsStore, let modelContainer else { return [] }
+        do {
+            let hosts: Set<String> = try store.loadShareHosts()
+                ?? DailyOfAnEndedShare.formerHosts(in: modelContainer, accountFolder: store.folder)
+            func unrecorded() throws -> Set<String> {
+                let entries: Set<ShareHistory.Entry> = try ShareHistoryMarks.entries(in: ModelContext(modelContainer))
+                let kept = ShareHistory((store.loadShareHistory() ?? []).union(entries))
+                return kept.hasEnded(ShareHistory.unknownPartner) ? [] : hosts.filter { !kept.hasEnded($0) }
+            }
+            if try !unrecorded().isEmpty {
+                keepInShareHistory(try wholeShareHistory().ending(ShareHistory.unknownPartner, now: .now, own: ownShareHistory))
+            }
+            if store.loadShareHosts() == nil { try store.saveShareHosts(hosts) }
+            return hosts.subtracting(try unrecorded())
+        } catch {
+            MomentsLog.error(.sharing, "share-hosts-not-read", error: error)
+            return []
+        }
     }
 
     /// The share in the settings is over, or its partner left it.
@@ -976,6 +1015,7 @@ final class SharingController {
         guard let partner else { return }
         let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
         keepInShareHistory(whole.ending(partner, now: .now, own: ownShareHistory))
+        if settings.role == .participant, partner != ShareHistory.unknownPartner { noteHost(partner, isHost: true) }
     }
 
     /// At launch: what an interrupted end or join left out, and once for a
@@ -1545,7 +1585,7 @@ final class SharingController {
         case .none:
             phase = .notShared
             sharedTripIDs = []
-            removeDailyLeftBehind(store)
+            removeDailyLeftBehind()
             if rebuildWhenNone {
                 try await rebuildEngines(folder: store.folder)
             }
@@ -1766,6 +1806,13 @@ final class SharingController {
     /// that lost its account; it has stopped by itself.
     private func letGoOfAccount(after source: CloudSyncEngine? = nil) {
         guard !enforcesSingleAccount else { return }
+        // Counted in a check on a real Mac: more than a few an hour would
+        // start syncing over again and again.
+        if source == nil {
+            MomentsLog.notice(.sharing, "account-let-go-system-notice")
+        } else {
+            MomentsLog.notice(.sharing, "account-let-go-engine-signed-out")
+        }
         accountEra += 1
         let era: Int = accountEra
         invalidateInboxVerification()
@@ -3857,14 +3904,13 @@ final class SharingController {
         try await rebuildEngines(folder: store.folder)
     }
 
-    /// A share left before the app took the other person's Daily posts away
-    /// then. Only once it is written down who it was (``ShareHistory``), as
-    /// the posts may be the last thing that says so.
-    private func removeDailyLeftBehind(_ store: SyncStateStore) {
-        guard let modelContainer, settings.role == nil, DailyOfAnEndedShare.onlyEverJoined(accountFolder: store.folder),
-              store.loadShareHistory()?.isEmpty == false else { return }
+    /// What a host's share left in Daily: it ended before the app took that
+    /// away, or a restored library brought it back.
+    private func removeDailyLeftBehind() {
+        guard let modelContainer, settings.role == nil else { return }
         do {
-            try DailyOfAnEndedShare.removeLeftBehind(in: modelContainer)
+            LibraryDecisions.shared.writeNow()
+            try DailyOfAnEndedShare.removeLeftBehind(by: hostsOfEndedShares(), in: modelContainer)
         } catch {
             MomentsLog.error(.sharing, "daily-left-behind-stays", error: error)
         }
@@ -3887,11 +3933,13 @@ final class SharingController {
         // Words typed or deleted a moment ago may not be in the store yet.
         let mainContext: ModelContext = modelContainer.mainContext
         if mainContext.hasChanges { try mainContext.save() }
-        try Self.removeReceivedRecords(in: modelContainer)
+        LibraryDecisions.shared.writeNow()
+        try Self.removeReceivedRecords(in: modelContainer, dailyOf: hostsOfEndedShares())
     }
 
     static func removeReceivedRecords(
         in modelContainer: ModelContainer,
+        dailyOf hosts: Set<String> = [],
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
         voiceAudioRoot: URL? = VoiceAudioStore.shared.rootFolder,
         removeThumbnails: Bool = true,
@@ -4103,7 +4151,7 @@ final class SharingController {
             }
         }
 
-        let removedPosts: Set<String> = try DailyOfAnEndedShare.remove(in: context, keeping: &keptWords)
+        let removedPosts: Set<String> = try DailyOfAnEndedShare.remove(of: hosts, in: context, keeping: &keptWords)
 
         // V14 voice memories (18th table): remove partner-authored rows and
         // orphans on removed photos, delete their cached .m4a files, and keep
