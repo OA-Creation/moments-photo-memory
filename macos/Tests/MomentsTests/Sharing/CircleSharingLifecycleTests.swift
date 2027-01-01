@@ -1615,6 +1615,136 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.circleID), ["stays"])
     }
 
+    // MARK: - Small groups on a new device
+
+    private func makeNewDevice(phone: Bool, name: String) throws -> (SharingController, SyncStateStore, ModelContainer) {
+        let container = try makeContainer()
+        let root = dir(name)
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "_me"))
+        let controller = SharingController(phonePushOnly: phone)
+        controller.testCircleCloud = FakeCircleCloud()
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(container: container, accountID: "_me", settingsStore: store)
+        return (controller, store, container)
+    }
+
+    private func snapshot(owned: [String] = [], joined: [String] = []) -> ShareRoleDiscovery.Snapshot {
+        var privateZones: [ShareRoleDiscovery.PrivateZone] = owned.map { (id: String) -> ShareRoleDiscovery.PrivateZone in
+            ShareRoleDiscovery.PrivateZone(zoneName: SyncStateStore.circleZoneName(for: id), hasShare: true)
+        }
+        privateZones.append(ShareRoleDiscovery.PrivateZone(zoneName: SyncStateStore.ownZoneName, hasShare: false))
+        let sharedZones: [ShareRoleDiscovery.SharedZone] = joined.map { (id: String) -> ShareRoleDiscovery.SharedZone in
+            ShareRoleDiscovery.SharedZone(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: "_friend")
+        }
+        return ShareRoleDiscovery.Snapshot(currentAccountID: "_me", privateZones: privateZones, sharedZones: sharedZones)
+    }
+
+    private func pass(_ engine: CloudSyncEngine, phone: Bool) async {
+        if phone {
+            await engine.phoneSyncPrepare(saved: [], deleted: [])
+        } else {
+            _ = await engine.reconcile(sharingScope: nil)
+        }
+    }
+
+    /// Both roles on both kinds of device: the group and its posts come, and
+    /// nothing is sent before the whole zone was read.
+    func testSmallGroupsInICloudComeToANewDevice() async throws {
+        for phone in [true, false] {
+            let (controller, store, container) = try makeNewDevice(phone: phone, name: "new-device-\(phone)")
+            let found = snapshot(owned: ["mine"], joined: ["theirs"])
+            controller.testCircleZoneSnapshot = { _ in found }
+            let root: URL = store.folder.deletingLastPathComponent()
+            await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+
+            let groups: [(id: String, owner: String, engine: CloudSyncEngine?)] = [
+                ("mine", CKCurrentUserDefaultName, controller.testPrivateEngine),
+                ("theirs", "_friend", controller.testSharedEngine)
+            ]
+            for (id, owner, engine) in groups {
+                let engine = try XCTUnwrap(engine, "\(id), phone: \(phone)")
+                let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: owner)
+                let registered = await engine.registeredCircleZoneIDs
+                XCTAssertEqual(Array(registered), [zone])
+                let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: id)
+
+                let account: String = id == "mine" ? "_me" : "_friend"
+                let meta: CKRecord = try makeCircleMetaCK(circleID: id, name: "Group \(id)", ownerAccountID: account, zoneID: zone)
+                _ = await engine.testApplyFetched(modifications: [meta], finishFetch: false)
+                await pass(engine, phone: phone)
+                XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary, "only part of the zone is here")
+
+                let post: CKRecord = try makeCircleMomentCK(id: "post-\(id)", picture: Data("picture \(id)".utf8), zoneID: zone)
+                _ = await engine.testApplyFetched(modifications: [post], finishFetch: false)
+                await engine.testCompleteFetchPass(forZoneID: zone)
+                await pass(engine, phone: phone)
+                XCTAssertFalse(try SyncStateStore(folder: stateFolder).isCatchingUpAfterRestore, "\(id), phone: \(phone)")
+                let pending = await engine.testPendingKeys(for: zone)
+                XCTAssertTrue(pending.saves.isEmpty)
+                XCTAssertTrue(pending.deletes.isEmpty)
+            }
+
+            let context = ModelContext(container)
+            let circles: [DailyCircle] = try context.fetch(FetchDescriptor<DailyCircle>())
+            XCTAssertEqual(Set(circles.map(\.name)), ["Group mine", "Group theirs"])
+            XCTAssertEqual(Set(circles.filter(\.isSharedDatabase).map(\.id)), ["theirs"])
+            XCTAssertEqual(Set(try context.fetch(FetchDescriptor<DailyMoment>()).map(\.circleID)), ["mine", "theirs"])
+
+            // After a relaunch they are known like any other group, and a
+            // second check starts nothing anew.
+            let regs = controller.testPersistedCircleRegistrations(folder: store.folder)
+            XCTAssertEqual(regs.privateZoneIDs.count, 1)
+            XCTAssertEqual(regs.sharedZoneIDs.count, 1)
+            await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+            for id in ["mine", "theirs"] {
+                let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: id)
+                XCTAssertFalse(try SyncStateStore(folder: stateFolder).isCatchingUpAfterRestore)
+            }
+        }
+    }
+
+    func testAListingThatFailsOrClashesLeavesTheGroupsHereAlone() async throws {
+        let (controller, store, container) = try makeNewDevice(phone: false, name: "clash")
+        let context = ModelContext(container)
+        // This person's own group of another account, with the same id.
+        context.insert(DailyCircle(id: "clash", zoneName: SyncStateStore.circleZoneName(for: "clash"), zoneOwnerName: CKCurrentUserDefaultName, name: "Other account"))
+        try context.save()
+        let root: URL = store.folder.deletingLastPathComponent()
+
+        controller.testCircleZoneSnapshot = { _ in throw CKError(.networkFailure) }
+        await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+        XCTAssertTrue(CircleAccountIndex.load(accountFolder: store.folder).entries.isEmpty)
+
+        let found = snapshot(joined: ["clash"])
+        controller.testCircleZoneSnapshot = { _ in found }
+        await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+        XCTAssertTrue(CircleAccountIndex.load(accountFolder: store.folder).entries.isEmpty)
+        XCTAssertNil(controller.testSharedEngine)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).map(\.name), ["Other account"])
+    }
+
+    /// A fetch already running handed out pages of the zone before the group
+    /// was registered: its end must not count as the whole zone.
+    func testAGroupTakenUpDuringAFetchWaitsForAWholeRead() async throws {
+        let (controller, store, _) = try makeNewDevice(phone: false, name: "mid-fetch")
+        let root: URL = store.folder.deletingLastPathComponent()
+        let first = snapshot(joined: ["first"]), both = snapshot(joined: ["first", "second"])
+        controller.testCircleZoneSnapshot = { _ in first }
+        await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+        let engine = try XCTUnwrap(controller.testSharedEngine)
+
+        await engine.testSetEngineFetching(true)
+        controller.testCircleZoneSnapshot = { _ in both }
+        await controller.testApplyAccountAnswer(.signedIn("_me"), root: root)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "second"), ownerName: "_friend")
+        let meta: CKRecord = try makeCircleMetaCK(circleID: "second", name: "Second", ownerAccountID: "_friend", zoneID: zone)
+        _ = await engine.testApplyFetched(modifications: [meta], finishFetch: false)
+        await engine.testEndRunningFetch(ofZoneID: zone)
+        _ = await engine.reconcile(sharingScope: nil)
+        let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: "second")
+        XCTAssertTrue(try SyncStateStore(folder: stateFolder).isRebuildingEmptyLibrary)
+    }
+
     // MARK: - S7 Regression: notShared account check must not rebuild active circle engines
 
     func testNotSharedAccountCheckWithActiveCircleEngineNeverRebuildsOrStallsSync() async throws {

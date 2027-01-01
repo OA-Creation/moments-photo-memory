@@ -377,6 +377,18 @@ public final class SyncStateStore {
         }
     }
 
+    /// For an engine whose zone holds what this device's library does not,
+    /// such as a small group found in iCloud on a new device: it reads the
+    /// whole zone before it sends anything (``isRebuildingEmptyLibrary``),
+    /// and never creates the zone. Progress left in `folder` is forgotten.
+    public static func readWholeZoneFirst(
+        in folder: URL, now: Date = Date(), fileManager: FileManager = .default
+    ) throws {
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try writeMark(RestoreMark(restoredAt: now, forgotten: false, rebuildingEmptyLibrary: true), in: folder)
+        try finishForgetting(in: folder, fileManager: fileManager)
+    }
+
     private static let progressFiles: Set<String> = [
         "bases", "names", "names.json", "pending.json", "devices.json", "orphans.json",
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",

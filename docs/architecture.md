@@ -513,6 +513,9 @@ Change one only with the owner's answer, and keep the privacy policy true to it 
   If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again when the app comes to the front and before this device takes up or starts another share.
   Until then the device syncs nothing, as the other person's chapters would count as its person's own.
   The file never syncs and is never read back; after joining again the zone's own copies return.
+  A small group that is left, dissolved or ended by its owner goes the same way: this person's own words in it are in the file before its posts leave the device.
+- **Small groups on a person's other devices:** which groups there are is kept on each device (`circles-index.json`), not in the own zone.
+  At launch the app lists the names of the zones in the person's own iCloud and takes up the groups this device does not know (`CircleSharingManager.takeUpCircles`); it reads each zone in full before it sends anything to it.
   Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
   The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
   Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.

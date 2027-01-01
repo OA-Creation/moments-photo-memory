@@ -6,7 +6,8 @@ import SwiftData
 /// This person's own words that go with the other person's photos when the
 /// share ends: `SharingController.removeReceivedRecords` hands over each
 /// record just before it deletes it, and saves the file before it saves the
-/// library. The file has the format of "Save Memories as Text", stays on this
+/// library. So does `CircleSharingManager.purgeLocalCircleData` for a small
+/// group. The file has the format of "Save Memories as Text", stays on this
 /// device, is never read again, and holds nothing the other person wrote.
 struct WordsKeptOnLeaving {
     private struct Line {
@@ -102,6 +103,30 @@ struct WordsKeptOnLeaving {
     mutating func add(_ voice: VoiceMemory) {
         guard AuthorNames.isLocal(voice.authorAccountID), let words = voice.transcript else { return }
         add(Line(date: voice.createdAt, id: voice.id, text: words, isVoice: true), toPhoto: voice.mediaID)
+    }
+
+    /// A post in a small group that goes, with its replies and the reply still
+    /// being written. Only this person's own words are taken; the group is
+    /// named where the file names chapters.
+    mutating func add(_ moment: DailyMoment, replies: [DailyReply], draft: String?, circleID: String, circleName: String) {
+        var lines: [Line] = []
+        if AuthorNames.isLocal(moment.authorAccountID), moment.deletedAt == nil {
+            lines.append(Line(date: moment.createdAt, id: moment.id, text: moment.remarkText))
+        }
+        for reply in replies where AuthorNames.isLocal(reply.authorAccountID) {
+            lines.append(Line(date: reply.createdAt, id: reply.id, text: reply.text))
+        }
+        if let draft { lines.append(Line(date: .now, id: "draft-\(moment.id)", text: draft)) }
+        lines.removeAll { Self.isBlank($0.text) }
+        guard !lines.isEmpty else { return }
+        let date: Date = moment.captureDate ?? moment.createdAt
+        let dayKey: String = PhotoNoteDay.key(for: date)
+        var chapter = chapters[circleID] ?? MemoryArchive.Chapter(id: circleID, title: circleName)
+        chapter.dayKeys.insert(dayKey)
+        chapters[circleID] = chapter
+        let photo = MemoryBookPhoto(id: moment.id, date: date, placeName: moment.placeName)
+        photos[moment.id] = MemoryArchive.Photo(chapterID: circleID, dayKey: dayKey, photo: photo)
+        for line in lines { add(line, toPhoto: moment.id) }
     }
 
     private mutating func add(_ line: Line, toPhoto mediaID: String) {

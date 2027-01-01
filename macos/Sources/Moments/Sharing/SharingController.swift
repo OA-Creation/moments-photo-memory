@@ -203,6 +203,8 @@ final class SharingController {
     @ObservationIgnored var testCircleCloud: (any CircleSharingCloud)?
     /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
     @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
+    /// Unit-test hook for the small groups iCloud lists.
+    @ObservationIgnored var testCircleZoneSnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
     /// Unit-test hook to drive `refreshOwnerShare()` headlessly without live CloudKit.
     @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
@@ -1138,6 +1140,7 @@ final class SharingController {
                     await active.readZoneDirectly()
                 }
             }
+            if depth == .fetchUserID { await takeUpCirclesFoundInCloud() }
 
         case .keepNotShared:
             if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
@@ -1163,6 +1166,7 @@ final class SharingController {
                 await rediscoverRoleWhileNotShared(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             }
+            if depth == .fetchUserID { await takeUpCirclesFoundInCloud() }
 
         case .reconnect(let accountID):
             if isForeignAccount(accountID) {
@@ -1244,7 +1248,39 @@ final class SharingController {
             clearAccountCheckError()
         } catch {
             handleLoadAccountFailure(error)
+            return
         }
+        await takeUpCirclesFoundInCloud()
+    }
+
+    /// Small groups are listed on this device only. At launch, and when a full
+    /// account check is asked for, the ones iCloud has and this device does
+    /// not are taken up. A failure changes nothing; the next check asks again.
+    private func takeUpCirclesFoundInCloud() async {
+        guard effectiveDailyCirclesEnabled, !lockedForAccountSwitch, settings.receivedStays != true,
+              let store = settingsStore, let accountID = accounts?.currentAccountID else { return }
+        do {
+            guard let snapshot = try await circleZoneSnapshot(accountID: accountID) else { return }
+            guard settingsStore === store, accounts?.currentAccountID == accountID, settings.receivedStays != true else { return }
+            await circleManager.takeUpCircles(CircleZoneDiscovery.discover(from: snapshot, includeUnsharedOwned: true))
+        } catch {
+            MomentsLog.error(.sharing, "circles-not-listed", error: error)
+        }
+    }
+
+    /// Nil without iCloud. Only the names and owners of the zones are read.
+    private func circleZoneSnapshot(accountID: String) async throws -> ShareRoleDiscovery.Snapshot? {
+        #if DEBUG
+        if let testCircleZoneSnapshot { return try await testCircleZoneSnapshot(accountID) }
+        #endif
+        guard let cloud else { return nil }
+        let owned = try await cloud.privateCloudDatabase.allRecordZones()
+        let joined = try await cloud.sharedCloudDatabase.allRecordZones()
+        return ShareRoleDiscovery.Snapshot(
+            currentAccountID: accountID,
+            privateZones: owned.map { ShareRoleDiscovery.PrivateZone(zoneName: $0.zoneID.zoneName, hasShare: $0.share != nil) },
+            sharedZones: joined.map { ShareRoleDiscovery.SharedZone(zoneName: $0.zoneID.zoneName, ownerName: $0.zoneID.ownerName) }
+        )
     }
 
     private func handleLoadAccountFailure(_ error: any Error) {

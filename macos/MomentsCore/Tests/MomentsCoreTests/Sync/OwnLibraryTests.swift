@@ -59,6 +59,35 @@ final class OwnLibraryTests: XCTestCase {
         }
     }
 
+    /// A zone found in iCloud: what an engine left here is forgotten, and
+    /// nothing goes out until the catch-up is done, also after a relaunch.
+    func testAnEngineThatReadsItsWholeZoneFirstForgetsProgressAndSendsNothing() throws {
+        let folder = SyncStateStore.circleEngineFolder(accountFolder: root, circleID: "group")
+        let record = SyncRecord(type: .dailyMoment, id: "post")
+        let old = try SyncStateStore(folder: folder)
+        try old.saveEngineState(Data([1]), for: .sharedDatabase)
+        old.setBase(record, recordName: "post", systemFields: nil)
+        try old.flushBases()
+
+        try SyncStateStore.readWholeZoneFirst(in: folder, now: SyncFixtures.at(0))
+
+        for _ in 0..<2 {
+            let state = try SyncStateStore(folder: folder)
+            XCTAssertTrue(state.isRebuildingEmptyLibrary)
+            XCTAssertNil(state.engineState(for: .sharedDatabase))
+            XCTAssertTrue(state.allBaseKeys().isEmpty)
+            let sync = SyncCoordinator(
+                accounts: SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: nil),
+                state: state, database: .sharedDatabase, space: .circle, local: InMemorySyncLocalStore()
+            )
+            sync.localRecordChanged(record.key)
+            XCTAssertEqual(sync.pendingRecordNames(), [])
+            XCTAssertEqual(sync.outgoingBatch(), [])
+        }
+        try SyncStateStore(folder: folder).finishCatchingUpAfterRestore()
+        XCTAssertFalse(try SyncStateStore(folder: folder).isCatchingUpAfterRestore)
+    }
+
     /// Asked once a second until it is over or `upTo` seconds went by; how long it took.
     private func ask(_ wait: inout OwnLibraryWait, batches: Int, from start: Int, upTo seconds: Int = 1_000) -> Int? {
         (0...seconds).first { wait.isOver(wasRead: false, batches: batches, now: Double(start + $0)) }
