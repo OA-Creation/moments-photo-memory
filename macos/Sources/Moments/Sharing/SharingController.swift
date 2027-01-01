@@ -60,16 +60,11 @@ final class SharingController {
     /// Mac: the library belongs to another Apple Account than the one signed
     /// in now, so syncing rests.
     private(set) var libraryOfAnother: LibraryOfAnotherAccount?
-    /// Mac: how often iCloud said that the account may have changed, and how
-    /// many of these a later answer settled. Until it did, no engine starts
-    /// and nothing runs (``restUntilAccountIsKnown()``): it would work on
-    /// whichever iCloud is there now.
-    @ObservationIgnored private var accountChanges = 0
-    @ObservationIgnored private var settledAccountChanges = 0
-    /// Mac: an engine said that its account is no longer signed in.
-    @ObservationIgnored private var accountIsGone = false
-    @ObservationIgnored private var engineRest: Task<Void, Never>?
-    private var accountMayHaveChanged: Bool { !enforcesSingleAccount && accountChanges != settledAccountChanges }
+    /// Counts up whenever this device lets go of the account it works for. What
+    /// was asked of iCloud before is then no answer for what was loaded since.
+    @ObservationIgnored private var accountEra = 0
+    @ObservationIgnored private var accountRetry: Task<Void, Never>?
+    @ObservationIgnored private var accountRetryDelay: Double = 30
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page consumes it once and replaces any prior pending selection.
     private(set) var preselectedTripIDs: Set<String> = []
@@ -1171,9 +1166,11 @@ final class SharingController {
         let accountInUse = accounts?.currentAccountID
         let hasRole = settings.role != nil
         let engineRunning = activeShareEngine != nil
+        // While joining a share nothing else waits for an account let go of.
+        if allowWhilePaused, !enforcesSingleAccount { await accountChangeTeardownTask?.value }
+        let era: Int = accountEra
         // The Mac keeps its library when the account changes, so it never
         // takes for granted that the account is still the same.
-        let changesSeen: Int = accountChanges
         let fetchUserID = !enforcesSingleAccount || SharingAccountCheck.shouldFetchUserRecordID(
             depth: depth,
             accountInUse: accountInUse,
@@ -1202,6 +1199,7 @@ final class SharingController {
             caughtError = error
             answer = Self.accountAnswer(error: error)
         }
+        guard era == accountEra else { return true }
 
         return await applyAccountCheckAnswer(
             answer,
@@ -1209,8 +1207,7 @@ final class SharingController {
             depth: depth,
             readZoneIfKept: readZoneIfKept,
             allowWhilePaused: allowWhilePaused,
-            root: root,
-            changesSeen: changesSeen
+            root: root
         )
     }
 
@@ -1220,8 +1217,7 @@ final class SharingController {
         depth: SharingAccountCheckQueue.Depth,
         readZoneIfKept: Bool,
         allowWhilePaused: Bool,
-        root: URL,
-        changesSeen: Int
+        root: URL
     ) async -> Bool {
         if lockedForAccountSwitch {
             if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
@@ -1230,14 +1226,6 @@ final class SharingController {
             return false
         }
 
-        if case .couldNotTell = answer {
-            // Somebody else may be signed in: what belongs to the account
-            // that is gone waits for an answer.
-            if accountIsGone { await dropAccount() }
-        } else {
-            settledAccountChanges = changesSeen
-        }
-        accountIsGone = false
         if answer == .signedOut {
             do {
                 if !enforcesSingleAccount { try LibraryAccount.keepLast(root: root) }
@@ -1337,6 +1325,7 @@ final class SharingController {
             phase = .checking
             accountProblem = problem
             noteAccountCheckFailure(caughtError)
+            retryAccountCheckLater()
         }
         return false
     }
@@ -1350,7 +1339,8 @@ final class SharingController {
         if enforcesSingleAccount, boundAccountID == nil {
             boundAccountID = accountID
         }
-        guard await libraryMaySync(with: accountID, root: root) else { return }
+        let era: Int = accountEra
+        guard await libraryMaySync(with: accountID, root: root), era == accountEra else { return }
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         do {
             let store = try SyncStateStore(folder: folder)
@@ -1372,6 +1362,7 @@ final class SharingController {
             case .owner?:
                 try await refreshOwnerShare()
                 if !allowWhilePaused, accountCheckQueue.isPaused { return }
+                guard era == accountEra else { return }
                 if settings.role == .owner {
                     try await rebuildEngines(folder: folder)
                 }
@@ -1382,10 +1373,14 @@ final class SharingController {
                 try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return }
             }
+            guard era == accountEra else { return }
             accountProblem = nil
             clearAccountCheckError()
+            accountRetryDelay = 30
         } catch {
+            guard era == accountEra else { return }
             handleLoadAccountFailure(error)
+            if accounts == nil { retryAccountCheckLater() }
             return
         }
         await takeUpCirclesFoundInCloud()
@@ -1760,21 +1755,28 @@ final class SharingController {
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
+        accountEra += 1
         invalidateInboxVerification()
         let hadActiveAccount = accounts != nil || !activeEngines.isEmpty
+        let transport = ownPreviewTransport
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
         await stopEnginesPreservingDiskState()
         if hadActiveAccount {
             invalidateTranslationsForReset()
         }
+        forgetAccountInMemory()
+        await transport?.stop()
+        await OnDemandCloudMediaStore.shared.configure()
+        await VoiceAudioStore.shared.configure()
+    }
+
+    private func forgetAccountInMemory() {
         settingsStore = nil
         settings = SyncStateStore.Settings()
         accounts = nil
         ownZoneKey = nil
         ownPreviewTransport = nil
-        await OnDemandCloudMediaStore.shared.configure()
-        await VoiceAudioStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -1786,6 +1788,65 @@ final class SharingController {
         ownSync = CloudSyncEngine.Status()
         exitProblem = nil
         clearAccountCheckError()
+    }
+
+    /// Mac: iCloud said that the account changed, or may have. Until it says
+    /// who is signed in, this Mac works for nobody, as after signing out: at
+    /// once, so that nothing is asked of another account's iCloud. The library
+    /// and everything on disk stay. The check that follows loads the account
+    /// from disk again, also when it is the same one. `source` is the engine
+    /// that lost its account; it has stopped by itself.
+    private func letGoOfAccount(after source: CloudSyncEngine? = nil) {
+        guard !enforcesSingleAccount else { return }
+        accountEra += 1
+        let era: Int = accountEra
+        invalidateInboxVerification()
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        runningSync?.cancel()
+        pendingReconcile?.cancel()
+        // What a pass under way had taken is compared anew.
+        unsyncedChanges = .unknown
+        let engines: [CloudSyncEngine] = takeEngines().filter { $0 !== source }
+        let transport = ownPreviewTransport
+        forgetAccountInMemory()
+        phase = .checking
+        accountProblem = nil
+        accountRetryDelay = 30
+        accountCheckQueue.pause()
+        let earlier = accountChangeTeardownTask
+        accountChangeTeardownTask = Task { @MainActor [weak self] in
+            await earlier?.value
+            await transport?.stop()
+            for engine in engines {
+                if source == nil { await engine.stop() } else { try? await engine.stopForAccountChange() }
+            }
+            guard let self else { return }
+            await self.settleReconcile()
+            await OnDemandCloudMediaStore.shared.configure()
+            await VoiceAudioStore.shared.configure()
+            // A check under way gives up at its next step, as checks are paused.
+            await self.runningAccountCheck?.value
+            if era == self.accountEra { self.accountChangeTeardownTask = nil }
+            self.resumeAccountChecks()
+            self.requestAccountCheck(.fetchUserID)
+        }
+    }
+
+    /// Mac: iCloud could not say who is signed in, so nothing syncs: it is
+    /// asked again after a while, ever more rarely. (Offline: as soon as the
+    /// network is back, see ``watchNetwork()``.)
+    private func retryAccountCheckLater() {
+        guard !enforcesSingleAccount, accountRetry == nil else { return }
+        let delay: Double = accountRetryDelay
+        accountRetryDelay = min(delay * 2, 900)
+        accountRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self else { return }
+            self.accountRetry = nil
+            guard self.accounts == nil, self.phase == .checking else { return }
+            self.requestAccountCheck(.fetchUserID)
+        }
     }
 
     /// How sharing and syncing stand, for "Send Diagnostics…": states,
@@ -1886,10 +1947,11 @@ final class SharingController {
         lastError = nil
         lastErrorCode = nil
         let account = accounts?.currentAccountID
+        let era = accountEra
         do {
             let share = try await makeShare(tripIDs: tripIDs)
             // `makeShare` ends with a wait for the engines.
-            guard settings.role == .owner, accounts?.currentAccountID == account,
+            guard era == accountEra, settings.role == .owner, accounts?.currentAccountID == account,
                   !isExiting, joining != .inProgress
             else { throw CancellationError() }
             return try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
@@ -1909,8 +1971,9 @@ final class SharingController {
         let role = settings.role
         let account = accounts?.currentAccountID
         let folder = settingsStore?.folder
+        let era = accountEra
         let answer = try await work()
-        guard settings.role == role, accounts?.currentAccountID == account, settingsStore?.folder == folder,
+        guard era == accountEra, settings.role == role, accounts?.currentAccountID == account, settingsStore?.folder == folder,
               !isExiting, joining != .inProgress
         else { throw CancellationError() }
         return answer
@@ -1922,6 +1985,7 @@ final class SharingController {
     func makeShare(tripIDs: Set<String>) async throws -> CKShare {
         guard settings.role != .participant else { throw SharingError.notReady }
         guard let accounts, let store = settingsStore else { throw SharingError.notReady }
+        let era: Int = accountEra
         let share: CKShare
         if settings.role == .owner {
             // Two saves of the share at once would refuse each other.
@@ -1935,6 +1999,7 @@ final class SharingController {
             share = current
         } else {
             try await removeReceivedLeftBehind()
+            guard era == accountEra else { throw CancellationError() }
             share = try await whileSharingStaysAsItIs { try await self.savedShare() }
         }
         if settings.role != .owner {
@@ -1976,11 +2041,13 @@ final class SharingController {
         if let testSavedShareOverride { return try await testSavedShareOverride() }
         #endif
         guard let cloud else { throw SharingError.notReady }
+        let era: Int = accountEra
         let database = cloud.privateCloudDatabase
         let zone = CKRecordZone(zoneName: Self.zoneName)
         let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
         if case .failure(let error)? = zones.saveResults[zone.zoneID] { throw error }
         if let existing = try await existingShare(in: database, zoneID: zone.zoneID) { return existing }
+        guard era == accountEra else { throw CancellationError() }
         let created = CKShare(recordZoneID: zone.zoneID)
         created[CKShare.SystemFieldKey.title] = String(localized: "Our memories") as NSString
         created.publicPermission = .none
@@ -2444,6 +2511,8 @@ final class SharingController {
         clearExitProblem()
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
         var refusal: (any Error)?
+        // The account may change meanwhile: iCloud is then another's.
+        let era: Int = accountEra
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: false, ShareExit.Steps(
             // Stopped first: a running engine would make the deleted zone
             // again when its next send meets "zone not found". Also record
@@ -2455,6 +2524,7 @@ final class SharingController {
             },
             askServer: { () async -> ShareExit.Answer in
                 do {
+                    guard era == self.accountEra else { throw SharingError.notReady }
                     _ = try await self.server().privateCloudDatabase.deleteRecordZone(withID: zoneID)
                     await self.setZonePendingDeletion(false)
                     return .done
@@ -2468,7 +2538,10 @@ final class SharingController {
                 }
             },
             resumeSyncing: { () async -> Void in await self.resumeSyncing() },
-            forget: { () async -> Void in await self.forgetSyncing(removingReceived: false) }
+            forget: { () async -> Void in
+                guard era == self.accountEra else { return }
+                await self.forgetSyncing(removingReceived: false)
+            }
         ))
         noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to stop sharing"))
     }
@@ -2511,6 +2584,7 @@ final class SharingController {
     /// intact and continues syncing while `.notShared`.
     private func forgetSyncing(removingReceived: Bool) async {
         invalidateInboxVerification()
+        let era: Int = accountEra
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
         if exitProblem != nil { clearExitProblem() }
@@ -2529,6 +2603,9 @@ final class SharingController {
         await oldShared?.stop()
         await oldPrivate?.stop()
         await settleReconcile()
+        // Another account's turn: what is on disk still says that this one
+        // shares, so it finds out again when it is loaded.
+        guard era == accountEra else { return }
         if let oldShared {
             if effectiveDailyCirclesEnabled {
                 try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
@@ -2733,9 +2810,10 @@ final class SharingController {
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
         let account = accounts?.currentAccountID
         let folder = settingsStore?.folder
+        let era = accountEra
         // iCloud's answer for one account says nothing about another.
         func isStillThisOwner() -> Bool {
-            settings.role == .owner && accounts?.currentAccountID == account && settingsStore?.folder == folder
+            era == accountEra && settings.role == .owner && accounts?.currentAccountID == account && settingsStore?.folder == folder
         }
         // Until this read is done with, the next fetch reads again.
         ownerShareNeedsReading = true
@@ -3098,8 +3176,7 @@ final class SharingController {
             // As participant this account would lose hold of a share of its
             // own while others still read it. Another device may have made or
             // ended one, so iCloud is asked first.
-            for _ in 0..<2 where settingsStore == nil || accountMayHaveChanged { await refreshAccountAfterAccept() }
-            guard !accountMayHaveChanged else { throw SharingError.notReady }
+            for _ in 0..<2 where settingsStore == nil { await refreshAccountAfterAccept() }
             guard let account = accounts?.currentAccountID, let store = settingsStore else {
                 if libraryOfAnother != nil {
                     joining = .failed(String(localized: "Apple Account changed", table: "Settings"))
@@ -3108,6 +3185,7 @@ final class SharingController {
                 let why: any Error = phase == .signedOut ? CKError(.notAuthenticated) : SharingError.notReady
                 throw why
             }
+            let era: Int = accountEra
             switch settings.role {
             case .owner?:
                 try await refreshOwnerShare()
@@ -3120,12 +3198,14 @@ final class SharingController {
             // This device may not have heard yet that the account left that
             // share and made its own, or it has both since an older version.
             if settings.role == .participant, try await ownerShare() != nil { return refuseWhileOwner() }
+            guard era == accountEra else { throw SharingError.notReady }
             try await acceptCloudShare()
             await refreshAccountAfterAccept()
-            guard let store = settingsStore, let accounts else {
+            guard let store = settingsStore, let accounts, accounts.currentAccountID == account else {
                 joining = .failed(lastError)
                 return .failedPartnerShare
             }
+            let accepted: Int = accountEra
             let newZoneOwner = invitation.zoneOwnerName
             let newSharingSince = invitation.sharingSince
             try await resetStaleParticipantStateIfNeeded(
@@ -3133,6 +3213,7 @@ final class SharingController {
                 newZoneOwnerName: newZoneOwner,
                 newSharingSince: newSharingSince
             )
+            guard accepted == accountEra else { throw SharingError.notReady }
             settings.role = .participant
             settings.zoneOwnerName = newZoneOwner
             settings.partnerAccountID = invitation.ownerAccountID
@@ -3397,7 +3478,7 @@ final class SharingController {
     }
 
     private func makeCircleSharingContext() -> CircleSharingContext? {
-        guard !lockedForAccountSwitch, !accountMayHaveChanged, let modelContainer, let store = settingsStore, let accounts else { return nil }
+        guard !lockedForAccountSwitch, let modelContainer, let store = settingsStore, let accounts else { return nil }
         let circleCloud: any CircleSharingCloud
         #if DEBUG
         if let override = testCircleCloud { circleCloud = override }
@@ -3407,11 +3488,12 @@ final class SharingController {
         guard let cloud else { return nil }
         circleCloud = LiveCircleSharingCloud(container: cloud)
         #endif
+        let era: Int = accountEra
         return CircleSharingContext(
             modelContainer: modelContainer, accountFolder: store.folder,
             currentAccountID: accounts.currentAccountID, phonePushOnly: phonePushOnly, cloud: circleCloud,
             registerSlot: { [weak self] registration, isSharedDatabase in
-                guard let self else { throw CircleSharingError.notReady }
+                guard let self, era == self.accountEra else { throw CircleSharingError.notReady }
                 return try await self.ensureCircleEngineAndRegister(registration, isSharedDatabase: isSharedDatabase)
             },
             unregisterSlot: { [weak self] zoneID, isSharedDatabase, forgetState in
@@ -3594,6 +3676,8 @@ final class SharingController {
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
         var refusal: (any Error)?
+        // The account may change meanwhile: iCloud is then another's.
+        let era: Int = accountEra
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: sendingFirst, ShareExit.Steps(
             sendQueued: { () async -> Int in
                 // Imports stay frozen. Only the engine may use this fresh answer,
@@ -3613,6 +3697,7 @@ final class SharingController {
                 // One small read says whether iCloud can be reached. A share
                 // gone already leaves the changes as what to tell.
                 do {
+                    guard era == self.accountEra else { throw SharingError.notReady }
                     _ = try await self.server().sharedCloudDatabase.record(for: shareID)
                     return .online
                 } catch {
@@ -3631,6 +3716,7 @@ final class SharingController {
             stopSyncing: { () async -> Void in await self.sharedEngine?.stop() },
             askServer: { () async -> ShareExit.Answer in
                 do {
+                    guard era == self.accountEra else { throw SharingError.notReady }
                     _ = try await self.server().sharedCloudDatabase.deleteRecord(withID: shareID)
                     return .done
                 } catch {
@@ -3639,7 +3725,10 @@ final class SharingController {
                 }
             },
             resumeSyncing: { () async -> Void in await self.resumeSyncing() },
-            forget: { () async -> Void in await self.forgetSyncing(removingReceived: true) }
+            forget: { () async -> Void in
+                guard era == self.accountEra else { return }
+                await self.forgetSyncing(removingReceived: true)
+            }
         ))
         noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to leave the share"))
     }
@@ -3733,6 +3822,7 @@ final class SharingController {
             return abs(existingSince.timeIntervalSince(incomingSince)) < 1
         }()
         guard !sameActiveShare else { return }
+        let era: Int = accountEra
 
         if let oldShared = sharedEngine {
             sharedEngine = nil
@@ -3753,6 +3843,7 @@ final class SharingController {
                 try? await oldPrivate.forget(space: .shared)
             }
         }
+        guard era == accountEra else { throw SharingError.notReady }
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
@@ -4191,16 +4282,19 @@ final class SharingController {
     }
 
     private func stopEnginesPreservingDiskState() async {
-        let oldPrivate = privateEngine
-        let oldShared = sharedEngine
+        for engine in takeEngines() { await engine.stop() }
+        await settleReconcile()
+    }
+
+    /// The engines, shared first, which the controller holds no longer.
+    private func takeEngines() -> [CloudSyncEngine] {
+        let engines: [CloudSyncEngine] = activeEngines
         privateEngine = nil
         sharedEngine = nil
         engineContextIDs.removeAll()
         zoneMembership.withLock { $0.removeAll() }
         ownZoneDrops.withLock { $0.removeAll() }
-        await oldShared?.stop()
-        await oldPrivate?.stop()
-        await settleReconcile()
+        return engines
     }
 
     /// Rebuilds the per-database `CloudSyncEngine` instances cleanly, always
@@ -4208,8 +4302,6 @@ final class SharingController {
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
         guard !lockedForAccountSwitch else { return }
-        await engineRest?.value
-        guard !accountMayHaveChanged else { return await stopEnginesPreservingDiskState() }
         // With no role left, the other person's chapters still here would
         // count as this person's and enter the own zone: nothing syncs until
         // they are gone (`removeReceivedLeftBehind`).
@@ -4221,6 +4313,7 @@ final class SharingController {
         }
         #endif
         guard let cloud, let modelContainer, let accounts else { return }
+        let era: Int = accountEra
         if ownZoneKey == nil {
             do {
                 let resolution = try await OwnZoneKeychain.resolveKey(
@@ -4229,6 +4322,7 @@ final class SharingController {
                         await Self.hasExistingOwnZoneKeyedRecords(in: cloud.privateCloudDatabase, zoneID: ownZoneID)
                     }
                 )
+                guard era == accountEra else { return }
                 switch resolution {
                 case .key(let key):
                     ownZoneKey = key
@@ -4238,6 +4332,7 @@ final class SharingController {
                 }
             } catch {
                 MomentsLog.error(.sharing, "own-zone-keychain-failed", error: error)
+                guard era == accountEra else { return }
                 ownZoneKey = nil
             }
         }
@@ -4263,6 +4358,7 @@ final class SharingController {
                     await priv.noteExternalStorageFull(error, space: .own)
                 }
             }
+            guard era == accountEra else { return }
             ownPreviewTransport = transport
             #if os(macOS)
             ThumbnailCache.shared.retryMissingSyncedPreviews()
@@ -4273,7 +4369,8 @@ final class SharingController {
         }
 
         await stopEnginesPreservingDiskState()
-        guard !lockedForAccountSwitch, !accountMayHaveChanged else {
+        guard era == accountEra else { return }
+        guard !lockedForAccountSwitch else {
             ownZoneKey = nil
             ownPreviewTransport = nil
             return
@@ -4421,6 +4518,7 @@ final class SharingController {
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
         if settings.role == .participant { filmMembershipReady = false }
         await syncOnDemandMediaStoreConfiguration(cloud: cloud)
+        guard era == accountEra else { return }
 
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
         nothingToSyncSince = enginesToStart.isEmpty ? Date() : nil
@@ -4463,7 +4561,9 @@ final class SharingController {
     }
 
     private func wireAndStartEngine(_ eng: CloudSyncEngine, isSharedDB: Bool, startLive: Bool, on board: PlaceBoard?) async {
-        guard !accountMayHaveChanged else { return }
+        guard self.privateEngine === eng || self.sharedEngine === eng else { return }
+        // What an engine says late is not for an account loaded since.
+        let era: Int = accountEra
         let membership = self.zoneMembership
         let sharedReadyLock = self.partnerSharedZoneReadyLock
         let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self, weak eng] space, keys in
@@ -4487,10 +4587,11 @@ final class SharingController {
             }
         }
         let ended: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in await self?.shareEnded() }
+            Task { @MainActor in if self?.accountEra == era { await self?.shareEnded() } }
         }
         let circleZoneEnded: @Sendable (String, CKRecordZone.ID) -> Void = { [weak self] circleID, zoneID in
             Task { @MainActor in
+                guard self?.accountEra == era else { return }
                 _ = await self?.handleRemoteCircleZoneEnded(circleID: circleID, zoneID: zoneID, isSharedDatabase: isSharedDB)
             }
         }
@@ -4502,20 +4603,20 @@ final class SharingController {
             }
         }
         let settled: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.scheduleSync(after: 2) }
+            Task { @MainActor in if self?.accountEra == era { self?.scheduleSync(after: 2) } }
         }
         let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
-            Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
+            Task { @MainActor in if self?.accountEra == era { await self?.fetchCompleted(broughtShare: broughtShare) } }
         }
         let confirmShare: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in await self?.confirmShareAfterRestore() }
+            Task { @MainActor in if self?.accountEra == era { await self?.confirmShareAfterRestore() } }
         }
         let retry: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
+            Task { @MainActor in if self?.accountEra == era { self?.scheduleSync(after: 0, readZone: true) } }
         }
         let ownZoneRecreated: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.accountEra == era else { return }
                 self.ownPreviewSyncTask?.cancel()
                 self.ownPreviewSyncTask = nil
                 if let transport = self.ownPreviewTransport {
@@ -4561,17 +4662,17 @@ final class SharingController {
                 await eng.setPhoneRemovalIDs({ removals.withLock { $0 } }, areCurrent: { clock.withLock { $0.unreadLists == 0 } })
             }
             await eng.setOwnerSharedTripsFetchedHandler { [weak self] trips in
-                Task { @MainActor [weak self] in _ = self?.adoptRemoteOwnerSharedTrips(trips) }
+                Task { @MainActor [weak self] in if self?.accountEra == era { _ = self?.adoptRemoteOwnerSharedTrips(trips) } }
             }
             let clock = ownerScopeClock
             await eng.setOwnerSharingScopeChangedHandler { [weak self] in
                 clock.withLock { $0.version &+= 1; $0.undelivered += 1; $0.unreadLists += 1 }
                 Task { @MainActor [weak self] in
-                    self?.reloadOwnerSharingScopeFromStore()
+                    if self?.accountEra == era { self?.reloadOwnerSharingScopeFromStore() }
                     clock.withLock { $0.undelivered -= 1; $0.unreadLists -= 1 }
                     // Also when nothing changed: a send in between may have
                     // left saves out until now.
-                    guard let self, self.settings.role == .owner else { return }
+                    guard let self, self.accountEra == era, self.settings.role == .owner else { return }
                     self.scheduleSync(after: 0)
                 }
             }
@@ -4580,7 +4681,7 @@ final class SharingController {
         if isSharedDB {
             await eng.setPartnerTripsChangedHandler(makePartnerTripsChangedHandler())
             await eng.setPartnerTripsUnsharedHandler { [weak self] unsharedTripIDs in
-                Task { @MainActor [weak self] in self?.clearPrivateChapterNamesOnUnshare(unsharedTripIDs) }
+                Task { @MainActor [weak self] in if self?.accountEra == era { self?.clearPrivateChapterNamesOnUnshare(unsharedTripIDs) } }
             }
         }
         guard startLive, !self.lockedForAccountSwitch,
@@ -4611,6 +4712,7 @@ final class SharingController {
             sharedZoneID = nil
         }
         let scope = filmScope
+        let era: Int = accountEra
         await OnDemandCloudMediaStore.shared.configure(
             ownBackend: ownZoneKey != nil ? CloudKitOnDemandMediaBackend(database: cloud.privateCloudDatabase) : nil,
             ownZoneID: ownZoneKey != nil ? ownPreviewsZoneID : nil,
@@ -4623,6 +4725,7 @@ final class SharingController {
                 return Self.current === self && self.filmScope == scope
             }
         )
+        guard era == accountEra else { return }
         await VoiceAudioStore.shared.configure(
             ownBackend: ownZoneKey != nil ? CloudKitVoiceAudioBackend(database: cloud.privateCloudDatabase) : nil,
             ownZoneID: ownZoneKey != nil ? ownZoneID : nil,
@@ -4779,27 +4882,10 @@ final class SharingController {
             forName: .CKAccountChanged, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.restUntilAccountIsKnown()
+                self?.letGoOfAccount()
                 self?.invalidateInboxVerification()
                 self?.requestAccountCheck(.fetchUserID)
             }
-        }
-    }
-
-    /// Mac: everything that reads or writes iCloud stops at once. When the
-    /// account check finds the same account, it finds no engine and starts
-    /// them anew from what is on disk.
-    private func restUntilAccountIsKnown() {
-        guard !enforcesSingleAccount else { return }
-        accountChanges += 1
-        ownPreviewSyncTask?.cancel()
-        ownPreviewSyncTask = nil
-        ownPreviewTransport = nil
-        runningSync?.cancel()
-        let earlier = engineRest
-        engineRest = Task {
-            await earlier?.value
-            await stopEnginesPreservingDiskState()
         }
     }
 
@@ -4811,8 +4897,7 @@ final class SharingController {
             requestAccountCheck(.fetchUserID)
             return
         }
-        accountChanges += 1
-        if !enforcesSingleAccount { accountIsGone = true }
+        guard enforcesSingleAccount else { return letGoOfAccount(after: source) }
         let otherPrivate = privateEngine === source ? nil : privateEngine
         let otherShared = sharedEngine === source ? nil : sharedEngine
         privateEngine = nil
@@ -4869,7 +4954,7 @@ final class SharingController {
                     if self.sync.trouble == .offline || self.ownSync.trouble == .offline || !self.activeEngines.isEmpty {
                         self.scheduleSync(after: 2, readZone: true)
                     }
-                    if self.accountMayHaveChanged || (self.phase == .checking && self.accountProblem == .offline) {
+                    if self.phase == .checking, let problem = self.accountProblem, problem == .offline || !self.enforcesSingleAccount {
                         self.requestAccountCheck(.fetchUserID)
                     }
                 }
@@ -4904,7 +4989,7 @@ final class SharingController {
     /// (Sync now). Returns false when there is no active engine to sync with.
     @discardableResult
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
-        guard !lockedForAccountSwitch, !accountMayHaveChanged, settings.receivedStays != true else { return false }
+        guard !lockedForAccountSwitch, settings.receivedStays != true else { return false }
         let capturedPrivate = privateEngine
         let capturedShared = sharedEngine
         guard capturedPrivate != nil || capturedShared != nil else { return false }
@@ -4922,7 +5007,7 @@ final class SharingController {
             if seconds > 0 { try? await Task.sleep(until: deadline, clock: .continuous) }
             if !Task.isCancelled { self.reconcileDeadline = nil }
             guard !Task.isCancelled,
-                  !self.lockedForAccountSwitch, !self.accountMayHaveChanged,
+                  !self.lockedForAccountSwitch,
                   self.privateEngine === capturedPrivate,
                   self.sharedEngine === capturedShared else { return }
             let changes = self.unsyncedChanges
@@ -4983,9 +5068,10 @@ final class SharingController {
             let previous = runningSync
             syncPassesStarted += 1
             let board = self.placeBoard
+            let era: Int = self.accountEra
             let pass = Task {
                 await previous?.value
-                guard !self.accountMayHaveChanged else { return }
+                guard era == self.accountEra else { return }
                 var ranAny = false
                 // With a board, the own zone is read before the shared zone sends.
                 board?.beginPass()
@@ -5038,7 +5124,7 @@ final class SharingController {
                 } else if !self.phonePushOnly,
                    ownDeletionsBefore == ownDeletionsAfter,
                    let output = ownPreviewOutput,
-                   output.didReconcileOwn,
+                   output.didReconcileOwn, era == self.accountEra,
                    let transport = self.ownPreviewTransport {
                     // Never prune server previews using a pre-fetch snapshot
                     // if the sync pass just fetched new own-zone records or
@@ -5662,21 +5748,15 @@ extension SharingController {
             depth: .fetchUserID,
             readZoneIfKept: readZoneIfKept,
             allowWhilePaused: true,
-            root: root,
-            changesSeen: accountChanges
+            root: root
         )
     }
 
-    /// As when iCloud says that something about the account changed.
-    func testNoteAccountMayHaveChanged() async {
-        restUntilAccountIsKnown()
-        await engineRest?.value
-    }
-
-    /// As when an engine says so.
-    func testNoteAccountGone() {
-        accountChanges += 1
-        accountIsGone = true
+    /// As when iCloud says that something about the account changed, or an
+    /// engine that it lost its account.
+    func testLetGoOfAccount(after source: CloudSyncEngine? = nil, waiting: Bool = true) async {
+        letGoOfAccount(after: source)
+        if waiting { await accountChangeTeardownTask?.value }
     }
 
     func testUseLibraryWithThisAccount(root: URL) async { await useLibraryWithThisAccount(root: root) }

@@ -160,6 +160,14 @@ actor OwnPreviewTransport {
     private var storageHold = SyncStorageHold()
     private var retryNotBefore: Date = .distantPast
     private var onQuotaExceeded: (@Sendable (any Error) -> Void)?
+    private var isStopped = false
+    private var mustStop: Bool { isStopped || Task.isCancelled }
+
+    /// For good: nothing more is asked of iCloud, also by a pass under way.
+    func stop() {
+        isStopped = true
+        queuedSync = nil
+    }
 
     var isStorageHeld: Bool {
         storageHold.holds(now: now())
@@ -258,6 +266,7 @@ actor OwnPreviewTransport {
         sources: [SharedPreviewProducer.Source],
         pruneStrays: Bool = true
     ) async {
+        if isStopped { return }
         if isSyncing {
             queuedSync = (desiredMediaIDs, sources, pruneStrays)
             return
@@ -274,7 +283,7 @@ actor OwnPreviewTransport {
                 sources: currentSources,
                 pruneStrays: currentPruneStrays
             )
-            guard let next = queuedSync else { break }
+            guard !isStopped, let next = queuedSync else { break }
             queuedSync = nil
             currentDesired = next.desiredMediaIDs
             currentSources = next.sources
@@ -286,7 +295,7 @@ actor OwnPreviewTransport {
     @discardableResult
     func uploadOwnPhonePreviews(mediaIDs: Set<String>) async -> Set<String> {
         let targets = mediaIDs.filter { !$0.isEmpty && !SharedPreview.isOnDemandMediaKey($0) }.sorted()
-        guard !targets.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) else { return [] }
+        guard !isStopped, !targets.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) else { return [] }
         if !zoneEnsured {
             do { try await backend.ensureZone(zoneID); zoneEnsured = true }
             catch { handleCloudError(error, label: "own-preview-zone-create-failed"); return [] }
@@ -300,13 +309,13 @@ actor OwnPreviewTransport {
             return outcome.shouldContinue
         }
         for mediaID in targets {
-            if Task.isCancelled || storageHold.holds(now: now()) || now() < retryNotBefore { break }
+            if mustStop || storageHold.holds(now: now()) || now() < retryNotBefore { break }
             let name = recordNameByMediaID[mediaID] ?? { let c = Self.recordName(mediaID: mediaID, key: nameKey); recordNameByMediaID[mediaID] = c; return c }()
             guard let ckRecord = buildUploadRecord(name: name, mediaID: mediaID) else { continue }
             mediaByName[name] = mediaID; batch.append(ckRecord)
             if batch.count >= uploadBatchSize, !(await flushBatch()) { return uploaded }
         }
-        if !Task.isCancelled, !storageHold.holds(now: now()), !(now() < retryNotBefore) { _ = await flushBatch() }
+        if !mustStop, !storageHold.holds(now: now()), !(now() < retryNotBefore) { _ = await flushBatch() }
         return uploaded
     }
 
@@ -325,6 +334,7 @@ actor OwnPreviewTransport {
         if let existingTask = inFlightFetches[mediaID] {
             return await existingTask.value
         }
+        if isStopped { return nil }
 
         let recordName = Self.recordName(mediaID: mediaID, key: nameKey)
         let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
@@ -400,7 +410,7 @@ actor OwnPreviewTransport {
             do {
                 let listed = try await backend.listPresentRecordNames(in: zoneID)
                 // Told to stop meanwhile: the list may be another account's.
-                if Task.isCancelled { return }
+                if mustStop { return }
                 knownServerRecordNames = listed
                 serverNames = listed
             } catch {
@@ -468,6 +478,7 @@ actor OwnPreviewTransport {
             if storageHold.holds(now: now()) || now() < retryNotBefore {
                 passClean = false
             } else {
+                if isStopped { return }
                 if !zoneEnsured {
                     do {
                         try await backend.ensureZone(zoneID)
@@ -490,7 +501,7 @@ actor OwnPreviewTransport {
                 recordsToUpload.reserveCapacity(min(uploadBatchSize, namesToUpload.count))
 
                 for name in namesToUpload {
-                    if Task.isCancelled { return }
+                    if mustStop { return }
                     if storageHold.holds(now: now()) || now() < retryNotBefore {
                         passClean = false
                         break
@@ -532,7 +543,7 @@ actor OwnPreviewTransport {
                 passClean = false
             } else {
                 for start in stride(from: 0, to: strayNames.count, by: deleteBatchSize) {
-                    if Task.isCancelled || queuedSync != nil || now() < retryNotBefore { return }
+                    if mustStop || queuedSync != nil || now() < retryNotBefore { return }
                     let slice = strayNames[start..<min(start + deleteBatchSize, strayNames.count)]
                     let ids = slice.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
                     do {
@@ -591,7 +602,7 @@ actor OwnPreviewTransport {
         var batch: [CKRecord] = []
         batch.reserveCapacity(min(uploadBatchSize, entries.count))
         for entry in entries {
-            if Task.isCancelled || queuedSync != nil {
+            if mustStop || queuedSync != nil {
                 return UploadEntriesOutcome(clean: false, shouldContinue: false, aborted: true, savedNames: savedNames)
             }
             if storageHold.holds(now: now()) || now() < retryNotBefore {
@@ -607,7 +618,7 @@ actor OwnPreviewTransport {
                 batch.removeAll(keepingCapacity: true)
                 savedNames.formUnion(outcome.savedNames)
                 if outcome.hadErrors { clean = false }
-                let aborted = Task.isCancelled || queuedSync != nil
+                let aborted = mustStop || queuedSync != nil
                 if !outcome.shouldContinue || aborted || storageHold.holds(now: now()) || now() < retryNotBefore {
                     return UploadEntriesOutcome(
                         clean: clean && !outcome.hadErrors && outcome.shouldContinue,
@@ -619,7 +630,7 @@ actor OwnPreviewTransport {
             }
         }
         if !batch.isEmpty {
-            if Task.isCancelled || queuedSync != nil {
+            if mustStop || queuedSync != nil {
                 return UploadEntriesOutcome(clean: false, shouldContinue: false, aborted: true, savedNames: savedNames)
             }
             if storageHold.holds(now: now()) || now() < retryNotBefore {
@@ -628,11 +639,11 @@ actor OwnPreviewTransport {
             let outcome = await uploadBatch(batch)
             savedNames.formUnion(outcome.savedNames)
             if outcome.hadErrors || !outcome.shouldContinue { clean = false }
-            let aborted = Task.isCancelled || queuedSync != nil
+            let aborted = mustStop || queuedSync != nil
             let shouldContinue = outcome.shouldContinue && !aborted && !storageHold.holds(now: now()) && !(now() < retryNotBefore)
             return UploadEntriesOutcome(clean: clean, shouldContinue: shouldContinue, aborted: aborted, savedNames: savedNames)
         }
-        let aborted = Task.isCancelled || queuedSync != nil
+        let aborted = mustStop || queuedSync != nil
         return UploadEntriesOutcome(clean: clean, shouldContinue: !aborted, aborted: aborted, savedNames: savedNames)
     }
 
@@ -691,6 +702,7 @@ actor OwnPreviewTransport {
 
         guard !readyEntries.isEmpty || !sourcesToStream.isEmpty else { return (clean, false) }
         if storageHold.holds(now: now()) || now() < retryNotBefore { return (false, false) }
+        if isStopped { return (false, true) }
         if !zoneEnsured {
             do { try await backend.ensureZone(zoneID); zoneEnsured = true }
             catch { handleCloudError(error, label: "own-preview-zone-create-failed"); return (false, true) }
@@ -704,7 +716,7 @@ actor OwnPreviewTransport {
         }
 
         if !sourcesToStream.isEmpty {
-            if Task.isCancelled || queuedSync != nil { return (false, true) }
+            if mustStop || queuedSync != nil { return (false, true) }
             if storageHold.holds(now: now()) || now() < retryNotBefore { return (false, false) }
             let streamState = OSAllocatedUnfairLock(
                 initialState: (clean: true, shouldContinue: true, aborted: false, uploadedNames: Set<String>())
@@ -725,7 +737,7 @@ actor OwnPreviewTransport {
                 return result.shouldContinue
             }
             let summary = streamState.withLock { $0 }
-            if summary.aborted || Task.isCancelled || queuedSync != nil { return (false, true) }
+            if summary.aborted || mustStop || queuedSync != nil { return (false, true) }
             if !summary.clean { clean = false }
             if !summary.shouldContinue { return (false, false) }
 
@@ -771,6 +783,7 @@ actor OwnPreviewTransport {
     }
 
     private func uploadBatch(_ records: [CKRecord]) async -> UploadBatchOutcome {
+        if isStopped { return UploadBatchOutcome(shouldContinue: false, hadErrors: true, savedNames: []) }
         do {
             let result = try await backend.modifyRecordsDetailed(saving: records, deleting: [])
             var savedNames = Set<String>()
