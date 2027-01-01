@@ -3580,12 +3580,20 @@ final class SharingController {
                 keptWords.add(memory)
             }
         }
+        // Own words whose photo, memory or chapter left earlier go into the file
+        // as well, here and below, and stay in the library.
+        var unseenMemoryIDs = Set<String>()
         let allMemories = try context.fetch(FetchDescriptor<Memory>())
         for memory in allMemories {
             if let mediaID = memory.mediaID, removedMediaIDs.contains(mediaID) {
                 removedMemoryIDs.insert(memory.id)
                 keptWords.add(memory)
                 if memory.mediaItem == nil { context.delete(memory) }
+            } else if memory.mediaItem == nil, memory.isOwn, let mediaID = memory.mediaID, !survivingMediaIDs.contains(mediaID) {
+                // Its photo is not here, so no page shows it: written down too.
+                // It stays, as its photo may still come (one's own, from iCloud).
+                keptWords.add(memory)
+                unseenMemoryIDs.insert(memory.id)
             }
         }
         let survivingMemoryIDs = Set(allMemories.map(\.id)).subtracting(removedMemoryIDs)
@@ -3622,6 +3630,8 @@ final class SharingController {
             if orphanForRemoved || orphanPartner {
                 keptWords.add(comment)
                 context.delete(comment)
+            } else if unseenMemoryIDs.contains(comment.memoryID) || !survivingMemoryIDs.contains(comment.memoryID) {
+                keptWords.add(comment)
             }
         }
 
@@ -3633,9 +3643,13 @@ final class SharingController {
                 removedPhotoNoteIDs.insert(note.id)
                 keptWords.add(note)
                 context.delete(note)
+            } else if !survivingMediaIDs.contains(note.mediaID) {
+                keptWords.add(note)
             }
         }
 
+        // A chapter line may also be about a chapter made by hand.
+        let chapterIDs = survivingTripIDs.union(try context.fetch(FetchDescriptor<UserGroup>()).map(\.id))
         for memory in try context.fetch(FetchDescriptor<CollectionMemory>()) {
             let isPartner = !AuthorNames.isLocal(memory.authorAccountID)
             // This person's own line stays once they rewrote it.
@@ -3659,6 +3673,9 @@ final class SharingController {
             if shouldRemove {
                 keptWords.add(memory)
                 context.delete(memory)
+            } else if memory.scope == .trip && !chapterIDs.contains(memory.scopeKey)
+                        || memory.scope == .photo && !survivingMediaIDs.contains(memory.scopeKey) {
+                keptWords.add(memory)
             }
         }
 
@@ -3731,6 +3748,8 @@ final class SharingController {
                 removedVoiceIDs.append(voice.id)
                 keptWords.add(voice)
                 context.delete(voice)
+            } else if !survivingMediaIDs.contains(voice.mediaID) {
+                keptWords.add(voice)
             }
         }
 
