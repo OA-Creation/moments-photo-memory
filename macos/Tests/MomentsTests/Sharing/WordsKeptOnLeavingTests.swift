@@ -164,6 +164,80 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.id), ["d3"])
     }
 
+    /// "Just us" after leaving: the other person's posts go with what hangs on
+    /// them, one's own stay. Nothing goes before one's own words are in the file.
+    func testTheOthersDailyGoesAndOnesOwnStays() throws {
+        try addDaily()
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews", directoryHint: .isDirectory))
+        for id in ["d-me", "d-partner", "d-group"] {
+            _ = try previews.write(Data([1, 2, 3]), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: id))
+        }
+        func pictures() -> [String] {
+            ["d-me", "d-partner", "d-group"].filter {
+                FileManager.default.fileExists(atPath: previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: $0)).path)
+            }
+        }
+        func leave() throws {
+            try SharingController.removeReceivedRecords(
+                in: container, previews: previews, voiceAudioRoot: nil, removeThumbnails: false, keptWordsFolder: kept
+            )
+        }
+        try Data().write(to: kept)
+        XCTAssertThrowsError(try leave())
+        XCTAssertEqual(try ids(DailyMoment.self, \.id), ["d-blank", "d-group", "d-me", "d-partner"])
+        XCTAssertEqual(pictures(), ["d-me", "d-partner", "d-group"])
+        try FileManager.default.removeItem(at: kept)
+
+        try leave()
+
+        let text: String = try onlyFile()
+        for words in ["Own reply to them", "Own half reply"] { XCTAssertTrue(text.contains(words), "\(words) is missing in:\n\(text)") }
+        XCTAssertFalse(text.contains("SECRET"), text)
+        XCTAssertEqual(try ids(DailyMoment.self, \.id), ["d-blank", "d-group", "d-me"])
+        XCTAssertEqual(try ids(DailyReply.self, \.id), ["r-group", "r-me"])
+        XCTAssertEqual(try ids(DailyReaction.self, \.dailyMomentID), ["d-group", "d-me"])
+        XCTAssertEqual(pictures(), ["d-me", "d-group"])
+        XCTAssertNil(try ModelContext(container).fetch(FetchDescriptor<DailyReply>()).first { $0.id == "r-me" }?.parentReplyID)
+    }
+
+    /// A share left before the app did this: who it was is written down first,
+    /// then the posts go. Who ever shared their own library keeps them.
+    func testTheDailyLeftBehindGoesOnceItIsKnownWhoseItWas() async throws {
+        let place: URL = WordsKeptOnLeaving.folder(for: container)
+        for hasShared in [true, false] {
+            container = try MomentsPersistence.makeContainer(inMemory: true)
+            try addDaily()
+            let before: Set<URL> = Set(try files(in: place))
+            defer { (try? files(in: place))?.filter { !before.contains($0) }.forEach { try? FileManager.default.removeItem(at: $0) } }
+            let store = try SyncStateStore(folder: folder.appending(path: "Left-\(hasShared)", directoryHint: .isDirectory))
+            _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant))
+            if hasShared { _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner)) }
+            try store.saveSettings(.init())
+            #if os(iOS)
+            let controller = SharingController(phonePushOnly: true)
+            #else
+            let controller = SharingController()
+            #endif
+            controller.testConfigureAccountSwitchState(container: container, accountID: "me-account", settingsStore: store)
+            controller.testRoleDiscoverySnapshot = { (account: String) in ShareRoleDiscovery.Snapshot(currentAccountID: account) }
+            controller.testOnRebuildEngines = { _ in }
+
+            // Not known yet who it was: nothing goes.
+            try await controller.testDiscoverRole(accountID: "me-account", store: store)
+            XCTAssertEqual(try ids(DailyMoment.self, \.id).count, 4)
+
+            controller.testLoadShareHistory()
+            let partners: Set<String> = Set((store.loadShareHistory() ?? []).map(\.partner))
+            XCTAssertEqual(partners, [SharingController.accountMark(of: partner)])
+            try await controller.testDiscoverRole(accountID: "me-account", store: store)
+            XCTAssertEqual(try ids(DailyMoment.self, \.id).contains("d-partner"), hasShared)
+            XCTAssertTrue(try ids(DailyMoment.self, \.id).contains("d-me"))
+            let new: [URL] = try files(in: place).filter { !before.contains($0) }
+            XCTAssertEqual(new.count, hasShared ? 0 : 1)
+            XCTAssertEqual(Set((store.loadShareHistory() ?? []).map(\.partner)), partners, "still known afterwards")
+        }
+    }
+
     func testEndingTwiceAndJoiningAgainNeverTouchTheFirstFile() throws {
         try addReceivedPhoto(words: "First words")
         try remove()
@@ -302,6 +376,33 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         }
         try context.save()
         return photo
+    }
+
+    private func addDaily() throws {
+        let context: ModelContext = container.mainContext
+        let couple: String = SyncModelCoding.coupleCircleID
+        let draft: Data = try XCTUnwrap(LibraryDecisions.encode("Own half reply"))
+        let rows: [any PersistentModel] = [
+            DailyMoment(id: "d-me", circleID: couple, createdAt: t0, remarkText: "SECRET own post that stays"),
+            DailyMoment(id: "d-blank", circleID: couple, authorAccountID: "", createdAt: t0, remarkText: "SECRET nobody's post"),
+            DailyMoment(id: "d-partner", circleID: couple, authorAccountID: partner, createdAt: t0, remarkText: "SECRET post"),
+            DailyMoment(id: "d-group", circleID: "g1", authorAccountID: partner, createdAt: t0, remarkText: "SECRET in a group"),
+            DailyReply(id: "r-partner", dailyMomentID: "d-me", authorAccountID: partner, text: "SECRET reply", createdAt: t0),
+            DailyReply(id: "r-me", dailyMomentID: "d-me", parentReplyID: "r-partner", text: "SECRET reply that stays", createdAt: t0),
+            DailyReply(id: "r-theirs", dailyMomentID: "d-partner", text: "Own reply to them", createdAt: t0),
+            DailyReply(id: "r-group", dailyMomentID: "d-group", authorAccountID: partner, text: "SECRET group reply", createdAt: t0),
+            DailyReaction(dailyMomentID: "d-me"),
+            DailyReaction(dailyMomentID: "d-me", accountID: partner),
+            DailyReaction(dailyMomentID: "d-partner"),
+            DailyReaction(dailyMomentID: "d-group", accountID: partner),
+            LocalDecision(key: DailyReplyDraftKeeper.key(momentID: "d-partner"), value: draft)
+        ]
+        rows.forEach { context.insert($0) }
+        try context.save()
+    }
+
+    private func ids<Model: PersistentModel>(_ type: Model.Type, _ id: KeyPath<Model, String>) throws -> [String] {
+        try ModelContext(container).fetch(FetchDescriptor<Model>()).map { $0[keyPath: id] }.sorted()
     }
 
     private func partnerController() throws -> (SharingController, SyncStateStore) {

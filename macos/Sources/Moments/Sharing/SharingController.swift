@@ -970,7 +970,8 @@ final class SharingController {
     private func noteShareEnded() {
         guard settings.role != nil else { return }
         // Somebody joined, and it was never known who: nobody gets it again.
-        let partner: String? = settings.partnerAccountID.map { Self.accountMark(of: $0) }
+        let named: String? = settings.partnerAccountID ?? (settings.role == .participant ? settings.zoneOwnerName : nil)
+        let partner: String? = named.map { Self.accountMark(of: $0) }
             ?? (settings.joinedParticipantIDs?.isEmpty == false ? ShareHistory.unknownPartner : nil)
         guard let partner else { return }
         let whole: ShareHistory = (try? wholeShareHistory()) ?? ownShareHistory
@@ -1544,6 +1545,7 @@ final class SharingController {
         case .none:
             phase = .notShared
             sharedTripIDs = []
+            removeDailyLeftBehind(store)
             if rebuildWhenNone {
                 try await rebuildEngines(folder: store.folder)
             }
@@ -2592,6 +2594,8 @@ final class SharingController {
         }
         sync = CloudSyncEngine.Status()
         var receivedStays: Bool = !removingReceived && settings.receivedStays == true
+        // Who it was, before the things that say so go.
+        noteShareEnded()
         let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: removingReceived) {
             receivedStays = true
             noteFailure($0)
@@ -2600,7 +2604,6 @@ final class SharingController {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
         invalidateTranslationsForReset()
-        noteShareEnded()
         settings = SyncStateStore.Settings(receivedStays: receivedStays ? true : nil)
         do {
             try settingsStore?.saveSettings(settings)
@@ -3818,6 +3821,7 @@ final class SharingController {
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
         var problem: (any Error)?
+        noteShareEnded()
         let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: true) {
             problem = $0
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: $0)
@@ -3827,7 +3831,6 @@ final class SharingController {
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
-        noteShareEnded()
         if let problem {
             settings = SyncStateStore.Settings(receivedStays: true)
             phase = .notShared
@@ -3852,6 +3855,19 @@ final class SharingController {
         guard let store = settingsStore else { return }
         try store.saveSettings(settings)
         try await rebuildEngines(folder: store.folder)
+    }
+
+    /// A share left before the app took the other person's Daily posts away
+    /// then. Only once it is written down who it was (``ShareHistory``), as
+    /// the posts may be the last thing that says so.
+    private func removeDailyLeftBehind(_ store: SyncStateStore) {
+        guard let modelContainer, settings.role == nil, DailyOfAnEndedShare.onlyEverJoined(accountFolder: store.folder),
+              store.loadShareHistory()?.isEmpty == false else { return }
+        do {
+            try DailyOfAnEndedShare.removeLeftBehind(in: modelContainer)
+        } catch {
+            MomentsLog.error(.sharing, "daily-left-behind-stays", error: error)
+        }
     }
 
     /// Photos that came from the other person's share, the trips that held
@@ -4087,6 +4103,8 @@ final class SharingController {
             }
         }
 
+        let removedPosts: Set<String> = try DailyOfAnEndedShare.remove(in: context, keeping: &keptWords)
+
         // V14 voice memories (18th table): remove partner-authored rows and
         // orphans on removed photos, delete their cached .m4a files, and keep
         // 100% of this person's own surviving voice rows and Own/ audio files.
@@ -4147,6 +4165,7 @@ final class SharingController {
         for mediaID in removedMediaIDs {
             previews?.remove(mediaID: mediaID)
         }
+        CircleSharingManager.removePreviews(ofPurged: removedPosts, in: modelContainer, from: previews)
         if let voiceAudioRoot, !removedVoiceIDs.isEmpty {
             // Only deleted rows (partner rows + orphans on removed partner photos) are
             // in `removedVoiceIDs`; surviving own voice rows and their Own/ files stay intact.

@@ -510,7 +510,7 @@ final class CircleSharingManager {
     /// so joining the circle again can't bring a picture that this removes.
     /// A daily picture's name comes from its moment's id: a picture whose id
     /// still has a row stays, and so do all when the library can't be read.
-    private static func removePreviews(ofPurged momentIDs: Set<String>, in container: ModelContainer, from previews: SharedPreviewFiles?) {
+    static func removePreviews(ofPurged momentIDs: Set<String>, in container: ModelContainer, from previews: SharedPreviewFiles?) {
         guard let previews, !momentIDs.isEmpty else { return }
         do {
             let kept = Set(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.id))
