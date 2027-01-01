@@ -11,7 +11,7 @@ public enum LibraryAccount {
         case maySync
         /// It is this account's, which was not written down yet (``set(accountID:root:)``).
         case adopt
-        /// Nothing is in it: it is this account's from now on (``move(to:root:)``).
+        /// Nothing is in it: it is this account's from now on (``takeOver(accountID:root:)``).
         case takeOver
         case anothersLibrary
     }
@@ -44,11 +44,22 @@ public enum LibraryAccount {
         try keep(name(accountID, root: root), root: root)
     }
 
+    /// The person goes on with this library in another account. That account
+    /// may have shared it earlier: the folder says so to
+    /// ``SyncStateStore/formerPartner(among:fileManager:)`` when its settings are gone.
+    public static func move(to accountID: String, root: URL) throws {
+        let folder: URL = SyncStateStore.accountFolder(root: root, accountID: accountID)
+        if !SyncStateStore.isInNoShare(accountFolder: folder) {
+            _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant))
+        }
+        try takeOver(accountID: accountID, root: root)
+    }
+
     /// From here on the library is this account's. What the account last synced
     /// on this Mac was another library: read as this one's progress, it would
     /// take things out of this library or out of iCloud. So it goes first, and
     /// a stop in the middle leaves the library where it was.
-    public static func move(to accountID: String, root: URL) throws {
+    public static func takeOver(accountID: String, root: URL) throws {
         try SyncStateStore.forgetProgress(accountFolder: SyncStateStore.accountFolder(root: root, accountID: accountID))
         try set(accountID: accountID, root: root)
     }

@@ -61,7 +61,8 @@ final class SharingController {
     /// in now, so syncing rests.
     private(set) var libraryOfAnother: LibraryOfAnotherAccount?
     /// Mac: how often iCloud said that the account may have changed, and how
-    /// many of these a later answer settled. Until it did, no engine starts.
+    /// many of these a later answer settled. Until it did, no engine starts
+    /// and no pass runs: both would work on whichever iCloud is there now.
     @ObservationIgnored private var accountChanges = 0
     @ObservationIgnored private var settledAccountChanges = 0
     /// Mac: an engine said that its account is no longer signed in.
@@ -1227,6 +1228,7 @@ final class SharingController {
             return false
         }
 
+        let wasOpen: Bool = accountMayHaveChanged
         if case .couldNotTell = answer {
             // Somebody else may be signed in: what belongs to the account
             // that is gone waits for an answer.
@@ -1235,6 +1237,12 @@ final class SharingController {
             settledAccountChanges = changesSeen
         }
         accountIsGone = false
+        // The same account after all: what had to wait goes on.
+        if wasOpen, !accountMayHaveChanged, !activeEngines.isEmpty, let store = settingsStore,
+           let account = accounts?.currentAccountID, answer == .signedIn(account) {
+            try? await rebuildEngines(folder: store.folder)
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+        }
         if answer == .signedOut {
             do {
                 if !enforcesSingleAccount { try LibraryAccount.keepLast(root: root) }
@@ -1402,7 +1410,7 @@ final class SharingController {
             case .adopt:
                 try LibraryAccount.set(accountID: accountID, root: root)
             case .takeOver:
-                try LibraryAccount.move(to: accountID, root: root)
+                try LibraryAccount.takeOver(accountID: accountID, root: root)
             case .anothersLibrary:
                 if accounts != nil || !activeEngines.isEmpty { await dropAccount() }
                 if libraryOfAnother?.signedIn != accountID { libraryOfAnother = .init(signedIn: accountID) }
@@ -3095,7 +3103,7 @@ final class SharingController {
             // As participant this account would lose hold of a share of its
             // own while others still read it. Another device may have made or
             // ended one, so iCloud is asked first.
-            if settingsStore == nil || accountMayHaveChanged { await refreshAccountAfterAccept() }
+            for _ in 0..<2 where settingsStore == nil || accountMayHaveChanged { await refreshAccountAfterAccept() }
             guard !accountMayHaveChanged else { throw SharingError.notReady }
             guard let account = accounts?.currentAccountID, let store = settingsStore else {
                 if libraryOfAnother != nil {
@@ -3394,7 +3402,7 @@ final class SharingController {
     }
 
     private func makeCircleSharingContext() -> CircleSharingContext? {
-        guard !lockedForAccountSwitch, let modelContainer, let store = settingsStore, let accounts else { return nil }
+        guard !lockedForAccountSwitch, !accountMayHaveChanged, let modelContainer, let store = settingsStore, let accounts else { return nil }
         let circleCloud: any CircleSharingCloud
         #if DEBUG
         if let override = testCircleCloud { circleCloud = override }
@@ -4269,7 +4277,7 @@ final class SharingController {
         }
 
         await stopEnginesPreservingDiskState()
-        guard !lockedForAccountSwitch else {
+        guard !lockedForAccountSwitch, !accountMayHaveChanged else {
             ownZoneKey = nil
             ownPreviewTransport = nil
             return
@@ -4429,7 +4437,7 @@ final class SharingController {
         runningSync = Task {
             await previous?.value
             await self.registerZones(of: enginesToStart, on: board)
-            for eng in enginesToStart {
+            for eng in enginesToStart where !self.accountMayHaveChanged {
                 await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true, on: board)
             }
         }
@@ -4783,13 +4791,14 @@ final class SharingController {
 
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
         guard privateEngine === source || sharedEngine === source else { return }
-        accountChanges += 1
-        if forgotten, !enforcesSingleAccount { accountIsGone = true }
         invalidateInboxVerification()
         guard forgotten else {
+            // An engine that starts anew says so about the account just read.
             requestAccountCheck(.fetchUserID)
             return
         }
+        accountChanges += 1
+        if !enforcesSingleAccount { accountIsGone = true }
         let otherPrivate = privateEngine === source ? nil : privateEngine
         let otherShared = sharedEngine === source ? nil : sharedEngine
         privateEngine = nil
@@ -4881,7 +4890,7 @@ final class SharingController {
     /// (Sync now). Returns false when there is no active engine to sync with.
     @discardableResult
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
-        guard !lockedForAccountSwitch, settings.receivedStays != true else { return false }
+        guard !lockedForAccountSwitch, !accountMayHaveChanged, settings.receivedStays != true else { return false }
         let capturedPrivate = privateEngine
         let capturedShared = sharedEngine
         guard capturedPrivate != nil || capturedShared != nil else { return false }
@@ -4899,7 +4908,7 @@ final class SharingController {
             if seconds > 0 { try? await Task.sleep(until: deadline, clock: .continuous) }
             if !Task.isCancelled { self.reconcileDeadline = nil }
             guard !Task.isCancelled,
-                  !self.lockedForAccountSwitch,
+                  !self.lockedForAccountSwitch, !self.accountMayHaveChanged,
                   self.privateEngine === capturedPrivate,
                   self.sharedEngine === capturedShared else { return }
             let changes = self.unsyncedChanges
@@ -4962,6 +4971,7 @@ final class SharingController {
             let board = self.placeBoard
             let pass = Task {
                 await previous?.value
+                guard !self.accountMayHaveChanged else { return }
                 var ranAny = false
                 // With a board, the own zone is read before the shared zone sends.
                 board?.beginPass()
@@ -5642,6 +5652,9 @@ extension SharingController {
             changesSeen: accountChanges
         )
     }
+
+    /// As when iCloud says that something about the account changed.
+    func testNoteAccountMayHaveChanged() { accountChanges += 1 }
 
     /// As when an engine says so.
     func testNoteAccountGone() {

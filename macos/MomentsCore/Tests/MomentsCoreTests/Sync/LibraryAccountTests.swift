@@ -88,6 +88,21 @@ struct LibraryAccountTests {
         }
     }
 
+    /// Nothing would tell a fresh engine that the share is gone.
+    @Test("After a move, the account's share is read from iCloud again")
+    func moveForgetsTheShare() throws {
+        for (role, received) in [(SyncStateStore.Role.owner, false), (.participant, true)] {
+            try inRoot { root in
+                try store("b", root).saveSettings(.init(partnerAccountID: "p", role: role, zoneOwnerName: "p"))
+                for _ in 0..<2 {
+                    try LibraryAccount.move(to: "b", root: root)
+                    #expect(try store("b", root).loadSettings() == .init(receivedStays: received ? true : nil))
+                    #expect(try store("b", root).formerPartner(among: []) == ShareHistory.unknownPartner)
+                }
+            }
+        }
+    }
+
     @Test("What can't be read is not missing")
     func damaged() throws {
         try inRoot { root in

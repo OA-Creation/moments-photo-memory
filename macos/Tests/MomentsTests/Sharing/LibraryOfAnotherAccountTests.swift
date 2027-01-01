@@ -104,6 +104,36 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
         XCTAssertEqual(Set(started), [folder("_first").lastPathComponent])
     }
 
+    /// Only a message that something changed: the engines stay, but nothing
+    /// runs until iCloud says who is signed in.
+    func testNothingRunsWhileItIsOpenWhoIsSignedIn() async throws {
+        try write()
+        let store = try SyncStateStore(folder: folder("_first"))
+        let accounts = SyncAccountMap(currentAccountID: "_first", partnerAccountID: nil)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(
+                space: .own, zoneID: CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName),
+                stateFolder: SyncStateStore.engineFolder(accountFolder: store.folder, space: .own),
+                phonePushOnly: false, recordNameKey: Data(repeating: 1, count: 32)
+            )],
+            accounts: accounts, previews: SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory))
+        )
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "_first", settingsStore: store, ownZoneKey: Data(repeating: 1, count: 32), privateEngine: engine
+        )
+        controller.testOnRebuildEngines = { [weak self] (folder: URL) in self?.started.append(folder.lastPathComponent) }
+        controller.testNoteAccountMayHaveChanged()
+        XCTAssertFalse(controller.scheduleSync(after: 0, readZone: true))
+        await controller.testApplyAccountAnswer(.couldNotTell(.offline), root: root)
+        XCTAssertFalse(controller.scheduleSync(after: 0, readZone: true))
+        XCTAssertEqual(started, [])
+        await controller.testApplyAccountAnswer(.signedIn("_first"), root: root)
+        XCTAssertEqual(started, [folder("_first").lastPathComponent], "what had to wait goes on")
+        XCTAssertEqual(controller.testCurrentAccountID, "_first")
+    }
+
     func testThePersonGoesOnWithTheNewAccount() async throws {
         try write()
         let controller = try await launch()

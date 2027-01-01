@@ -648,11 +648,17 @@ public final class SyncStateStore {
 
     /// Forgets how far the engines of one account got, as on a device where
     /// that account never synced. The engines' own state goes first, so that
-    /// none goes on from there after a stop in the middle. Settings and which
-    /// shares there were stay.
+    /// none goes on from there after a stop in the middle. Which share it is
+    /// in now is read from iCloud again; what an earlier one brought goes, as
+    /// after any share that is over (``Settings/receivedStays``).
     static func forgetProgress(accountFolder: URL) throws {
         let files = FileManager.default
         guard files.fileExists(atPath: accountFolder.path) else { return }
+        if !isInNoShare(accountFolder: accountFolder) {
+            let store = try SyncStateStore(folder: accountFolder)
+            let received: Bool = store.loadSettings().role != .owner
+            try store.saveSettings(Settings(receivedStays: received ? true : nil))
+        }
         let engines: [URL] = [Role.owner, .participant].map { engineFolder(accountFolder: accountFolder, role: $0) }
             + [SyncSpace.shared, .own, .ownPreviews].map { engineFolder(accountFolder: accountFolder, space: $0) }
         for folder in [accountFolder] + engines where files.fileExists(atPath: folder.path) {
