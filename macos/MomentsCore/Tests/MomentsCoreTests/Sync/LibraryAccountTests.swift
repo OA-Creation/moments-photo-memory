@@ -25,7 +25,7 @@ struct LibraryAccountTests {
             try LibraryAccount.set(accountID: "a", root: root)
             #expect(try ask("a", root) == .maySync)
             #expect(try ask("b", root) == .anothersLibrary)
-            #expect(try ask("b", root, empty: true) == .adopt)
+            #expect(try ask("b", root, empty: true) == .takeOver)
             // A folder of its own says nothing any more.
             _ = try store("b", root)
             #expect(try ask("b", root) == .anothersLibrary)
@@ -43,8 +43,48 @@ struct LibraryAccountTests {
             #expect(try ask("b", root) == .anothersLibrary, "signed out, then somebody else")
             _ = try store("b", root)
             try OwnLibrary.setPerson(accountID: "a", root: root)
-            #expect(try ask("a", root) == .adopt)
+            // Signed out: the person is forgotten, not whose library it is.
+            try LibraryAccount.keepLast(root: root)
+            try OwnLibrary.forgetPerson(root: root)
             #expect(try ask("b", root) == .anothersLibrary)
+            #expect(try ask("a", root) == .maySync)
+        }
+    }
+
+    @Test("Signed out before the update: the account that synced last")
+    func lastOfSeveral() throws {
+        try inRoot { root in
+            for (account, time) in [("a", 2_000.0), ("b", 1_000.0)] {
+                let folder = try store(account, root).folder
+                let file: URL = folder.appendingPathComponent("settings.json")
+                try Data("{}".utf8).write(to: file)
+                for url in [file, folder.appendingPathComponent("bases")] where FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: url.path)
+                }
+            }
+            #expect(try ask("b", root) == .anothersLibrary)
+            #expect(try ask("c", root) == .anothersLibrary)
+            #expect(try ask("a", root) == .adopt)
+        }
+    }
+
+    @Test("A move forgets what the account last synced here, and keeps its settings")
+    func moveForgets() throws {
+        try inRoot { root in
+            try LibraryAccount.set(accountID: "a", root: root)
+            let account = try store("b", root)
+            try account.saveSettings(.init(scope: .selectedTrips(["trip"])))
+            let own: URL = SyncStateStore.engineFolder(accountFolder: account.folder, space: .own)
+            let engine = try SyncStateStore(folder: own)
+            try engine.saveEngineState(Data("x".utf8), for: .privateDatabase)
+            try OwnLibrary.noteRead(in: own)
+            try LibraryAccount.move(to: "b", root: root)
+            #expect(try ask("b", root) == .maySync)
+            #expect(try store("b", root).loadSettings().scope == .selectedTrips(["trip"]))
+            let opened = try SyncStateStore(folder: own)
+            #expect(opened.engineState(for: .privateDatabase) == nil)
+            #expect(!opened.isCatchingUpAfterRestore)
+            #expect(!FileManager.default.fileExists(atPath: own.appendingPathComponent(OwnLibrary.readFileName).path))
         }
     }
 

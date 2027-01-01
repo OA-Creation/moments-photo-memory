@@ -18,6 +18,10 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
         root = FileManager.default.temporaryDirectory
             .appending(path: "LibraryOfAnotherAccountTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         container = try MomentsPersistence.makeContainer(inMemory: true)
+        // As the app does with every new library.
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        LibraryDecisions().configure(container: container, importingFrom: defaults)
     }
 
     override func tearDown() {
@@ -38,6 +42,7 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
         let controller = SharingController(phonePushOnly: false)
         controller.testConfigureAccountSwitchState(container: container, accountID: "_first", settingsStore: store)
         controller.testOnRebuildEngines = { [weak self] (folder: URL) in self?.started.append(folder.lastPathComponent) }
+        controller.testRoleDiscoverySnapshot = { (account: String) in ShareRoleDiscovery.Snapshot(currentAccountID: account) }
         controller.testCircleZoneSnapshot = { (account: String) in
             ShareRoleDiscovery.Snapshot(
                 currentAccountID: account, privateZones: zones.map { ShareRoleDiscovery.PrivateZone(zoneName: $0, hasShare: false) }, sharedZones: []
@@ -78,6 +83,25 @@ final class LibraryOfAnotherAccountTests: XCTestCase {
             started = []
         }
         XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<Memory>()).map(\.text), ["Mine"])
+    }
+
+    /// The account changed while iCloud can't say to whom: nothing of the
+    /// earlier account starts again before it does.
+    func testAChangeWithoutAnAnswerLetsGoOfTheEarlierAccount() async throws {
+        try write()
+        let controller = try await launch()
+        controller.testNoteAccountGone()
+        await controller.testApplyAccountAnswer(.couldNotTell(.offline), root: root)
+        XCTAssertEqual(controller.phase, .checking)
+        XCTAssertEqual(controller.accountProblem, .offline)
+        XCTAssertNil(controller.testCurrentAccountID)
+        XCTAssertFalse(controller.testHasSettingsStore)
+        XCTAssertEqual(started, [])
+        await controller.testApplyAccountAnswer(.signedIn("_second"), root: root)
+        XCTAssertEqual(controller.libraryOfAnother?.signedIn, "_second")
+        XCTAssertEqual(started, [])
+        await controller.testApplyAccountAnswer(.signedIn("_first"), root: root)
+        XCTAssertEqual(Set(started), [folder("_first").lastPathComponent])
     }
 
     func testThePersonGoesOnWithTheNewAccount() async throws {

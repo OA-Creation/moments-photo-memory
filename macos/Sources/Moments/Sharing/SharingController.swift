@@ -60,6 +60,13 @@ final class SharingController {
     /// Mac: the library belongs to another Apple Account than the one signed
     /// in now, so syncing rests.
     private(set) var libraryOfAnother: LibraryOfAnotherAccount?
+    /// Mac: how often iCloud said that the account may have changed, and how
+    /// many of these a later answer settled. Until it did, no engine starts.
+    @ObservationIgnored private var accountChanges = 0
+    @ObservationIgnored private var settledAccountChanges = 0
+    /// Mac: an engine said that its account is no longer signed in.
+    @ObservationIgnored private var accountIsGone = false
+    private var accountMayHaveChanged: Bool { !enforcesSingleAccount && accountChanges != settledAccountChanges }
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page consumes it once and replaces any prior pending selection.
     private(set) var preselectedTripIDs: Set<String> = []
@@ -1161,7 +1168,10 @@ final class SharingController {
         let accountInUse = accounts?.currentAccountID
         let hasRole = settings.role != nil
         let engineRunning = activeShareEngine != nil
-        let fetchUserID = SharingAccountCheck.shouldFetchUserRecordID(
+        // The Mac keeps its library when the account changes, so it never
+        // takes for granted that the account is still the same.
+        let changesSeen: Int = accountChanges
+        let fetchUserID = !enforcesSingleAccount || SharingAccountCheck.shouldFetchUserRecordID(
             depth: depth,
             accountInUse: accountInUse,
             hasRole: hasRole,
@@ -1196,7 +1206,8 @@ final class SharingController {
             depth: depth,
             readZoneIfKept: readZoneIfKept,
             allowWhilePaused: allowWhilePaused,
-            root: root
+            root: root,
+            changesSeen: changesSeen
         )
     }
 
@@ -1206,7 +1217,8 @@ final class SharingController {
         depth: SharingAccountCheckQueue.Depth,
         readZoneIfKept: Bool,
         allowWhilePaused: Bool,
-        root: URL
+        root: URL,
+        changesSeen: Int
     ) async -> Bool {
         if lockedForAccountSwitch {
             if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
@@ -1215,7 +1227,22 @@ final class SharingController {
             return false
         }
 
-        if answer == .signedOut { noteOwnPerson(nil, root: root) }
+        if case .couldNotTell = answer {
+            // Somebody else may be signed in: what belongs to the account
+            // that is gone waits for an answer.
+            if accountIsGone { await dropAccount() }
+        } else {
+            settledAccountChanges = changesSeen
+        }
+        accountIsGone = false
+        if answer == .signedOut {
+            do {
+                if !enforcesSingleAccount { try LibraryAccount.keepLast(root: root) }
+                noteOwnPerson(nil, root: root)
+            } catch {
+                MomentsLog.error(.sharing, "library-account-not-kept", error: error)
+            }
+        }
         if let another = libraryOfAnother, answer != .signedIn(another.signedIn) { libraryOfAnother = nil }
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
@@ -1374,6 +1401,8 @@ final class SharingController {
                 break
             case .adopt:
                 try LibraryAccount.set(accountID: accountID, root: root)
+            case .takeOver:
+                try LibraryAccount.move(to: accountID, root: root)
             case .anothersLibrary:
                 if accounts != nil || !activeEngines.isEmpty { await dropAccount() }
                 if libraryOfAnother?.signedIn != accountID { libraryOfAnother = .init(signedIn: accountID) }
@@ -1402,6 +1431,8 @@ final class SharingController {
     private func libraryMayMove(to accountID: String, root: URL) async -> Bool {
         guard (try? LibraryOfAnotherAccount.hasGroups(modelContainer)) == false,
               let found = try? await circleZoneSnapshot(accountID: accountID) else { return false }
+        // The list is of whoever is signed in by now.
+        if let cloud, (try? await cloud.userRecordID().recordName) != accountID { return false }
         let zones: [String] = found.privateZones.map(\.zoneName) + found.sharedZones.map(\.zoneName)
         return LibraryAccount.mayMove(to: accountID, root: root, zones: zones)
     }
@@ -1424,7 +1455,7 @@ final class SharingController {
             return
         }
         do {
-            try LibraryAccount.set(accountID: another.signedIn, root: root)
+            try LibraryAccount.move(to: another.signedIn, root: root)
         } catch {
             MomentsLog.error(.sharing, "library-account-not-kept", error: error)
         }
@@ -3064,7 +3095,8 @@ final class SharingController {
             // As participant this account would lose hold of a share of its
             // own while others still read it. Another device may have made or
             // ended one, so iCloud is asked first.
-            if settingsStore == nil { await refreshAccountAfterAccept() }
+            if settingsStore == nil || accountMayHaveChanged { await refreshAccountAfterAccept() }
+            guard !accountMayHaveChanged else { throw SharingError.notReady }
             guard let account = accounts?.currentAccountID, let store = settingsStore else {
                 if libraryOfAnother != nil {
                     joining = .failed(String(localized: "Apple Account changed", table: "Settings"))
@@ -4173,6 +4205,7 @@ final class SharingController {
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
         guard !lockedForAccountSwitch else { return }
+        guard !accountMayHaveChanged else { return await stopEnginesPreservingDiskState() }
         // With no role left, the other person's chapters still here would
         // count as this person's and enter the own zone: nothing syncs until
         // they are gone (`removeReceivedLeftBehind`).
@@ -4741,6 +4774,7 @@ final class SharingController {
             forName: .CKAccountChanged, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.accountChanges += 1
                 self?.invalidateInboxVerification()
                 self?.requestAccountCheck(.fetchUserID)
             }
@@ -4749,6 +4783,8 @@ final class SharingController {
 
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
         guard privateEngine === source || sharedEngine === source else { return }
+        accountChanges += 1
+        if forgotten, !enforcesSingleAccount { accountIsGone = true }
         invalidateInboxVerification()
         guard forgotten else {
             requestAccountCheck(.fetchUserID)
@@ -4810,7 +4846,7 @@ final class SharingController {
                     if self.sync.trouble == .offline || self.ownSync.trouble == .offline || !self.activeEngines.isEmpty {
                         self.scheduleSync(after: 2, readZone: true)
                     }
-                    if self.phase == .checking, self.accountProblem == .offline {
+                    if self.accountMayHaveChanged || (self.phase == .checking && self.accountProblem == .offline) {
                         self.requestAccountCheck(.fetchUserID)
                     }
                 }
@@ -5602,8 +5638,15 @@ extension SharingController {
             depth: .fetchUserID,
             readZoneIfKept: readZoneIfKept,
             allowWhilePaused: true,
-            root: root
+            root: root,
+            changesSeen: accountChanges
         )
+    }
+
+    /// As when an engine says so.
+    func testNoteAccountGone() {
+        accountChanges += 1
+        accountIsGone = true
     }
 
     func testUseLibraryWithThisAccount(root: URL) async { await useLibraryWithThisAccount(root: root) }
