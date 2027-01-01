@@ -144,10 +144,12 @@ final class FriendWordsFieldTests: XCTestCase {
         XCTAssertEqual(writing.editor?.text, "nihao")
     }
 
-    /// The system's grey words come as marked text, too, and would be sent.
+    /// The system's grey words and results of sums come as marked text, too,
+    /// and would be sent.
     func testTheSystemPredictsNothingInThisField() async throws {
         let (_, _, field) = try await open()
         XCTAssertEqual(field.inlinePredictionType, .no)
+        XCTAssertEqual(field.mathExpressionCompletionType, .no)
     }
 
     /// The field is taken off the screen first, and is asked too late.

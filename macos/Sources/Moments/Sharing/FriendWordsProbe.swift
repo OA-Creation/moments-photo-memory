@@ -61,6 +61,7 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
         guard let editor, let field = found() else { return nil }
         // SwiftUI may set the field up again.
         if field.inlinePredictionType != .no { field.inlinePredictionType = .no }
+        if field.mathExpressionCompletionType != .no { field.mathExpressionCompletionType = .no }
         let now: String = Self.text(of: field)
         // Without the letters being composed: of those the binding may know
         // nothing.
@@ -165,6 +166,7 @@ final class FriendWordsProbeView: FriendWordsBaseView, FriendWordsScreen {
         Self.owners.setObject(self, forKey: field)
         isMatched = false
         field.inlinePredictionType = .no
+        field.mathExpressionCompletionType = .no
         #if os(iOS)
         // The keyboard may be up already.
         if field.isFirstResponder { field.reloadInputViews() }
