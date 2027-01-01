@@ -151,6 +151,25 @@ final class ShareHistoryMarksTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<MediaItem>()), 4, "nothing leaves the library")
     }
 
+    /// What was worked out for one partner is not sent once another is in, or
+    /// another device says that the share with them is over: saves wait for a
+    /// new look (`OwnerScopeDecisionTests`).
+    func testWhatIsQueuedWaitsWhenThePartnerChanges() throws {
+        let container = try library()
+        let (controller, _) = try self.controller(container, settings: .init(partnerAccountID: "_first", role: .owner))
+        controller.testNotePartnerAccepted("_first")
+        let forFirst = try XCTUnwrap(controller.testOwnerScopeCheck())
+        XCTAssertTrue(forFirst())
+        controller.testNotePartnerAccepted("_second")
+        XCTAssertFalse(forFirst())
+        let forSecond = try XCTUnwrap(controller.testOwnerScopeCheck())
+        XCTAssertTrue(forSecond())
+        ShareHistoryMarks.noteWrite()
+        XCTAssertFalse(forSecond())
+        XCTAssertTrue(ShareHistoryMarks.noteSaved())
+        XCTAssertFalse(ShareHistoryMarks.noteSaved())
+    }
+
     func testAnotherPartnerGetsOnlyWhatIsNewAndTheSameOneEverything() async throws {
         for phone in [false, true] {
             let container = try library()

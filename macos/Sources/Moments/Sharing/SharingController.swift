@@ -321,7 +321,9 @@ final class SharingController {
         guard settings.role == .owner, !phonePushOnly else { return nil }
         let clock = ownerScopeClock
         let version = clock.withLock { $0.undelivered == 0 ? $0.version : nil }
-        return { clock.withLock { $0.version == version } }
+        // Who is in the share may come from this person's other devices.
+        let history: UInt64 = ShareHistoryMarks.writeCount
+        return { clock.withLock { $0.version == version } && ShareHistoryMarks.writeCount == history }
     }
     // didSave lists rows, not fields. Compare the same links and ownership
     // used by the resolver and encoder, including unselected photos, without
@@ -933,7 +935,10 @@ final class SharingController {
         // The settings still name a partner who left by themselves.
         let partner: String? = settings.role == nil || phase == .invited ? nil
             : settings.partnerAccountID.map { Self.accountMark(of: $0) }.flatMap { ownShareHistory.hasEnded($0) ? nil : $0 }
-        shareHistoryGate.update(partner: partner, entries: ownShareHistory.entries)
+        guard shareHistoryGate.update(partner: partner, entries: ownShareHistory.entries), settings.role == .owner else { return }
+        // What may go in was worked out for who was in the share before.
+        ownerScopeClock.withLock { $0.version &+= 1 }
+        lookForWhatMayGoAgain()
     }
 
     /// Writes `entries` down beside the settings and in the library, which
@@ -5892,6 +5897,7 @@ extension SharingController {
         loadShareHistory(of: settingsStore)
     }
     func testNotePartnerJoined() { notePartnerJoined() }
+    func testOwnerScopeCheck() -> (@Sendable () -> Bool)? { ownerScopeCheck() }
     func testNotePartnerAccepted(_ id: String?) { notePartnerAccepted(id, wasInvited: false) }
     func testRefreshOwnerShare() async throws {
         try await refreshOwnerShare()

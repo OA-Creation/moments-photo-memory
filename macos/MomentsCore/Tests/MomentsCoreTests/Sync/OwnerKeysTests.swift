@@ -94,6 +94,36 @@ final class OwnerKeysTests: XCTestCase {
         XCTAssertNotNil(device.local.record(for: SyncRecordKey(.mediaItem, "theirs")))
     }
 
+    /// Nothing was queued: the look through the library and an edit don't
+    /// bring in what the scope left out. Both ways the app reconciles.
+    func testNothingElseBringsThemIn() throws {
+        for snapshot in [true, false] {
+            let server = InMemorySyncServer()
+            let folder: URL = F.temporaryFolder()
+            addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+            let records: [SyncRecord] = library()
+            let device = try SimulatedDevice(
+                account: F.ownerAccount, partner: F.partnerAccount, server: server, database: .privateDatabase, records: records, stateFolder: folder
+            )
+            for _ in 0..<2 {
+                let scope: Set<SyncRecordKey> = keys(records)
+                if snapshot {
+                    device.coordinator.reconcileSharedSnapshot(records, keys: scope, memoryChanges: nil)
+                } else {
+                    device.coordinator.updateSharedKeys(scope)
+                    device.coordinator.reconcile(localRecords: records)
+                }
+                device.driver.send()
+                for key in theirs { device.coordinator.localRecordChanged(key) }
+                device.driver.send()
+            }
+            for record in records where theirs.contains(record.key) {
+                XCTAssertNil(server.record(type: record.type, recordName: SyncRecordName.make(type: record.type, id: record.id)), "\(record.key) snapshot \(snapshot)")
+            }
+            XCTAssertNotNil(server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "mine")))
+        }
+    }
+
     func testAnEarlierAccountOnThisDeviceIsKnown() throws {
         let root: URL = F.temporaryFolder()
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }

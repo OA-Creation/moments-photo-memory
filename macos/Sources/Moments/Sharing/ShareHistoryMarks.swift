@@ -17,7 +17,15 @@ enum ShareHistoryMarks {
     /// are saved: only then other contexts see them.
     static var writeCount: UInt64 { writes.withLock { $0.count } }
     static func noteWrite() { writes.withLock { $0 = ($0.count &+ 1, true) } }
-    static func noteSaved() { writes.withLock { if $0.unsaved { $0 = ($0.count &+ 1, false) } } }
+    /// True when there were some.
+    @discardableResult
+    static func noteSaved() -> Bool {
+        writes.withLock {
+            guard $0.unsaved else { return false }
+            $0 = ($0.count &+ 1, false)
+            return true
+        }
+    }
 
     /// Throws when the library can't be read: that is not an empty list.
     static func entries(in context: ModelContext) throws -> Set<ShareHistory.Entry> {
@@ -102,11 +110,15 @@ final class ShareHistoryGate: @unchecked Sendable {
     /// Entries another context saved are seen after this long at the latest.
     private static let freshFor: Duration = .seconds(5)
 
-    /// Nil `partner`: nobody has joined, or it is not known who.
-    func update(partner: String?, entries: Set<ShareHistory.Entry>) {
+    /// Nil `partner`: nobody has joined, or it is not known who. True when
+    /// that is somebody else than before.
+    @discardableResult
+    func update(partner: String?, entries: Set<ShareHistory.Entry>) -> Bool {
         state.withLock {
+            let isNew: Bool = $0.partner != partner
             $0.partner = partner
             $0.ownEntries = entries
+            return isNew
         }
     }
 
