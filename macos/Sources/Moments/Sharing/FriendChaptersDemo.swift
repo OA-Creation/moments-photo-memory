@@ -30,9 +30,16 @@ enum FriendChaptersDemo {
         case oldSystem
     }
 
-    static let launchArgument = "-MomentsFriendDemo"
+    nonisolated static let launchArgument = "-MomentsFriendDemo"
     /// `-MomentsFriendDemoLink <link>`: as if the system had handed it over.
     static let linkArgument = "-MomentsFriendDemoLink"
+
+    /// The made-up chapters have a made-up today as well. Otherwise their days
+    /// gain a year, as in "Dec 29, 2026", once that year is over.
+    nonisolated static let today: Date? = {
+        let arguments: [String] = ProcessInfo.processInfo.arguments
+        return arguments.contains("-MomentsUITesting") && arguments.contains(launchArgument) ? day(29) : nil
+    }()
 
     static func startIfAsked(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         guard arguments.contains("-MomentsUITesting"), let state = value(after: launchArgument, in: arguments).flatMap(State.init) else { return }
@@ -144,7 +151,7 @@ enum FriendChaptersDemo {
     }
 
     /// Of December, as in the mock-ups.
-    private static func day(_ day: Int) -> Date {
+    nonisolated static func day(_ day: Int) -> Date {
         Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) ?? .now
     }
 

@@ -9,7 +9,7 @@ extension FriendWords {
     static var saveAsText: String { String(localized: "Save as text…", table: "Friends") }
 
     /// "Dec 29". The year only if it isn't this one.
-    static func written(_ date: Date, now: Date = Date()) -> String {
+    static func written(_ date: Date, now: Date = FriendWords.now) -> String {
         let isThisYear: Bool = Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
         return date.formatted(isThisYear ? .dateTime.month(.abbreviated).day() : .dateTime.year().month(.abbreviated).day())
     }

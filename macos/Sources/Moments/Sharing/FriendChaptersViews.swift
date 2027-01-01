@@ -29,6 +29,14 @@ struct FriendChaptersFollowing: ViewModifier {
 
 /// The words both apps put together from numbers, dates and answers.
 enum FriendWords {
+    /// What counts as this year. Made-up chapters have their own today.
+    static var now: Date {
+        #if DEBUG
+        if let today = FriendChaptersDemo.today { return today }
+        #endif
+        return Date()
+    }
+
     /// "16 photos · 3 people"
     static func counts(_ card: FriendShelfCard) -> String {
         let photos = String(localized: "\(card.photos) photos", table: "Friends")

@@ -120,7 +120,7 @@ extension FriendWords {
     static func photos(_ count: Int) -> String { String(localized: "\(count) photos", table: "Friends") }
 
     /// "Nov 27 – Dec 1 · 5 days · 16 photos". The year only if it isn't this one.
-    static func range(_ page: FriendChapterPage, now: Date = Date()) -> String {
+    static func range(_ page: FriendChapterPage, now: Date = FriendWords.now) -> String {
         var parts: [String] = []
         if let days = page.range { parts = [self.days(days, now: now), String(localized: "\(days.count) days")] }
         if page.photoCount > 0 { parts.append(photos(page.photoCount)) }
@@ -128,7 +128,7 @@ extension FriendWords {
     }
 
     /// "Nov 27 – Dec 1"
-    static func days(_ days: ChapterDays, now: Date = Date()) -> String {
+    static func days(_ days: ChapterDays, now: Date = FriendWords.now) -> String {
         let years: [Int] = [days.first, days.last].map { (date: Date) -> Int in FriendChapterPage.calendar.component(.year, from: date) }
         let isThisYear: Bool = years.allSatisfy { $0 == Calendar(identifier: .gregorian).component(.year, from: now) }
         let style: Date.FormatStyle = isThisYear ? .dateTime.month(.abbreviated).day() : .dateTime.year().month(.abbreviated).day()

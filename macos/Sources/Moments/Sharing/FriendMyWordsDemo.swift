@@ -29,7 +29,7 @@ enum FriendMyWordsDemo {
         func say(_ chinese: String, _ other: String) -> String { FriendChaptersDemo.say(chinese, other) }
         let place = MyWriting.Place(chapterID: zone.zoneName)
         // The day of the approved mock-up, so that screenshots compare.
-        let day: Date = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 12)) ?? .now
+        let day: Date = FriendChaptersDemo.day(29)
         func keep(_ text: String, id: String, wasAdded: Bool? = true, minute: Double, record: String? = nil, at place: MyWriting.Place) {
             try? writing.keepSubmission(text, submissionID: "s" + id, id: id, place: place, record: record, now: day.addingTimeInterval(minute * 60))
             if let wasAdded { try? writing.settle(submissionID: "s" + id, id: id, wasAdded: wasAdded) }
