@@ -293,6 +293,9 @@ enum PhotosLibraryStore {
         /// This Mac's photos of the edited assets, item id by asset, for
         /// their thumbnails.
         var itemIDs: [String: String] = [:]
+        /// The same with photos in Recently Deleted, for the small copies the
+        /// partner sees: a photo put back must not bring its earlier look.
+        var copyIDs: [String: [String]] = [:]
     }
 
     /// Compares what Apple Photos now says of edited assets with this Mac's
@@ -304,15 +307,17 @@ enum PhotosLibraryStore {
         let byLocal = Dictionary(facts.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { _, last in last })
         let context = ModelContext(container)
         let photos = MediaSource.photos.rawValue
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.deletedAt == nil })
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos })
         descriptor.propertiesToFetch = [
-            \.id, \.photosLocalIdentifier, \.ownerAccountID, \.captureDate,
+            \.id, \.photosLocalIdentifier, \.ownerAccountID, \.captureDate, \.deletedAt,
             \.userCorrectedCaptureDateUTC, \.latitude, \.longitude, \.width, \.height
         ]
         var plan = EditPlan()
         for item in (try? context.fetch(descriptor)) ?? [] {
             guard let local = item.photosLocalIdentifier, let fact = byLocal[local],
                   (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { continue }
+            plan.copyIDs[local, default: []].append(item.id)
+            guard item.deletedAt == nil else { continue }
             plan.itemIDs[local] = item.id
             let stored = PhotosEditFollowing.Stored(
                 captureDate: item.captureDate,

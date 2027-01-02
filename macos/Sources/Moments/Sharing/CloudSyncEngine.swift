@@ -2425,7 +2425,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if sharedSlot.state.hasBase(for: key),
                    let base = sharedSlot.state.base(for: key),
                    let current = store.previewRecord(id: key.id),
-                   base.fields["preview"] == current.fields["preview"] {
+                   base.fields["preview"] == current.fields["preview"] || SharedPreviewLooks.isOwed(mediaID: mediaID, in: previews) {
                     continue
                 }
                 sharedSlot.coordinator.localRecordChanged(key)

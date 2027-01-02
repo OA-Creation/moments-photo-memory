@@ -656,6 +656,28 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         return Self.cgImage(from: image)
     }
 
+    /// What is on this device, never downloaded. `isCurrent` is false for the
+    /// small version Photos keeps of a picture that is in iCloud: it can be
+    /// older than the photo's last edit.
+    func localPicture(forLocalIdentifier localIdentifier: String, targetSize: CGSize) async -> (image: CGImage, isCurrent: Bool)? {
+        #if DEBUG && os(macOS)
+        if StressLibrary.isSynthetic(localIdentifier) { return nil }
+        #endif
+        guard let asset = cachedAsset(for: localIdentifier)
+            ?? PhotoKitAccess.asset(for: localIdentifier) else { return nil }
+        let params = Self.clampedThumbnailRequest(
+            assetPixelWidth: asset.pixelWidth,
+            assetPixelHeight: asset.pixelHeight,
+            targetSize: targetSize
+        )
+        let size = CGSize(width: max(1, params.targetSize.width), height: max(1, params.targetSize.height))
+        let full = await request(asset, targetSize: size, contentMode: params.contentMode, deliveryMode: .highQualityFormat, networkAccessAllowed: false)
+        if let image = full.image { return Self.cgImage(from: image).map { ($0, !full.isInCloud) } }
+        guard !Task.isCancelled, full.isInCloud else { return nil }
+        let small = await request(asset, targetSize: size, contentMode: params.contentMode, deliveryMode: .fastFormat, networkAccessAllowed: false)
+        return small.image.flatMap(Self.cgImage).map { ($0, false) }
+    }
+
     #if os(macOS)
     static func cgImage(from image: NSImage) -> CGImage? {
         if image.size.width > 0, image.size.height > 0 {

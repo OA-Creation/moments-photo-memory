@@ -226,6 +226,14 @@ public final class PhotosImportController {
     var photosLooksChanged: @MainActor (Set<String>, [String: Date]) async -> Void = { redo, ifSavedBefore in
         await ThumbnailCache.shared.followPhotosEdits(redo: redo, ifSavedBefore: ifSavedBefore)
     }
+    /// Follows the same edits for the small copies other people and devices
+    /// get, and asks for a sync. False when they could not be noted.
+    var sharedCopiesEdited: @MainActor ([SharedPreviewLooks.Edit]) async -> Bool = { edits in
+        guard let files = SharedPreviewFiles.standard else { return true }
+        let noted = await Task.detached(priority: .utility) { await SharedPreviewLooks.follow(edits, in: files) }.value
+        SharingController.current?.scheduleSync(after: 2)
+        return noted
+    }
     /// Whether another import (a folder) is running; an automatic import
     /// waits for it. Set by the app.
     var otherImportIsRunning: @MainActor () -> Bool = { false }
@@ -844,6 +852,20 @@ public final class PhotosImportController {
         // chapters someone touched keep their photos. Owed until it ran.
         if regroups { await KnownPlaceStore.regroupInBackground(context: container.mainContext).value }
         if !moved.isEmpty || regroups { PhotosEditsOwed.clear() }
+        let copies = facts.flatMap { (fact: PhotosAssetFacts) -> [SharedPreviewLooks.Edit] in
+            let isNewPicture = newLook.contains(fact.localIdentifier)
+            guard isNewPicture || maybeNewLook.contains(fact.localIdentifier) else { return [] }
+            return (plan.copyIDs[fact.localIdentifier] ?? []).map { (id: String) -> SharedPreviewLooks.Edit in
+                SharedPreviewLooks.Edit(
+                    mediaID: id, photosLocalIdentifier: fact.localIdentifier,
+                    width: fact.pixelWidth, height: fact.pixelHeight,
+                    hasAdjustments: fact.hasAdjustments, isNewPicture: isNewPicture
+                )
+            }
+        }
+        if !copies.isEmpty {
+            guard await sharedCopiesEdited(copies) else { return false }
+        }
         var redo = Set<String>()
         var ifSavedBefore: [String: Date] = [:]
         for fact in facts {
