@@ -35,7 +35,7 @@ If you use Moments through TestFlight, Apple passes on to us the feedback, scree
 
 ### Downloads
 
-Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library.
+Mac updates and slideshow music come from GitHub. GitHub sees your IP address, but nothing from your library. The invitation page is on GitHub too. GitHub sees the IP address of anyone who opens it, but not the invitation.
 
 ### Deleting your data
 
@@ -78,7 +78,7 @@ Nutzt du Moments über TestFlight, gibt Apple das Feedback, die Bildschirmfotos 
 
 ### Downloads
 
-Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht deine IP-Adresse, aber nichts aus deiner Mediathek.
+Updates für den Mac und die Musik für Diashows kommen von GitHub. GitHub sieht deine IP-Adresse, aber nichts aus deiner Mediathek. Auch die Einladungsseite liegt bei GitHub. GitHub sieht die IP-Adresse aller, die sie öffnen, aber nicht die Einladung.
 
 ### Daten löschen
 
@@ -121,7 +121,7 @@ Moments 没有广告，也不跟踪你。照片、文字和人物信息放在你
 
 ### 下载
 
-Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 地址，看不到你的资料库。
+Mac 版的更新和幻灯片音乐从 GitHub 下载。GitHub 会看到你的 IP 地址，看不到你的资料库。邀请网页也放在 GitHub 上。GitHub 会看到打开网页的人的 IP 地址，看不到邀请。
 
 ### 删除数据
 

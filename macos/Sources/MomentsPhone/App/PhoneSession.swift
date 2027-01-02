@@ -1344,7 +1344,7 @@ final class PhoneSession {
         }
         guard let (facts, role, joinedAt, ids) = config else { return }
         status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
-        if mode == "invitationCard", let link = URL(string: "https://example.invalid/share/synthetic") {
+        if mode == "invitationCard", let link = URL(string: "https://www.icloud.com/share/synthetic") {
             status.pendingInvitation = PhoneShareInvitationPayload(link: link, tripIDs: ids, card: InvitationCard.picture(for: link))
         }
         if mode == "notSharedJoining" { status.invitationState = .inProgress }

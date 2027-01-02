@@ -7,9 +7,11 @@ import Foundation
 /// The invitation goes after `#`: a browser keeps that part to itself, so the
 /// page's host never receives it.
 public enum InvitationPage {
-    /// nil until the page is online and its button is tested (the address is
-    /// the owner's decision). While nil, a card's code holds the iCloud link.
-    public static let address: URL? = nil
+    /// `web/index.html` on this repository's GitHub Pages (the owner's choice,
+    /// 2026-12-29). Cards already sent hold it, and GitHub redirects nothing:
+    /// never change it, nor rename or move the repository.
+    /// With nil here, a card's code holds the iCloud link itself.
+    public static let address: URL? = URL(string: "https://oa-creation.github.io/moments-photo-memory/")
 
     /// The page's address with the invitation in it, or nil when `invitation`
     /// is not an iCloud share link in the one form the page accepts. Only the
