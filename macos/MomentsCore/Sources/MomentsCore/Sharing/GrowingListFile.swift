@@ -96,6 +96,21 @@ public final class GrowingListFile<List: Codable, Row: Codable>: @unchecked Send
         }
     }
 
+    /// Throws when the disk would not take another few rows now. It writes a
+    /// block behind the last row and takes it away again.
+    public func proveRoom() throws {
+        try lock.withLock {
+            let handle = try openChanges()
+            defer { try? handle.close() }
+            let end = try handle.seekToEnd()
+            let block = Data(repeating: UInt8(ascii: "\n"), count: 4_096)
+            defer { try? handle.truncate(atOffset: end) }
+            try handle.write(contentsOf: block)
+            written += block.count
+            try handle.synchronize()
+        }
+    }
+
     public func removeFiles() {
         lock.withLock {
             try? FileManager.default.removeItem(at: listURL)
@@ -110,18 +125,22 @@ public final class GrowingListFile<List: Codable, Row: Codable>: @unchecked Send
     private func append(_ rows: [Row]) throws {
         // The line break in front ends a line an earlier failure cut short.
         let line = Data("\n".utf8) + (try JSONEncoder().encode(rows)) + Data("\n".utf8)
-        if !FileManager.default.fileExists(atPath: changesURL.path) {
-            try makeFolder()
-            try Data().write(to: changesURL, options: .withoutOverwriting)
-            prepare(changesURL)
-        }
-        let handle = try FileHandle(forUpdating: changesURL)
+        let handle = try openChanges()
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: line)
         try handle.synchronize()
         changesSize += line.count
         written += line.count
+    }
+
+    private func openChanges() throws -> FileHandle {
+        if !FileManager.default.fileExists(atPath: changesURL.path) {
+            try makeFolder()
+            try Data().write(to: changesURL, options: .withoutOverwriting)
+            prepare(changesURL)
+        }
+        return try FileHandle(forUpdating: changesURL)
     }
 
     private func rewrite(_ list: List) throws {

@@ -200,6 +200,19 @@ final class PartnerPhotosWriteGuard: Sendable {
         }
     }
 
+    /// True when everything is on disk and the disk takes another batch.
+    /// Asked before Photos gets a batch, since a change block can't be undone.
+    func isReadyForABatch() -> Bool {
+        guard saveChanges() else { return false }
+        do {
+            try file?.proveRoom()
+            return true
+        } catch {
+            MomentsLog.error(.sharing, "partner-write-guard-no-room", error: error)
+            return false
+        }
+    }
+
     /// Bytes written to disk by this instance, for tests that measure it.
     var bytesWritten: Int { file?.bytesWritten ?? 0 }
 
@@ -581,6 +594,11 @@ final class PartnerAssetBindingStore: Sendable {
     /// Records a local + synced binding in memory, device cache, write guard
     /// (for `.savedByMoments`), and the sharded `.own` `LocalDecision` row in
     /// `context` (or `LibraryDecisions.shared` when `context` is nil).
+    ///
+    /// With `save: false` nothing is written here and a pending promotion
+    /// stays: the caller first saves `context`, then clears the promotion and
+    /// calls ``saveChanges()``. The other way round, a crash in between would
+    /// lose the synced binding with nothing left to make it again.
     func recordBinding(
         _ binding: PartnerAssetBinding,
         localIdentifier: String?,
@@ -597,7 +615,7 @@ final class PartnerAssetBindingStore: Sendable {
             setLocalIdentifier(localIdentifier, forMediaID: binding.mediaID, save: false)
         }
         if !binding.cloudIdentifier.isEmpty {
-            clearPendingCloudIDPromotion(mediaID: binding.mediaID, save: false)
+            if save { clearPendingCloudIDPromotion(mediaID: binding.mediaID, save: false) }
             if let context {
                 try Self.upsertSyncedBinding(binding, in: context)
             } else {
@@ -1970,7 +1988,7 @@ actor PartnerPhotosAutoSaver {
         guard !items.isEmpty else { return summary }
 
         // First retry any offline pending PHCloudIdentifier promotions.
-        await retryPendingCloudIDPromotions(in: context)
+        if await !retryPendingCloudIDPromotions(in: context) { summary.hadWriteFailure = true }
 
         // Separate items that already have a cross-device cloudIdentifier vs
         // candidates that need local dedup / write. Batch-verify existing local
@@ -2022,7 +2040,7 @@ actor PartnerPhotosAutoSaver {
                     summary.awaitingICloudPhotos += 1
                 }
             }
-            bindingStore.saveChanges()
+            if !bindingStore.saveChanges() { summary.hadWriteFailure = true }
         }
 
         // Filter out items that have no saveable payload yet (e.g. a video with
@@ -2099,7 +2117,7 @@ actor PartnerPhotosAutoSaver {
             }
             // While the disk refuses the lists, a crash would forget which
             // photos are in Apple Photos already: save no more until it works.
-            guard writeGuard.saveChanges(), bindingStore.saveChanges() else {
+            guard writeGuard.isReadyForABatch(), bindingStore.saveChanges() else {
                 summary.hadWriteFailure = true
                 break
             }
@@ -2123,6 +2141,7 @@ actor PartnerPhotosAutoSaver {
             let batchEnd = min(batchStart + Self.historicalBatchSize, actionable.count)
             let slice = actionable[batchStart..<batchEnd]
             var toWrite: [PartnerPhotoWritePayload] = []
+            var bound: [String] = []
 
             for entry in slice {
                 if Task.isCancelled {
@@ -2175,7 +2194,7 @@ actor PartnerPhotosAutoSaver {
                         assetRevision: entry.motionURL != nil ? 2 : 1,
                         updatedAt: now()
                     )
-                    try? bindingStore.recordBinding(binding, localIdentifier: existingLocalID, writeGuard: writeGuard, in: context)
+                    if record(binding, localIdentifier: existingLocalID, in: context) { bound.append(item.mediaID) }
                     newlyBoundMediaIDs.insert(item.mediaID)
                     summary.matchedExisting += 1
 
@@ -2221,6 +2240,7 @@ actor PartnerPhotosAutoSaver {
                 }
             }
 
+            if !bound.isEmpty, !finish(&bound, in: context) { summary.hadWriteFailure = true }
             if !toWrite.isEmpty {
                 do {
                     let albumID = try await albumResolver.resolveOrCreateAlbumLocalIdentifier()
@@ -2249,26 +2269,18 @@ actor PartnerPhotosAutoSaver {
                             assetRevision: payload.assetRevision,
                             updatedAt: now()
                         )
-                        try? bindingStore.recordBinding(
-                            binding, localIdentifier: localID, writeGuard: writeGuard, in: context, save: false
-                        )
+                        if record(binding, localIdentifier: localID, in: context) { bound.append(payload.mediaID) }
                         newlyBoundMediaIDs.insert(payload.mediaID)
                         summary.savedNew += 1
                     }
-                    bindingStore.saveChanges()
                 } catch {
                     summary.hadWriteFailure = true
                     MomentsLog.error(.sharing, "partner-photos-write-batch-failed", error: error)
                 }
             }
 
-            if let context, context.hasChanges {
-                do {
-                    try context.save()
-                } catch {
-                    MomentsLog.error(.sharing, "partner-photos-binding-save-failed", error: error)
-                }
-            }
+            // The guard again too: what the disk refused inside the change block.
+            if !finish(&bound, in: context) || !writeGuard.saveChanges() { summary.hadWriteFailure = true }
 
             remainingCount = max(0, actionable.count - batchEnd)
             if updatesSharedUI {
@@ -2303,13 +2315,52 @@ actor PartnerPhotosAutoSaver {
         return summary
     }
 
+    /// Puts one binding into `context`, unsaved: ``finish(_:in:)`` is next.
+    /// True when it has its synced half, so nothing of it is pending any more.
+    private func record(_ binding: PartnerAssetBinding, localIdentifier: String, in context: ModelContext?) -> Bool {
+        do {
+            try bindingStore.recordBinding(
+                binding, localIdentifier: localIdentifier, writeGuard: writeGuard, in: context, save: false
+            )
+            return !binding.cloudIdentifier.isEmpty
+        } catch {
+            MomentsLog.error(.sharing, "partner-photos-binding-failed", error: error)
+            return false
+        }
+    }
+
+    /// Saves the synced bindings, and only then forgets on disk that those
+    /// photos still needed one. False when the library or the disk refused.
+    private func finish(_ bound: inout [String], in context: ModelContext?) -> Bool {
+        if let context, context.hasChanges {
+            do {
+                try context.save()
+            } catch {
+                MomentsLog.error(.sharing, "partner-photos-binding-save-failed", error: error)
+                for mediaID in bound {
+                    guard let localID = bindingStore.localIdentifier(for: mediaID) else { continue }
+                    bindingStore.markPendingCloudIDPromotion(mediaID: mediaID, localIdentifier: localID, save: false)
+                }
+                bound = []
+                bindingStore.saveChanges()
+                return false
+            }
+        }
+        for mediaID in bound { bindingStore.clearPendingCloudIDPromotion(mediaID: mediaID, save: false) }
+        bound = []
+        return bindingStore.saveChanges()
+    }
+
     /// Retries `localIdentifier -> PHCloudIdentifier` promotions that were
     /// deferred while offline or before iCloud Photos assigned a cloud ID.
-    func retryPendingCloudIDPromotions(in context: ModelContext? = nil) async {
+    /// False when one could not be saved; it then stays pending.
+    @discardableResult
+    func retryPendingCloudIDPromotions(in context: ModelContext? = nil) async -> Bool {
         let pending = bindingStore.pendingCloudIDPromotions()
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty else { return true }
         let cloudIDs = await libraryClient.cloudIdentifiers(forLocalIdentifiers: Array(pending.values))
-        guard !cloudIDs.isEmpty else { return }
+        guard !cloudIDs.isEmpty else { return true }
+        var bound: [String] = []
         for (mediaID, localID) in pending {
             guard let cloudID = cloudIDs[localID], !cloudID.isEmpty else { continue }
             let existing = bindingStore.binding(for: mediaID)
@@ -2321,9 +2372,9 @@ actor PartnerPhotosAutoSaver {
                 assetRevision: existing?.assetRevision ?? 1,
                 updatedAt: now()
             )
-            try? bindingStore.recordBinding(promoted, localIdentifier: localID, writeGuard: writeGuard, in: context, save: false)
+            if record(promoted, localIdentifier: localID, in: context) { bound.append(mediaID) }
         }
-        bindingStore.saveChanges()
+        return finish(&bound, in: context)
     }
 
     /// Processes either only `pendingFreshMediaIDs` (incremental fast path) or

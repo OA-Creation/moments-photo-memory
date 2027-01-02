@@ -116,6 +116,18 @@ final class GrowingListFileTests: XCTestCase {
         XCTAssertEqual(Names(listURL).all, ["a", "b"])
     }
 
+    func testProvingRoomLeavesTheRowsAlone() throws {
+        let names = Names(listURL)
+        try names.file.proveRoom()
+        try names.add(["a"])
+        let before = try Data(contentsOf: changesURL)
+        try names.file.proveRoom()
+        XCTAssertEqual(try Data(contentsOf: changesURL), before)
+        try FileManager.default.removeItem(at: changesURL)
+        try FileManager.default.createDirectory(at: changesURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try names.file.proveRoom())
+    }
+
     func testAListThatCannotBeReadIsNeverReplaced() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let broken = Data("[\"old-1\", \"ol".utf8)

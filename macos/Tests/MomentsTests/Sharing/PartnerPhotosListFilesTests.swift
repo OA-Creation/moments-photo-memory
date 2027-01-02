@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import Moments
 
@@ -93,23 +94,89 @@ final class PartnerPhotosListFilesTests: XCTestCase {
         XCTAssertEqual(library.answersWhenAsked, [true])
     }
 
-    func testAFullDiskStopsSavingAndNothingIsSavedTwice() async throws {
+    /// A folder in the file's place refuses every write, as a full disk does.
+    private func refuseWrites(_ name: String, _ refuse: Bool) throws {
+        if refuse {
+            try? FileManager.default.removeItem(at: changes(name))
+            try FileManager.default.createDirectory(at: changes(name), withIntermediateDirectories: false)
+        } else {
+            try FileManager.default.removeItem(at: changes(name))
+        }
+    }
+
+    func testAFullDiskLetsNothingIntoApplePhotos() async throws {
+        let library = ListFilesLibraryClient()
+        for name in ["guard", "bindings"] {
+            for count in [1, 35] {
+                try refuseWrites(name, true)
+                let store = PartnerAssetBindingStore(localCacheURL: bindingsURL)
+                store.setAlbumLocalIdentifier("new-album-\(count)")
+                let summary = await saver(library, store, PartnerPhotosWriteGuard(storageURL: guardURL))
+                    .processItems(items(count), forceImmediate: true)
+                XCTAssertTrue(summary.hadWriteFailure, "\(name), \(count)")
+                XCTAssertEqual(library.written, [], "\(name), \(count)")
+                try refuseWrites(name, false)
+            }
+        }
+        // After a restart with room again, each is saved once.
+        let summary = await saver(
+            library, PartnerAssetBindingStore(localCacheURL: bindingsURL), PartnerPhotosWriteGuard(storageURL: guardURL)
+        ).processItems(items(35), forceImmediate: true)
+        XCTAssertFalse(summary.hadWriteFailure)
+        XCTAssertEqual(library.written.count, 35)
+        XCTAssertEqual(Set(library.written).count, 35)
+    }
+
+    func testARefusalInsideTheChangeBlockIsReportedAndWrittenLater() async throws {
         let library = ListFilesLibraryClient()
         let store = PartnerAssetBindingStore(localCacheURL: bindingsURL)
         let writeGuard = PartnerPhotosWriteGuard(storageURL: guardURL)
-        // A folder in the file's place refuses every write, as a full disk does.
-        try FileManager.default.createDirectory(at: changes("guard"), withIntermediateDirectories: false)
-        let first = await saver(library, store, writeGuard).processItems(items(35), forceImmediate: true)
+        let file = changes("guard")
+        let aside = folder.appending(path: "aside")
+        library.beforeWriting = {
+            try? FileManager.default.moveItem(at: file, to: aside)
+            try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        }
+        let first = await saver(library, store, writeGuard).processItems(items(1))
         XCTAssertTrue(first.hadWriteFailure)
-        XCTAssertEqual(library.written.count, 10)
+        library.beforeWriting = nil
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: aside, to: file)
+        XCTAssertTrue(writeGuard.saveChanges())
+        XCTAssertTrue(PartnerPhotosWriteGuard(storageURL: guardURL).contains("local-\(items(1)[0].mediaID)"))
+    }
 
-        try FileManager.default.removeItem(at: changes("guard"))
-        let second = await saver(library, store, writeGuard).processItems(items(35), forceImmediate: true)
-        XCTAssertFalse(second.hadWriteFailure)
-        XCTAssertEqual(library.written.count, 35)
-        XCTAssertEqual(Set(library.written).count, 35)
-        let guardAgain = PartnerPhotosWriteGuard(storageURL: guardURL)
-        XCTAssertTrue(library.written.allSatisfy { guardAgain.contains("local-\($0)") })
+    /// Stopped before the cloud ID came: the next launch makes the synced
+    /// binding, and the disk says so only after the library has it.
+    @MainActor
+    func testASyncedBindingIsSavedBeforeItsPendingMarkGoes() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let library = ListFilesLibraryClient()
+        let bindings = bindingsURL
+        _ = await saver(
+            library, PartnerAssetBindingStore(localCacheURL: bindings), PartnerPhotosWriteGuard(storageURL: guardURL)
+        ).processItems(items(3), in: ModelContext(container))
+        XCTAssertEqual(PartnerAssetBindingStore(localCacheURL: bindings).pendingCloudIDPromotions().count, 3)
+
+        library.givesCloudIDs = true
+        let pendingAtSave = ListFilesCounts()
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { _ in
+            pendingAtSave.add(PartnerAssetBindingStore(localCacheURL: bindings).pendingCloudIDPromotions().count)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        // The three have nothing left to do but this; the other two are new.
+        for (count, expected) in [(3, [3]), (5, [3, 2])] {
+            let summary = await saver(
+                library, PartnerAssetBindingStore(localCacheURL: bindings), PartnerPhotosWriteGuard(storageURL: guardURL)
+            ).processItems(items(count), in: ModelContext(container))
+            XCTAssertFalse(summary.hadWriteFailure)
+            XCTAssertEqual(pendingAtSave.all, expected)
+            XCTAssertEqual(PartnerAssetBindingStore(localCacheURL: bindings).pendingCloudIDPromotions(), [:])
+            let synced = PartnerAssetBindingStore(localCacheURL: nil)
+            synced.hydrate(from: ModelContext(container))
+            XCTAssertEqual(synced.allBindings().count, count)
+        }
+        XCTAssertEqual(library.written.count, 5)
     }
 
     private func items(_ count: Int) -> [PartnerMediaDescriptor] {
@@ -136,7 +203,9 @@ private final class ListFilesLibraryClient: PartnerPhotosLibraryClient, @uncheck
     private let lock = NSLock()
     private var photos: [String] = []
     private var answers: [Bool] = []
-    /// Set before the saver runs.
+    /// These are set before the saver runs.
+    var beforeWriting: (@Sendable () -> Void)?
+    var givesCloudIDs = false
     var whenAskedForCloudIDs: (@Sendable ([String]) -> Bool)?
 
     var written: [String] { lock.withLock { photos } }
@@ -150,7 +219,8 @@ private final class ListFilesLibraryClient: PartnerPhotosLibraryClient, @uncheck
             let answer = whenAskedForCloudIDs(localIdentifiers)
             lock.withLock { answers.append(answer) }
         }
-        return [:]
+        guard givesCloudIDs else { return [:] }
+        return Dictionary(uniqueKeysWithValues: localIdentifiers.map { ($0, "cloud-\($0)") })
     }
     func assetExists(localIdentifier: String) async -> Bool {
         lock.withLock { photos.contains { "local-\($0)" == localIdentifier } }
@@ -162,10 +232,18 @@ private final class ListFilesLibraryClient: PartnerPhotosLibraryClient, @uncheck
     func writeBatch(
         _ payloads: [PartnerPhotoWritePayload], albumLocalIdentifier: String, writeGuard: PartnerPhotosWriteGuard
     ) async throws -> [String: String] {
+        beforeWriting?()
         writeGuard.register(payloads.map { "local-\($0.mediaID)" })
         lock.withLock { photos += payloads.map(\.mediaID) }
         return Dictionary(uniqueKeysWithValues: payloads.map { ($0.mediaID, "local-\($0.mediaID)") })
     }
+}
+
+private final class ListFilesCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [Int] = []
+    var all: [Int] { lock.withLock { counts } }
+    func add(_ count: Int) { lock.withLock { counts.append(count) } }
 }
 
 private struct ListFilesNoTwins: PartnerPhotosDedupBackend {
