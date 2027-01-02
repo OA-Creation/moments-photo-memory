@@ -254,6 +254,78 @@ final class MemoryBookExportTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), text)
     }
 
+    /// Own words whose photo or chapter is gone are in the file, each once;
+    /// the other person's are not, and neither is what the person deleted.
+    @MainActor
+    func testArchiveHasOwnWordsWhosePhotoIsGone() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let me: String = MomentsAccount.localID
+        let partner = "synthetic-partner"
+        let day = Date(timeIntervalSince1970: 86_400 * 3 + 43_200)
+        let photo = MediaItem(id: "p-here", captureDate: day, width: 1, height: 1)
+        let deleted = MediaItem(id: "p-deleted", captureDate: day, width: 1, height: 1)
+        deleted.deletedAt = day
+        let rows: [any PersistentModel] = [
+            photo, deleted,
+            Memory(id: "m-here", text: "Own seen words", authorAccountID: me, createdAt: day, mediaItem: photo),
+            Memory(id: "m-gone", text: "Own early words", authorAccountID: me, createdAt: day, mediaID: "p-gone"),
+            Comment(id: "c-gone", memoryID: "m-gone", text: "Own early reply", authorAccountID: me),
+            Comment(id: "c-gone-theirs", memoryID: "m-gone", text: "SECRET reply", authorAccountID: partner),
+            Comment(id: "c-left", memoryID: "m-left", text: "Own reply to what left", authorAccountID: me),
+            Memory(id: "m-theirs", text: "SECRET words", author: .partner, authorAccountID: partner, createdAt: day, mediaID: "p-gone-2"),
+            Comment(id: "c-theirs", memoryID: "m-theirs", text: "Own reply to words without a photo", authorAccountID: me),
+            PhotoNote(id: "n-gone", mediaID: "p-gone-3", authorAccountID: me, text: "Own early note", status: .waiting),
+            PhotoNote(id: "n-done", mediaID: "p-gone-4", authorAccountID: me, text: "SECRET words deleted by hand", status: .done),
+            CollectionMemory(id: "cm-gone", scope: .trip, scopeKey: "t-gone", text: "Own early chapter line", authorAccountID: me),
+            CollectionMemory(id: "cm-theirs", scope: .trip, scopeKey: "t-gone", text: "SECRET line", authorAccountID: partner),
+            VoiceMemory(id: "v-gone", mediaID: "p-gone", authorAccountID: me, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "Own early spoken words"),
+            VoiceMemory(id: "v-theirs", mediaID: "p-gone", authorAccountID: partner, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "SECRET spoken words"),
+            // The same words again: on a second photo that is gone, as a note
+            // beside their memory, and on a photo that is here.
+            Memory(id: "m-gone-twin", text: "Own early words ", authorAccountID: me, createdAt: day, mediaID: "p-gone-5"),
+            PhotoNote(id: "n-twin", mediaID: "p-gone", authorAccountID: me, text: "early words", status: .waiting),
+            Memory(id: "m-here-twin", text: "Own seen words", authorAccountID: me, createdAt: day, mediaID: "p-gone-6"),
+            // In Recently Deleted: its words come back with it, or go with it.
+            Memory(id: "m-deleted", text: "SECRET deleted words", authorAccountID: me, createdAt: day, mediaItem: deleted),
+            Comment(id: "c-deleted", memoryID: "m-deleted", text: "SECRET deleted reply", authorAccountID: me),
+            PhotoNote(id: "n-deleted", mediaID: "p-deleted", authorAccountID: me, text: "SECRET deleted note", status: .waiting),
+            VoiceMemory(id: "v-deleted", mediaID: "p-deleted", authorAccountID: me, durationSeconds: 1, byteCount: 1, audioSHA256: "x", transcript: "SECRET deleted spoken words")
+        ]
+        rows.forEach { context.insert($0) }
+        try context.save()
+
+        let input = try MemoryBookCollector.archive(container: container, voiceMemoriesEnabled: true)
+        let strings = MemoryArchive.Strings(
+            book: MemoryBookExporter.strings(myName: "Robin", partnerName: "Kai"),
+            title: "Our memories",
+            subtitle: "Robin and Kai",
+            notInAChapter: "Memories not in a chapter",
+            placeNotes: "Place descriptions"
+        )
+        for order in MemoryArchive.Order.allCases {
+            let text: String = MemoryArchive.markdown(input, order: order, strings: strings)
+            for words in ["seen words", "early words", "early reply", "reply to what left", "reply to words without a photo", "early note", "early chapter line", "early spoken words"] {
+                XCTAssertEqual(text.components(separatedBy: "Own " + words).count, 2, "\(words) is not there once in:\n\(text)")
+            }
+            XCTAssertFalse(text.contains("SECRET"), text)
+            if order == .byChapter {
+                XCTAssertEqual(text.components(separatedBy: "## Memories not in a chapter").count, 2, text)
+            }
+        }
+        XCTAssertFalse(context.hasChanges, "reading the words changes nothing")
+
+        let silent = try MemoryBookCollector.archive(container: container, voiceMemoriesEnabled: false)
+        XCTAssertFalse(MemoryArchive.markdown(silent, order: .byChapter, strings: strings).contains("spoken words"))
+    }
+
+    @MainActor
+    func testArchiveOfAnEmptyLibraryIsEmpty() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let input = try MemoryBookCollector.archive(container: container)
+        XCTAssertEqual(input, MemoryArchive.Input())
+    }
+
     // MARK: Helpers
 
     /// Two days: two photos and a day memory on the first, one photo with
