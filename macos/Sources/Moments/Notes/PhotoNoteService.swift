@@ -404,6 +404,10 @@ final class PhotoNoteService {
         // Read once: the note and its photo may be deleted later.
         let noteID = note.id
         let mediaID = item.id
+        guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
+        // Nothing of a photo in Recently Deleted goes to a model: its words
+        // wait and go when it is put back, as `nextKept` has it.
+        guard Self.isShown(mediaID, context: context) else { return .interrupted }
         note.status = .organizing
         context.saveOrReport()
 
@@ -412,6 +416,8 @@ final class PhotoNoteService {
         var unanswered: AIFailure?
         var interrupted = false
         for organizer in organizers {
+            // Deleted while the model before this one read.
+            guard Self.isShown(mediaID, context: context) else { return .interrupted }
             // Written while the on-device model could run, when Settings › AI
             // says the words never leave this Mac: no other model gets them.
             if note.staysOnDevice, !organizer.staysOnDevice { continue }
@@ -426,7 +432,12 @@ final class PhotoNoteService {
                 }
             }
             do {
-                let result = try await organizer.organize(request, for: priority)
+                // A cloud model asks again just before each send: the words may
+                // have waited in line while the photo was deleted.
+                let leave: AILeave.Check = { Self.isShown(mediaID, context: context) }
+                let result = try await AILeave.$current.withValue(leave) {
+                    try await organizer.organize(request, for: priority)
+                }
                 // Emptied from Recently Deleted, or removed by a sync, while
                 // the model read it: nothing to write to.
                 guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }

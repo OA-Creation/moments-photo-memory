@@ -29,6 +29,20 @@ extension NoteOrganizing {
     }
 }
 
+/// Asked again just before each send of a question that may wait in line:
+/// nothing of a photo that went to Recently Deleted meanwhile goes to an AI.
+enum AILeave {
+    typealias Check = @MainActor @Sendable () -> Bool
+
+    /// Set around the question by whoever knows its photos.
+    @TaskLocal static var current: Check?
+
+    /// Throws when the question may not go any more; no failure of the model.
+    static func check() async throws {
+        if let current, await !current() { throw CancellationError() }
+    }
+}
+
 // MARK: - Settings
 
 public enum AIEngine: String, CaseIterable, Sendable {
@@ -1299,7 +1313,8 @@ struct CloudOrganizer: NoteOrganizing {
         let question = NotePrompt.question(for: context, wait: wait)
         let send = self.send
         let text = try await throttle.ask(endpoint, priority) {
-            try await AIService.ask(question, of: endpoint, send: send)
+            try await AILeave.check()
+            return try await AIService.ask(question, of: endpoint, send: send)
         }
         return try NoteOrganizerParser.parse(text)
     }

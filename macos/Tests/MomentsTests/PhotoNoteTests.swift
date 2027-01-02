@@ -46,6 +46,12 @@ private final class ScriptedOrganizer: NoteOrganizing, @unchecked Sendable {
     }
 }
 
+/// How often a request went out.
+private actor SendCount {
+    private(set) var count = 0
+    func add() { count += 1 }
+}
+
 /// What a test saw while a model read.
 private final class Seen<Value> {
     var value: Value?
@@ -1450,6 +1456,76 @@ final class PhotoNoteTests: XCTestCase {
         service.setupWorks()
         await service.roundFinished()
         XCTAssertEqual(a.status, .nothingFound)
+    }
+
+    func testAPhotoAlreadyInRecentlyDeletedSendsNothingAndItsWordsGoOnceItIsPutBack() async throws {
+        let context = try makeContext()
+        let binned = try photo("a", memory: "Synthetic memory A", in: context)
+        binned.deletedAt = Date()
+        try context.save()
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, [], "Nothing is sent")
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: binned))
+
+        binned.deletedAt = nil
+        try context.save()
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+        XCTAssertEqual(note.status, .nothingFound)
+    }
+
+    func testAPhotoDeletedWhileOneModelReadsGoesToNoOther() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let first = ScriptedOrganizer(.failure(AIFailure.network(code: -1009)))
+        first.during = {
+            item.deletedAt = Date()
+            try context.save()
+        }
+        let second = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try makeService({ [first, second] })
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(first.asked, ["Synthetic memory A"])
+        XCTAssertEqual(second.asked, [], "The next model never gets them")
+        XCTAssertEqual(note.status, .waiting)
+    }
+
+    func testWordsInLineAreNotSentOnceTheirPhotoIsDeleted() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let sends = SendCount()
+        let endpoint = AIEndpoint(style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")), apiKey: "k", model: "some-model")
+        // The service has trouble; the photo is deleted in the wait.
+        let throttle = AIThrottle(sleep: { (_: TimeInterval) in
+            try await MainActor.run {
+                item.deletedAt = Date()
+                try context.save()
+            }
+        })
+        let broken = answering(500, [:])
+        let cloud = CloudOrganizer(endpoint: .success(endpoint), send: { (request: URLRequest) in
+            await sends.add()
+            return try await broken(request)
+        }, throttle: throttle)
+        let models = ChosenModels([ScriptedOrganizer(.failure(AIFailure.http(status: 401)))])
+        let service = PhotoNoteService(makeOrganizers: { models.list }, defaults: try makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+
+        // Tried again as background work, in line.
+        models.list = [cloud]
+        service.setupWorks()
+        await service.roundFinished()
+        let count = await sends.count
+        XCTAssertEqual(count, 1, "Not sent again after the photo was deleted")
+        XCTAssertNotNil(item.deletedAt, "The wait happened")
     }
 
     func testEmptyingAMemoryDropsItsKeptWordsAndTheLine() async throws {
