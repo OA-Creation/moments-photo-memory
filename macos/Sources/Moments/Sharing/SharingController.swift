@@ -2116,9 +2116,9 @@ final class SharingController {
         guard plan.link.letsSomebodyIn, !madeShareForInvitation else { return plan }
         // This device knows of nobody. What this person's other devices know
         // comes with the own zone, which `makeShare` has just begun to read.
-        for turn in 0..<80 where shareHistoryGate.isWaiting {
-            // The engine alone leaves out a zone without news.
-            if turn.isMultiple(of: 20) { scheduleSync(after: 0, readZone: true) }
+        // Read directly, as the engine alone leaves out a zone without news.
+        if shareHistoryGate.isWaiting { scheduleSync(after: 0, readZone: true) }
+        for _ in 0..<80 where shareHistoryGate.isWaiting {
             try await Task.sleep(for: .milliseconds(250))
         }
         guard !shareHistoryGate.isWaiting else { throw SharingError.notReady }
