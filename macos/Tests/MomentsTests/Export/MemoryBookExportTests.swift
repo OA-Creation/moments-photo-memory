@@ -286,6 +286,11 @@ final class MemoryBookExportTests: XCTestCase {
             Memory(id: "m-gone-twin", text: "Own early words ", authorAccountID: me, createdAt: day, mediaID: "p-gone-5"),
             PhotoNote(id: "n-twin", mediaID: "p-gone", authorAccountID: me, text: "early words", status: .waiting),
             Memory(id: "m-here-twin", text: "Own seen words", authorAccountID: me, createdAt: day, mediaID: "p-gone-6"),
+            Trip(id: "t-here", name: "Synthetic coast", startDate: day, endDate: day),
+            CollectionMemory(id: "cm-here", scope: .trip, scopeKey: "t-here", text: "Own seen line", authorAccountID: me),
+            CollectionMemory(id: "cm-twin", scope: .trip, scopeKey: "t-gone", text: "Own seen line", authorAccountID: me),
+            CollectionMemory(id: "cm-day", scope: .day, scopeKey: "1970-01-04", text: "Own seen day", authorAccountID: me),
+            Memory(id: "m-day-twin", text: "Own seen day", authorAccountID: me, createdAt: day, mediaID: "p-gone-7"),
             // In Recently Deleted: its words come back with it, or go with it.
             Memory(id: "m-deleted", text: "SECRET deleted words", authorAccountID: me, createdAt: day, mediaItem: deleted),
             Comment(id: "c-deleted", memoryID: "m-deleted", text: "SECRET deleted reply", authorAccountID: me),
@@ -305,7 +310,7 @@ final class MemoryBookExportTests: XCTestCase {
         )
         for order in MemoryArchive.Order.allCases {
             let text: String = MemoryArchive.markdown(input, order: order, strings: strings)
-            for words in ["seen words", "early words", "early reply", "reply to what left", "reply to words without a photo", "early note", "early chapter line", "early spoken words"] {
+            for words in ["seen words", "seen line", "seen day", "early words", "early reply", "reply to what left", "reply to words without a photo", "early note", "early chapter line", "early spoken words"] {
                 XCTAssertEqual(text.components(separatedBy: "Own " + words).count, 2, "\(words) is not there once in:\n\(text)")
             }
             XCTAssertFalse(text.contains("SECRET"), text)

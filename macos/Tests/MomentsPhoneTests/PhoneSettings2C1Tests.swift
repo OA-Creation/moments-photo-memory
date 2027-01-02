@@ -217,6 +217,9 @@ final class PhoneSettings2C1Tests: XCTestCase {
             Comment(id: "c-theirs", memoryID: "m-gone", text: "SECRET reply", authorAccountID: partner),
             Memory(id: "m-theirs", text: "SECRET words", author: .partner, authorAccountID: partner, mediaID: "p-gone-2"),
             CollectionMemory(id: "cm-gone", scope: .trip, scopeKey: "t-gone", text: "Own early chapter line", authorAccountID: me),
+            // Its photos are gone for good, so no page has this chapter.
+            Trip(id: "t-empty", name: "Empty"),
+            CollectionMemory(id: "cm-empty", scope: .trip, scopeKey: "t-empty", text: "Own early line of an empty chapter", authorAccountID: me),
             // Still on the Recent page.
             CollectionMemory(id: "cm-draft", scope: .photo, scopeKey: CrossDeviceSyncKeys.recentDraftPrefix + "cloud-1", text: "SECRET draft", authorAccountID: me)
         ]
@@ -230,7 +233,7 @@ final class PhoneSettings2C1Tests: XCTestCase {
             myName: "Ada",
             partnerName: "Bo"
         )
-        for words in ["words", "reply", "chapter line"] {
+        for words in ["words", "reply", "chapter line", "line of an empty chapter"] {
             XCTAssertEqual(markdown.components(separatedBy: "Own early " + words).count, 2, "\(words) is not there once in:\n\(markdown)")
         }
         XCTAssertTrue(markdown.contains("Own reply to what left"), markdown)

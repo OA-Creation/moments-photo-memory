@@ -453,7 +453,9 @@ enum MemoryBookCollector {
         let inFile: [MemoryBookMemory] = input.photos.flatMap(\.photo.memories).filter(\.isOwn)
         // One with replies always stays, so that they keep what they answer.
         let answered: [MemoryBookMemory] = found.flatMap(\.photo.memories).filter { !$0.comments.isEmpty }
+        let linesInFile: [MemoryBookNote] = (input.chapters.flatMap(\.memories) + input.dayMemories.flatMap(\.memories)).filter(\.isOwn)
         var written = Set<String>((inFile + answered).map { trimmed($0.text) })
+        written.formUnion(linesInFile.map { trimmed($0.text) })
         for var entry in found {
             entry.photo.memories = entry.photo.memories.filter { (memory: MemoryBookMemory) -> Bool in
                 !memory.comments.isEmpty || written.insert(trimmed(memory.text)).inserted
@@ -461,10 +463,10 @@ enum MemoryBookCollector {
             if !entry.photo.memories.isEmpty { input.photos.append(entry) }
         }
 
-        // A line about a chapter that is gone. Lines about a photo are drafts
-        // that the iPhone's Recent page still shows.
-        let chapterIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id))
-            .union(try context.fetch(FetchDescriptor<UserGroup>()).map(\.id))
+        // A line about a chapter that is gone, or that the file doesn't have as
+        // it has no photos left (iPhone). Lines about a photo are drafts that
+        // the iPhone's Recent page still shows.
+        let chapterIDs = Set<String>(input.chapters.map(\.id))
         let lines: [MemoryBookNote] = try context.fetch(FetchDescriptor<CollectionMemory>())
             .filter { $0.scope == .trip && !chapterIDs.contains($0.scopeKey) && AuthorNames.isLocal($0.authorAccountID) }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
