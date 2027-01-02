@@ -673,7 +673,10 @@ final class MomentsTabUITests: PhoneUITestCase {
             var first: [CGPoint] = Array(repeating: finger(startCenter, startDistance, -1), count: downSteps)
             var second: [CGPoint] = []
             for index in 0...moves {
-                let progress = Double(index) / Double(moves)
+                // The fingers slow down before they lift, so how far apart
+                // they are decides the tier, not a flick.
+                let left = 1 - Double(index) / Double(moves)
+                let progress = 1 - left * left
                 let center = CGPoint(
                     x: startCenter.x + (endCenter.x - startCenter.x) * progress,
                     y: startCenter.y + (endCenter.y - startCenter.y) * progress
@@ -694,20 +697,24 @@ final class MomentsTabUITests: PhoneUITestCase {
 
         // Pinch to 9 columns and swipe deeply into the 4,000-photo library so
         // every transition has thousands of points of scroll room above and below.
-        settle(0.6)
-        windowEl.pinch(withScale: 0.35, velocity: -1.0)
-        settle(1.0)
+        // Around a photo: across the whole window a finger can land on a bar.
+        pinchMiddle(withScale: 0.6, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers did not show five a row")
+        pinchMiddle(withScale: 0.5, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(9, of: grid), "closing two fingers did not show nine a row")
         for _ in 0..<6 {
             windowEl.swipeUp(velocity: .fast)
         }
         settle(1.4)
 
-        let cases: [(name: String, d0: Double, d1: Double, dyMove: CGFloat, downDelay: Double, earlyLift: Double)] = [
-            ("staggerDown_9to1", 60, 210, 0, 0.05, 0),
-            ("staggerLift_1to3", 160, 95, 0, 0.02, 0.08),
-            ("moveAndLift_3to1", 95, 160, -60, 0.04, 0.08),
-            ("moveAndLift_1to9", 220, 50, -40, 0.02, 0.06),
-            ("moveStaggerDown_9to1", 60, 210, -50, 0.03, 0),
+        // Each pair of distances ends well past the middle between two tiers
+        // (`MomentsGridPinchPolicy.nearestTier`), on every iPhone's width.
+        let cases: [(name: String, columns: Int, d0: Double, d1: Double, dyMove: CGFloat, downDelay: Double, earlyLift: Double)] = [
+            ("staggerDown_9to1", 1, 44, 264, 0, 0.05, 0),
+            ("staggerLift_1to3", 3, 200, 70, 0, 0.02, 0.08),
+            ("moveAndLift_3to1", 1, 95, 235, -60, 0.04, 0.08),
+            ("moveAndLift_1to9", 9, 270, 34, -40, 0.02, 0.06),
+            ("moveStaggerDown_9to1", 1, 44, 264, -50, 0.03, 0),
         ]
 
         for entry in cases {
@@ -717,7 +724,6 @@ final class MomentsTabUITests: PhoneUITestCase {
             )
             let startCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
             let endCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY + entry.dyMove)
-            let columnsBefore: Int? = columns(of: grid)
             try playStaggeredPinch(
                 from: startCenter,
                 to: endCenter,
@@ -728,7 +734,7 @@ final class MomentsTabUITests: PhoneUITestCase {
             )
             settle(0.9)
             XCTAssertNil(find("writing.back", timeout: 0.2), "\(entry.name): two fingers opened a photo")
-            XCTAssertNotEqual(columns(of: grid), columnsBefore, "\(entry.name): the pinch did not change the photos per row")
+            XCTAssertEqual(columns(of: grid), entry.columns, "\(entry.name): wrong number of photos per row after the pinch")
 
             let visible = snapshotPhotos()
             let found = try XCTUnwrap(

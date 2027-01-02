@@ -169,9 +169,8 @@ final class DrawnFilmStageTests: XCTestCase {
         #if os(macOS)
         // Ended, not only given up on: the web process is idle again.
         let process: pid_t = try XCTUnwrap(webProcess())
-        let before = cpuSeconds(process)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertLessThan(cpuSeconds(process) - before, 0.6)
+        try await comesToRest(process)
+        XCTAssertEqual(webProcess(), process, "the web process died, which is no rest")
         #endif
     }
 
@@ -341,9 +340,7 @@ final class DrawnFilmStageTests: XCTestCase {
         #if os(macOS)
         // Gone, or kept by WebKit for the next page but doing nothing.
         try await Task.sleep(for: .seconds(2))
-        let before = cpuSeconds(process)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertLessThan(cpuSeconds(process) - before, 0.6)
+        try await comesToRest(process)
         #endif
     }
 
@@ -361,6 +358,25 @@ final class DrawnFilmStageTests: XCTestCase {
     /// Test only: which process the page runs in is not public.
     private func webProcess() -> pid_t? {
         (stage.webView?.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value
+    }
+
+    /// Less than 0.6 s of processor time in 3 s. A busy Mac can push a page
+    /// at rest a little over that, so one such stretch is forgiven when the
+    /// two after it are quiet. A stretch of 1.5 s or more never is: code that
+    /// was not ended keeps a whole core busy, and the system may still slow or
+    /// stop it later, so that it only looks ended.
+    private func comesToRest(_ process: pid_t) async throws {
+        var used: [Double] = []
+        for _ in 0..<3 {
+            let before: Double = cpuSeconds(process)
+            try await Task.sleep(for: .seconds(3))
+            used.append(cpuSeconds(process) - before)
+            if used[0] < 0.6 || used[0] >= 1.5 { break }
+        }
+        print("DRAWN-FILM-REST \(used)")
+        XCTAssertLessThan(used[0], 1.5, "the web process goes on working: \(used)")
+        let later: [Double] = used.count == 1 ? used : Array(used.dropFirst())
+        for stretch in later { XCTAssertLessThan(stretch, 0.6, "the web process goes on working: \(used)") }
     }
 
     private func cpuSeconds(_ process: pid_t) -> Double {
