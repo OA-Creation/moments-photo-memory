@@ -814,9 +814,7 @@ public final class PhoneSyncWriter {
         coordinator.holdWhatMayHaveBeenDropped(whatIsShared(in: localRecords))
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
-            if let base = coordinator.state.base(for: record.key),
-               SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { return nil }
-            return record.key
+            return coordinator.state.holdsSameVersion(as: record) ? nil : record.key
         }) : []
         let allowedPlaces = referencedPlaceKeys(for: placeCandidates)
         inPass(allowedLibraryKeys: allowedPlaces) {
@@ -826,9 +824,8 @@ public final class PhoneSyncWriter {
             for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record) || rule.isPhoneLibraryCandidate(record))
                 && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled)
                 && (!record.type.isVoiceMemoryType || rule.voiceMemoriesEnabled) {
-                guard coordinator.pending.pending(record.key) == nil else { continue }
+                guard coordinator.pending.pending(record.key) == nil, !coordinator.state.holdsSameVersion(as: record) else { continue }
                 if let base = coordinator.state.base(for: record.key) {
-                    if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
                         if rule.maySend(record, in: pass ?? coordinator), !coordinator.staysPrivateHere(base) {
                             coordinator.resolveOlderLocalCopy(record, against: base)
@@ -875,8 +872,8 @@ public final class PhoneSyncWriter {
         var queued = Set<SyncRecordKey>()
         inPass(allowedLibraryKeys: subgraph) {
             for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {
-                if coordinator.pending.pending(key)?.operation != .delete, let base = coordinator.state.base(for: key), let localRec = coordinator.local.record(for: key),
-                   SyncCoordinator.comparable(localRec).digest == SyncCoordinator.comparable(base).digest { continue }
+                if coordinator.pending.pending(key)?.operation != .delete, let localRec = coordinator.local.record(for: key),
+                   coordinator.state.holdsSameVersion(as: localRec) { continue }
                 coordinator.localRecordChanged(key)
                 if coordinator.isQueuedToSave(key) { queued.insert(key) }
             }

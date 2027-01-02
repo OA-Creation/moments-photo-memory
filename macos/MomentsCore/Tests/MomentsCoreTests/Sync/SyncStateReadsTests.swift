@@ -1,0 +1,91 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// Comparing the whole library with what the zone holds must not read the
+/// stored server versions again. Run with `MOMENTS_SYNC_READS=20000` for a
+/// whole library. Synthetic records only.
+final class SyncStateReadsTests: XCTestCase {
+    private var photos: Int { Int(ProcessInfo.processInfo.environment["MOMENTS_SYNC_READS"] ?? "") ?? 2_000 }
+
+    /// A library of trips with photos, each with a memory, all in the zone and
+    /// on disk, opened anew with the room for shards that an iPhone has.
+    private func library(in folder: URL) throws -> (records: [SyncRecord], state: SyncStateStore) {
+        var records: [SyncRecord] = []
+        for index in 0..<photos {
+            if index % 100 == 0 { records.append(SyncFixtures.trip("t\(index / 100)")) }
+            records.append(SyncFixtures.media("m\(index)", trip: "t\(index / 100)"))
+            records.append(SyncFixtures.memory("mem\(index)", media: "m\(index)", text: "synthetic words \(index)", at: Double(index) * 1.123_456_7))
+        }
+        let writing = try SyncStateStore(folder: folder, scaleEnabled: true, maxResidentShards: 16)
+        for record in records {
+            writing.setBase(record, recordName: name(record), systemFields: Data(repeating: 1, count: 300))
+        }
+        try writing.flushBases()
+        return (records, try SyncStateStore(folder: folder, scaleEnabled: true, maxResidentShards: 16))
+    }
+
+    private func name(_ record: SyncRecord) -> String { SyncRecordName.make(type: record.type, id: record.id) }
+
+    private func writer(_ state: SyncStateStore, _ local: InMemorySyncLocalStore) -> PhoneSyncWriter {
+        let accounts = SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local)
+        return PhoneSyncWriter(coordinator: coordinator, zone: .shared, libraryWritePolicy: .stage3(isOwner: true))
+    }
+
+    func testCatchingUpReadsNoStoredVersionThatIsTheSame() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        _ = state.hasAnyBase
+        let local = InMemorySyncLocalStore(records)
+        let writer: PhoneSyncWriter = writer(state, local)
+        let loads: Int = state.baseShardDiskLoads
+        let started = Date()
+        writer.catchUp(localRecords: Array(local.records.values))
+        let read: Int = state.baseShardDiskLoads - loads
+        print("SYNCREADS catch-up over \(records.count) records: \(read) files read, \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
+        XCTAssertTrue(writer.coordinator.pending.isEmpty)
+        XCTAssertEqual(read, 0)
+    }
+
+    func testCatchingUpStillFindsWhatChanged() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        let local = InMemorySyncLocalStore(records)
+        // Changed here later, changed here with an earlier clock, and new here.
+        local.write(SyncFixtures.memory("mem1", media: "m1", text: "changed", at: 1_000_000))
+        local.write(SyncFixtures.memory("mem2", media: "m2", text: "older words", at: -1_000))
+        local.write(SyncFixtures.memory("new", media: "m3", text: "new", at: 5))
+        let writer: PhoneSyncWriter = writer(state, local)
+        writer.catchUp(localRecords: Array(local.records.values))
+        let pending: SyncPendingQueue = writer.coordinator.pending
+        XCTAssertTrue(pending.hasPendingSave(SyncRecordKey(.memory, "mem1")))
+        XCTAssertTrue(pending.hasPendingSave(SyncRecordKey(.memory, "new")))
+        XCTAssertFalse(pending.hasPendingSave(SyncRecordKey(.memory, "mem2")))
+        XCTAssertEqual(local.record(for: SyncRecordKey(.memory, "mem2"))?.string("text"), "synthetic words 2")
+        XCTAssertTrue(local.records.values.contains { $0.type == .memoryRevision && $0.string("text") == "older words" })
+        XCTAssertTrue(pending.keys(for: .delete).isEmpty)
+    }
+
+    func testAListingOfTheZoneReadsNoStoredVersion() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        _ = state.hasAnyBase
+        let loads: Int = state.baseShardDiskLoads
+        let gone: [SyncRecord] = [records[1], records[2]]
+        let present: Set<String> = Set(records.map(name)).subtracting(gone.map(name))
+        let missing = state.bases(missingFrom: present)
+        XCTAssertEqual(Set(missing.map(\.key)), Set(gone.map(\.key)))
+        XCTAssertEqual(Set(missing.map(\.recordName)), Set(gone.map(name)))
+        XCTAssertEqual(state.baseShardDiskLoads - loads, 0)
+        // Nothing stored, and a version removed or set since.
+        state.removeBase(gone[0].key)
+        XCTAssertEqual(state.bases(missingFrom: present).map(\.key), [gone[1].key])
+        XCTAssertEqual(state.bases(missingFrom: []).count, records.count - 1)
+        try state.reset()
+        XCTAssertTrue(state.bases(missingFrom: []).isEmpty)
+    }
+}

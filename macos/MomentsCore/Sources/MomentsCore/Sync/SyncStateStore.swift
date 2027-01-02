@@ -966,6 +966,19 @@ public final class SyncStateStore {
         ensureBaseIndex()[key]?.comparableDigest
     }
 
+    /// Whether the last server version of this record is the same as `record`.
+    /// Answered from memory, without reading the version itself.
+    func holdsSameVersion(as record: SyncRecord) -> Bool {
+        baseComparableDigest(for: record.key) == SyncCoordinator.comparableDigest(record)
+    }
+
+    /// The records this device has a server version of that are not among the
+    /// record names a listing of the whole zone brought, with their names.
+    /// Answered from memory.
+    public func bases(missingFrom present: Set<String>) -> [(key: SyncRecordKey, recordName: String)] {
+        ensureBaseIndex().compactMap { present.contains($1.recordName) ? nil : (key: $0, recordName: $1.recordName) }
+    }
+
     var hasNonLocalMedia: Bool {
         _ = ensureBaseIndex()
         return nonLocalMediaCount > 0
