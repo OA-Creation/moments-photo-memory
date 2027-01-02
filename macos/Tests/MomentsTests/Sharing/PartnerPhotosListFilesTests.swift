@@ -179,6 +179,39 @@ final class PartnerPhotosListFilesTests: XCTestCase {
         XCTAssertEqual(library.written.count, 5)
     }
 
+    /// Without a library save in between, a restart knows nothing but the
+    /// pending mark: the person's own photo must not become one Moments wrote.
+    @MainActor
+    func testAMatchedPhotoStaysThePersonsOwnAfterARestart() async throws {
+        let store = PartnerAssetBindingStore(localCacheURL: bindingsURL)
+        let writeGuard = PartnerPhotosWriteGuard(storageURL: guardURL)
+        writeGuard.register("written-by-moments")
+        for (mediaID, localID, cloud) in [("m1", "own", "cloud-own"), ("m2", "own-2", ""), ("m3", "written-by-moments", "c3")] {
+            let matched = PartnerAssetBinding(
+                mediaID: mediaID, cloudIdentifier: cloud, origin: .matchedExisting, mediaKindRaw: "photo", updatedAt: t0
+            )
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            try store.recordBinding(
+                matched, localIdentifier: localID, writeGuard: writeGuard, in: ModelContext(container), save: false
+            )
+        }
+        store.saveChanges()
+
+        let library = ListFilesLibraryClient()
+        library.givesCloudIDs = true
+        let restarted = PartnerAssetBindingStore(localCacheURL: bindingsURL)
+        let guardAgain = PartnerPhotosWriteGuard(storageURL: guardURL)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let done = await saver(library, restarted, guardAgain).retryPendingCloudIDPromotions(in: ModelContext(container))
+        XCTAssertTrue(done)
+        XCTAssertEqual(restarted.binding(for: "m1")?.origin, .matchedExisting)
+        XCTAssertEqual(restarted.binding(for: "m2")?.origin, .matchedExisting)
+        XCTAssertEqual(restarted.binding(for: "m3")?.origin, .savedByMoments)
+        XCTAssertFalse(guardAgain.shouldSkipImportEcho(localIdentifier: "own", bindingStore: restarted))
+        XCTAssertFalse(guardAgain.contains("own-2"))
+        XCTAssertEqual(restarted.pendingCloudIDPromotions(), [:])
+    }
+
     private func items(_ count: Int) -> [PartnerMediaDescriptor] {
         (0..<count).map { PartnerMediaDescriptor(mediaID: "partner-photo-number-\($0)", captureDate: t0, width: 10, height: 10) }
     }

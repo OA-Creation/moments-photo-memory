@@ -595,8 +595,8 @@ final class PartnerAssetBindingStore: Sendable {
     /// (for `.savedByMoments`), and the sharded `.own` `LocalDecision` row in
     /// `context` (or `LibraryDecisions.shared` when `context` is nil).
     ///
-    /// With `save: false` nothing is written here and a pending promotion
-    /// stays: the caller first saves `context`, then clears the promotion and
+    /// With `save: false` nothing is written here and the photo counts as
+    /// pending: the caller first saves `context`, then clears the mark and
     /// calls ``saveChanges()``. The other way round, a crash in between would
     /// lose the synced binding with nothing left to make it again.
     func recordBinding(
@@ -613,6 +613,9 @@ final class PartnerAssetBindingStore: Sendable {
         ingestSyncedBindings([binding.mediaID: binding])
         if let localIdentifier, !localIdentifier.isEmpty {
             setLocalIdentifier(localIdentifier, forMediaID: binding.mediaID, save: false)
+            if !save || binding.cloudIdentifier.isEmpty {
+                markPendingCloudIDPromotion(mediaID: binding.mediaID, localIdentifier: localIdentifier, save: false)
+            }
         }
         if !binding.cloudIdentifier.isEmpty {
             if save { clearPendingCloudIDPromotion(mediaID: binding.mediaID, save: false) }
@@ -621,8 +624,6 @@ final class PartnerAssetBindingStore: Sendable {
             } else {
                 Self.upsertSyncedBindingInLibraryDecisions(binding)
             }
-        } else if let localIdentifier, !localIdentifier.isEmpty {
-            markPendingCloudIDPromotion(mediaID: binding.mediaID, localIdentifier: localIdentifier, save: false)
         }
     }
 
@@ -2194,7 +2195,7 @@ actor PartnerPhotosAutoSaver {
                         assetRevision: entry.motionURL != nil ? 2 : 1,
                         updatedAt: now()
                     )
-                    if record(binding, localIdentifier: existingLocalID, in: context) { bound.append(item.mediaID) }
+                    if !record(binding, localIdentifier: existingLocalID, in: context, bound: &bound) { summary.hadWriteFailure = true }
                     newlyBoundMediaIDs.insert(item.mediaID)
                     summary.matchedExisting += 1
 
@@ -2269,7 +2270,7 @@ actor PartnerPhotosAutoSaver {
                             assetRevision: payload.assetRevision,
                             updatedAt: now()
                         )
-                        if record(binding, localIdentifier: localID, in: context) { bound.append(payload.mediaID) }
+                        if !record(binding, localIdentifier: localID, in: context, bound: &bound) { summary.hadWriteFailure = true }
                         newlyBoundMediaIDs.insert(payload.mediaID)
                         summary.savedNew += 1
                     }
@@ -2315,14 +2316,18 @@ actor PartnerPhotosAutoSaver {
         return summary
     }
 
-    /// Puts one binding into `context`, unsaved: ``finish(_:in:)`` is next.
-    /// True when it has its synced half, so nothing of it is pending any more.
-    private func record(_ binding: PartnerAssetBinding, localIdentifier: String, in context: ModelContext?) -> Bool {
+    /// Puts one binding into `context`, unsaved: ``finish(_:in:)`` is next, and
+    /// gets the photo in `bound` when it has its synced half. False when the
+    /// library refused; the photo then stays pending.
+    private func record(
+        _ binding: PartnerAssetBinding, localIdentifier: String, in context: ModelContext?, bound: inout [String]
+    ) -> Bool {
         do {
             try bindingStore.recordBinding(
                 binding, localIdentifier: localIdentifier, writeGuard: writeGuard, in: context, save: false
             )
-            return !binding.cloudIdentifier.isEmpty
+            if !binding.cloudIdentifier.isEmpty { bound.append(binding.mediaID) }
+            return true
         } catch {
             MomentsLog.error(.sharing, "partner-photos-binding-failed", error: error)
             return false
@@ -2337,10 +2342,6 @@ actor PartnerPhotosAutoSaver {
                 try context.save()
             } catch {
                 MomentsLog.error(.sharing, "partner-photos-binding-save-failed", error: error)
-                for mediaID in bound {
-                    guard let localID = bindingStore.localIdentifier(for: mediaID) else { continue }
-                    bindingStore.markPendingCloudIDPromotion(mediaID: mediaID, localIdentifier: localID, save: false)
-                }
                 bound = []
                 bindingStore.saveChanges()
                 return false
@@ -2361,20 +2362,23 @@ actor PartnerPhotosAutoSaver {
         let cloudIDs = await libraryClient.cloudIdentifiers(forLocalIdentifiers: Array(pending.values))
         guard !cloudIDs.isEmpty else { return true }
         var bound: [String] = []
+        var recordedAll = true
         for (mediaID, localID) in pending {
             guard let cloudID = cloudIDs[localID], !cloudID.isEmpty else { continue }
             let existing = bindingStore.binding(for: mediaID)
             let promoted = PartnerAssetBinding(
                 mediaID: mediaID,
                 cloudIdentifier: cloudID,
-                origin: existing?.origin ?? .savedByMoments,
+                // After a restart only the guard knows which photos Moments
+                // wrote; any other is the person's own and must not be hidden.
+                origin: existing?.origin ?? (writeGuard.contains(localID) ? .savedByMoments : .matchedExisting),
                 mediaKindRaw: existing?.mediaKindRaw ?? MediaKind.photo.rawValue,
                 assetRevision: existing?.assetRevision ?? 1,
                 updatedAt: now()
             )
-            if record(promoted, localIdentifier: localID, in: context) { bound.append(mediaID) }
+            if !record(promoted, localIdentifier: localID, in: context, bound: &bound) { recordedAll = false }
         }
-        return finish(&bound, in: context)
+        return finish(&bound, in: context) && recordedAll
     }
 
     /// Processes either only `pendingFreshMediaIDs` (incremental fast path) or
