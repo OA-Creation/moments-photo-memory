@@ -440,6 +440,19 @@ final class ChapterCoverTests: XCTestCase {
         XCTAssertEqual(ai.imageCounts, [12], "All there again: it goes")
     }
 
+    /// p1 is not on the short list, but its words are in the question.
+    func testWordsOfAPhotoGoneForGoodSinceThePassBeganAreNotSent() async throws {
+        let (trip, items) = try chapter()
+        let context = try XCTUnwrap(container?.mainContext)
+        try context.save()
+        context.delete(try XCTUnwrap(items["p1"]))
+        try context.save()
+        let ai = AIRecord()
+        // The pass still holds the chapter with p1, as after a deletion half way.
+        await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items.filter { $0.key != "p1" }, memories: [], context: nil, askAI: true)
+        XCTAssertTrue(ai.prompts.isEmpty)
+    }
+
     /// Recently Deleted while the question waits for the service.
     func testPicturesInLineAreNotSentOnceTheLeaveIsGone() async throws {
         let sends = SendTally()

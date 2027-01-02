@@ -1311,10 +1311,14 @@ struct CloudOrganizer: NoteOrganizing {
     func organize(_ context: NoteOrganizerContext, for priority: AIPriority) async throws -> NoteOrganizerResult {
         let endpoint = try endpoint.get()
         let question = NotePrompt.question(for: context, wait: wait)
-        let send = self.send
-        let text = try await throttle.ask(endpoint, priority) {
+        let transport = self.send
+        // Before every send: `AIService.ask` may send a question twice.
+        let send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { (request: URLRequest) in
             try await AILeave.check()
-            return try await AIService.ask(question, of: endpoint, send: send)
+            return try await transport(request)
+        }
+        let text = try await throttle.ask(endpoint, priority) {
+            try await AIService.ask(question, of: endpoint, send: send)
         }
         return try NoteOrganizerParser.parse(text)
     }

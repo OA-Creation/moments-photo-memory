@@ -549,15 +549,14 @@ final class ChapterCoverRunner {
         }
     }
 
-    /// Whether every picture's photo is still in the library and no photo
-    /// with words in the question is in Recently Deleted.
+    /// Whether every photo with its picture or words in the question is
+    /// still in the library: not in Recently Deleted, not gone for good.
     private static func noneDeleted(pictures: [String], words: [String], context: ModelContext?) -> Bool {
         guard let context else { return false }
         let ids: [String] = Array(Set(pictures + words))
         guard let rows = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) })) else { return false }
         let live: Set<String> = Set(rows.filter { $0.deletedAt == nil }.map(\.id))
-        let deleted: Set<String> = Set(rows.filter { $0.deletedAt != nil }.map(\.id))
-        return live.isSuperset(of: pictures) && deleted.isSubset(of: live)
+        return live.isSuperset(of: ids)
     }
 
     /// The photos a chapter's cover may come from, as the ranking reads

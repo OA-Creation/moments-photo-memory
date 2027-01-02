@@ -1471,12 +1471,95 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(note.status, .waiting)
         XCTAssertNil(service.reminder(for: binned))
 
-        binned.deletedAt = nil
-        try context.save()
-        service.setupWorks()
-        await service.roundFinished()
+        RecentlyDeleted.recover([binned], context: context)
+        for _ in 0..<2000 where note.status != .nothingFound {
+            await Task.yield()
+            await service.roundFinished()
+        }
         XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
         XCTAssertEqual(note.status, .nothingFound)
+    }
+
+    /// Kept notes don't go by themselves on a personal plan; words held back
+    /// only because the photo was deleted do, once it is put back.
+    func testWordsHeldBackOnAPersonalPlanGoOnceThePhotoIsPutBack() async throws {
+        let context = try makeContext()
+        let binned = try photo("a", memory: "Synthetic memory A", in: context)
+        binned.deletedAt = Date()
+        try context.save()
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, [])
+
+        RecentlyDeleted.recover([binned], context: context)
+        for _ in 0..<2000 where note.status != .nothingFound {
+            await Task.yield()
+            await service.roundFinished()
+        }
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+    }
+
+    func testRetryOnADeletedPhotoSendsNothingAndKeepsItsLine() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        item.deletedAt = Date()
+        try context.save()
+        XCTAssertFalse(service.retry(for: item, context: context))
+        XCTAssertEqual(organizer.asked.count, 1)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey)
+        XCTAssertEqual(service.lastFailure(for: item)?.kind, .badKey)
+    }
+
+    /// One id, two rows: the one in the library counts.
+    func testAPhotoWithASecondRowInRecentlyDeletedIsStillSent() async throws {
+        let context = try makeContext()
+        let twin = insertItem("a", in: context)
+        twin.deletedAt = Date()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+    }
+
+    /// A service that rejects the reasoning parameter gets the question once
+    /// more without it: not when the photo was deleted in between.
+    func testTheSecondSendOfAQuestionAsksAgain() async throws {
+        let context = try makeContext()
+        for (deletes, expected) in [(false, 2), (true, 1)] {
+            let item = try photo("photo-\(deletes)", memory: "Synthetic memory", in: context)
+            let sends = SendCount()
+            // A name of its own: a rejection is remembered per model.
+            let endpoint = AIEndpoint(
+                style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")),
+                apiKey: "k", model: "synthetic-\(UUID().uuidString)", reasoningEffort: .low
+            )
+            let rejects = answering(400, ["error": ["message": "Unsupported parameter: reasoning_effort"]])
+            let cloud = CloudOrganizer(endpoint: .success(endpoint), send: { (request: URLRequest) in
+                await sends.add()
+                if deletes {
+                    try await MainActor.run {
+                        item.deletedAt = Date()
+                        try context.save()
+                    }
+                }
+                return try await rejects(request)
+            }, throttle: AIThrottle())
+            let service = try makeService({ [cloud] })
+            let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+            for _ in 0..<500 where !service.runningNoteIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            let count = await sends.count
+            XCTAssertEqual(count, expected, "deleted in between: \(deletes)")
+            if deletes { XCTAssertEqual(note.status, .waiting) }
+        }
     }
 
     func testAPhotoDeletedWhileOneModelReadsGoesToNoOther() async throws {
