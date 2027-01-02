@@ -173,4 +173,228 @@ final class ShareHistoryMarksTests: XCTestCase {
         XCTAssertTrue(try history(container).hasEnded(mark("_first")))
         XCTAssertEqual(store.loadShareHistory(), try history(container).entries)
     }
+
+    /// The library is an older one again, without the entries; the list
+    /// beside the settings puts them back.
+    func testARestoredLibraryGetsItsEntriesBack() async throws {
+        let container = try library()
+        let (controller, store) = try self.controller(container, settings: .init(partnerAccountID: "_second", role: .owner))
+        try store.saveShareHistory([
+            .init(.start, partner: mark("_first"), at: t0), .init(.end, partner: mark("_first"), at: t0.addingTimeInterval(10)),
+            .init(.start, partner: mark("_second"), at: t0.addingTimeInterval(20))
+        ])
+        controller.testLoadShareHistory()
+        XCTAssertEqual(try history(container).entries.count, 3)
+        let second = try await queued(container, controller.shareHistoryGate)
+        XCTAssertTrue(second.isDisjoint(with: old))
+    }
+
+    func testAnOlderLibraryCountsAsSharedWithWhomItHoldsThingsFrom() throws {
+        // Nobody shares now, or an invitation was open during the update.
+        for role in [nil, SyncStateStore.Role.owner] {
+            let container = try library(partnersPost: "_first")
+            let (controller, store) = try self.controller(container, settings: .init(role: role), name: "account-\(role?.rawValue ?? "none")")
+            controller.testLoadShareHistory()
+            XCTAssertTrue(try history(container).hasEnded(mark("_first")))
+            XCTAssertTrue(try history(container).holds(madeAt: t0, from: mark("_second")))
+            XCTAssertFalse(try history(container).holds(madeAt: t0, from: mark("_first")))
+            let before = store.loadShareHistory()
+            controller.testLoadShareHistory()
+            XCTAssertEqual(store.loadShareHistory(), before, "looked for once")
+        }
+    }
+
+    /// Nor does an invitation that was withdrawn before anyone joined count.
+    func testALibraryNobodySharedStaysFree() throws {
+        let container = try library()
+        let (controller, store) = try self.controller(container, settings: .init())
+        try FileManager.default.createDirectory(
+            at: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner), withIntermediateDirectories: true
+        )
+        controller.testLoadShareHistory()
+        XCTAssertEqual(store.loadShareHistory(), [])
+        XCTAssertTrue(try history(container).entries.isEmpty)
+    }
+
+    /// Nothing says who it was: it stays here and goes to nobody.
+    func testAShareLeftLongAgoWithSomebodyUnknown() throws {
+        let container = try library()
+        let (controller, store) = try self.controller(container, settings: .init())
+        try FileManager.default.createDirectory(
+            at: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant), withIntermediateDirectories: true
+        )
+        controller.testLoadShareHistory()
+        XCTAssertTrue(try history(container).holds(madeAt: t0, from: mark("_first")))
+    }
+
+    func testWhoeverChangedSomethingWasInTheShare() throws {
+        let container = try library()
+        let place = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<WishlistPlace>()).first)
+        place.updatedBy = "_first"
+        try container.mainContext.save()
+        XCTAssertEqual(try ShareHistoryMarks.otherPeople(in: container, account: "_me"), ["_first"])
+    }
+
+    /// The person used this library with another account of theirs before.
+    func testAnEarlierAccountOfOnesOwnIsNotSomebodyElse() throws {
+        for joinedOne in [false, true] { try checkEarlierAccount(joinedOne: joinedOne) }
+    }
+
+    /// `joinedOne`: with that account they once were in somebody's share.
+    private func checkEarlierAccount(joinedOne: Bool) throws {
+        let container = try library()
+        container.mainContext.insert(Memory(text: "Mine", updatedBy: "_me-before", mediaID: "photo"))
+        try container.mainContext.save()
+        let root = folder.appending(path: "root-\(joinedOne)", directoryHint: .isDirectory)
+        let before: URL = SyncStateStore.accountFolder(root: root, accountID: "_me-before")
+        _ = try SyncStateStore(folder: before)
+        if joinedOne { _ = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: before, role: .participant)) }
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "_me"))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "_me", settingsStore: store)
+        controller.testLoadShareHistory()
+        XCTAssertEqual(try history(container).holds(madeAt: t0, from: mark("_second")), joinedOne)
+    }
+
+    /// Only another name says that the partner is gone.
+    func testAnAcceptedPartnerWithoutANameIsNotGone() throws {
+        let container = try library()
+        let (controller, store) = try self.controller(container, settings: .init(partnerAccountID: "_first", role: .owner))
+        controller.testNotePartnerAccepted("_first")
+        controller.testNotePartnerAccepted(nil)
+        XCTAssertFalse(try history(container).hasEnded(mark("_first")))
+        XCTAssertEqual(store.loadSettings().partnerAccountID, "_first")
+        controller.testNotePartnerAccepted("_second")
+        XCTAssertTrue(try history(container).hasEnded(mark("_first")))
+        XCTAssertEqual(try history(container).partner(at: .now), mark("_second"))
+        XCTAssertEqual(store.loadSettings().partnerAccountID, "_second")
+    }
+
+    func testAnotherShareFoundAfterBeingAwayEndsTheOneKnown() throws {
+        let container = try library()
+        let (controller, store) = try self.controller(
+            container, settings: .init(partnerAccountID: "_first", role: .owner, sharingSince: t0.addingTimeInterval(-100))
+        )
+        controller.testNotePartnerJoined()
+        controller.testNoteSharingSince(t0.addingTimeInterval(-99.6))
+        XCTAssertFalse(try history(container).hasEnded(mark("_first")), "the same share, its date read with less precision")
+        controller.testNoteSharingSince(t0.addingTimeInterval(100))
+        XCTAssertTrue(try history(container).hasEnded(mark("_first")))
+        XCTAssertNil(store.loadSettings().partnerAccountID, "who is in the new share is read from iCloud")
+    }
+
+    func testEntriesTravelAndAreNeverTakenBack() throws {
+        let container = try library()
+        let entries = try ShareHistoryMarks.add(
+            [.init(.start, partner: "digest", at: t0), .init(.end, partner: "digest", at: t0.addingTimeInterval(1))], to: container
+        )
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(try ShareHistoryMarks.add(try history(container).entries, to: container), [], "once is enough")
+        let here = syncStore(container)
+        let records: [SyncRecord] = try here.allRecords().filter { entries.contains($0.key) }
+        XCTAssertEqual(records.count, 2)
+
+        let other = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(other)
+        let there = syncStore(other)
+        records.forEach(there.apply)
+        try there.save()
+        XCTAssertEqual(try history(other), try history(container))
+        for key in entries { XCTAssertEqual(there.applyDeletion(key), []) }
+        try there.save()
+        XCTAssertEqual(try history(other).entries.count, 2)
+    }
+
+    func testANewDeviceWaitsForItsOwnZoneBeforeOlderThingsGo() throws {
+        let container = try library()
+        let gate = self.gate(partner: "_first")
+        gate.enginesStart(hasOwnZone: true)
+        try addPost("new", at: .now.addingTimeInterval(60), to: container)
+        let store = syncStore(container)
+        for key in old {
+            XCTAssertTrue(store.isHeld(key, by: gate), "\(key)")
+            XCTAssertFalse(store.isHeld(key, by: gate, forGood: true), "\(key) stays queued meanwhile")
+        }
+        XCTAssertFalse(store.isHeld(SyncRecordKey(.dailyMoment, "new"), by: gate))
+        XCTAssertFalse(store.isHeld(SyncRecordKey(.memory, "any"), by: gate))
+        XCTAssertTrue(gate.noteOwnZoneRead())
+        XCTAssertFalse(gate.noteOwnZoneRead())
+        for key in old { XCTAssertFalse(store.isHeld(key, by: gate), "\(key)") }
+    }
+
+    /// Entries the own zone brings count at once, although the gate looked at
+    /// the library a moment ago.
+    func testWhatTheOwnZoneBringsCountsAtOnce() throws {
+        let container = try library()
+        let gate = self.gate(partner: "_second")
+        gate.enginesStart(hasOwnZone: true)
+        let store = syncStore(container)
+        for key in old { XCTAssertTrue(store.isHeld(key, by: gate), "\(key)") }
+
+        let other = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(other)
+        _ = try ShareHistoryMarks.add([
+            .init(.start, partner: mark("_first"), at: t0), .init(.end, partner: mark("_first"), at: t0.addingTimeInterval(10))
+        ], to: other)
+        try syncStore(other).allRecords().filter { $0.type == .peopleGroup }.forEach(store.apply)
+        try store.save()
+        _ = gate.noteOwnZoneRead()
+        for key in old { XCTAssertTrue(store.isHeld(key, by: gate), "\(key)") }
+    }
+
+    /// Another own device ended the share; this one still has its settings.
+    func testAnEndHeardFromTheOwnZoneCountsBeforeTheShareIsRead() throws {
+        let container = try library()
+        let gate = self.gate(partner: "_first"), store = syncStore(container)
+        for key in old { XCTAssertFalse(store.isHeld(key, by: gate), "\(key)") }
+        _ = try ShareHistoryMarks.add([
+            .init(.start, partner: mark("_first"), at: t0.addingTimeInterval(-10)), .init(.end, partner: mark("_first"), at: t0.addingTimeInterval(10)),
+            .init(.start, partner: mark("_second"), at: t0.addingTimeInterval(20))
+        ], to: container)
+        for key in old { XCTAssertTrue(store.isHeld(key, by: gate), "\(key)") }
+    }
+
+    func testThePartnersOwnOlderThingsAndRepliesToThemGo() throws {
+        let container = try library(partnersPost: "_second")
+        container.mainContext.insert(DailyReply(id: "mine", dailyMomentID: "theirs", text: "Nice"))
+        try container.mainContext.save()
+        _ = try ShareHistoryMarks.add([
+            .init(.start, partner: mark("_first"), at: t0.addingTimeInterval(-10)), .init(.end, partner: mark("_first"), at: t0.addingTimeInterval(10))
+        ], to: container)
+        let gate = self.gate(partner: "_second"), store = syncStore(container)
+        XCTAssertFalse(store.isHeld(SyncRecordKey(.dailyMoment, "theirs"), by: gate))
+        XCTAssertFalse(store.isHeld(SyncRecordKey(.dailyReply, "mine"), by: gate))
+        for key in old { XCTAssertTrue(store.isHeld(key, by: gate), "\(key)") }
+    }
+
+    /// An invited person with only an iPhone has no own zone, and never gets
+    /// one: iCloud's answer ends the wait.
+    func testAnInvitedPersonsIPhoneWithoutAnOwnZoneDoesNotWaitForEver() async throws {
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        for hasZone in [false, true] {
+            let container = try library()
+            let gate = self.gate(partner: "_first")
+            gate.enginesStart(hasOwnZone: true)
+            let own = try CloudSyncEngine.makeForTesting(
+                container: container, scope: .privateDatabase,
+                zones: [.init(
+                    space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own-\(hasZone)"), phonePushOnly: true, isPartner: true,
+                    shareHistory: gate, othersTripsProvider: { [] }, sharedZoneReadyProvider: { true }, recordNameKey: Data(repeating: 0x55, count: 32)
+                )],
+                accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_first"),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "phone"
+            )
+            let board = PlaceBoard()
+            await own.setPlaceBoard(board)
+            await own.testAttachFakeSyncBackend(FakeCloudSyncBackend(initialZones: hasZone ? [ownZone] : []))
+            await own.start()
+            for _ in 0..<2 {
+                board.beginPass()
+                _ = await own.syncNow()
+                board.endPass()
+            }
+            XCTAssertFalse(syncStore(container).isHeld(SyncRecordKey(.dailyMoment, "post"), by: gate), "own zone: \(hasZone)")
+            await own.stop()
+        }
+    }
 }

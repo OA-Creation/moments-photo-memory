@@ -1544,9 +1544,9 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         app.terminate()
         if let settings = settingsWithAccountProblem("anothersLibrary") {
-            shot("13", "共享：Apple 账号已更换", base: settings)
+            shot("15", "共享：Apple 账号已更换", base: settings)
         } else {
-            missing("13", "共享：Apple 账号已更换", "设置里没有 Apple 账号已更换的那一行")
+            missing("15", "共享：Apple 账号已更换", "设置里没有 Apple 账号已更换的那一行")
         }
         finish()
     }
