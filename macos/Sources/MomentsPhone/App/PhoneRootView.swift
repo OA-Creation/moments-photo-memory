@@ -555,9 +555,10 @@ private struct PhoneSessionView: View {
 
     /// The newest daily send that did not go out. It waits while another bar has
     /// the place, and while a photo is open: its page gives the words back itself.
+    /// Never on show for another iCloud account than the one that sent it.
     private var failedDailySend: DailySendItem? {
-        guard session.daily.isDailyCirclesEnabled, let quickSend = session.daily.quickSend,
-              quickSend.activeUndoBanner == nil, partnerToast == nil else { return nil }
+        guard session.daily.isDailyCirclesEnabled, !session.daily.isLockedForForeignAccount,
+              let quickSend = session.daily.quickSend, quickSend.activeUndoBanner == nil, partnerToast == nil else { return nil }
         switch router.rootPath.last {
         case .photo, .recentLocalPhoto: return nil
         case .chapter, .dailyFeed, nil: return quickSend.failedSends.last
@@ -567,7 +568,9 @@ private struct PhoneSessionView: View {
     private func sendDailyAgain(_ draft: DailySendDraft) {
         session.daily.quickSend?.sendAgain(
             draftID: draft.id,
-            imageSource: .photo(of: draft, thumbnails: session.thumbnails, shelf: session.shelf),
+            imageSource: .photo(
+                of: draft, container: session.container, thumbnails: session.thumbnails, shelf: session.shelf
+            ),
             hasPartnerShare: hasPartnerShare,
             myInitial: String(storedMyName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)),
             partnerInitial: String(storedPartnerName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1))

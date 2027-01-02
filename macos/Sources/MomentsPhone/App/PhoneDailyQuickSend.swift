@@ -142,6 +142,7 @@ final class PhoneDailyQuickSend {
         let snapshot = (memory: lastSendMemory, cold: isColdLaunchSession)
         let result = sendQueue.enqueue(draft, imageSource: imageSource, dailyCirclesEnabled: isDailyCirclesEnabled)
         if case .success(let item) = result {
+            forgetFailedPicture(replacedBy: item.draft)
             memorySnapshotByDraftID[item.id] = snapshot
             sendKeysByDraftID[item.id] = dedupeKey
             isColdLaunchSession = false; lastRestoredDraft = nil
@@ -198,6 +199,22 @@ final class PhoneDailyQuickSend {
             recipients: [], remarkText: words, photosLocalIdentifier: photoID,
             otherPhotoIDs: otherPhotoIDs.subtracting([photoID]).sorted()
         ))
+    }
+
+    /// The same photo goes to the same people again: an earlier failure without
+    /// words is settled, or "Try again" would send it twice.
+    private func forgetFailedPicture(replacedBy draft: DailySendDraft) {
+        let photoIDs: Set<String> = Self.photoIDs(of: draft)
+        let replaced: [DailySendItem] = failedSends.filter { (item: DailySendItem) in
+            item.id != draft.id && Set(item.draft.recipients) == Set(draft.recipients)
+                && item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !photoIDs.isDisjoint(with: Self.photoIDs(of: item.draft))
+        }
+        sendQueue.discardUndelivered(draftIDs: Set(replaced.map(\.id)))
+    }
+
+    private static func photoIDs(of draft: DailySendDraft) -> Set<String> {
+        Set([draft.photosLocalIdentifier].compactMap { $0 } + (draft.otherPhotoIDs ?? []))
     }
 
     func discardUnsentWords(draftIDs: Set<String>) { sendQueue.discardUndelivered(draftIDs: draftIDs) }

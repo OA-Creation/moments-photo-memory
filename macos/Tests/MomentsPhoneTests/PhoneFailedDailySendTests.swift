@@ -51,8 +51,8 @@ final class PhoneFailedDailySendTests: XCTestCase {
         return try XCTUnwrap(image.jpegData(compressionQuality: 0.8))
     }
 
-    private func send(_ words: String, id: String, with quickSend: PhoneDailyQuickSend) async throws {
-        let draft = DailySendDraft(id: id, recipients: [.couple], remarkText: words, photosLocalIdentifier: "photo")
+    private func send(_ words: String, id: String, photoID: String = "photo", to recipients: [DailyRecipient] = [.couple], with quickSend: PhoneDailyQuickSend) async throws {
+        let draft = DailySendDraft(id: id, recipients: recipients, remarkText: words, photosLocalIdentifier: photoID)
         let result = quickSend.enqueueSend(draft: draft, imageSource: .encodedData(try jpeg()), recipientNames: ["Us"])
         guard case .success = result else { return XCTFail("Expected the send to be queued") }
     }
@@ -101,6 +101,20 @@ final class PhoneFailedDailySendTests: XCTestCase {
         _ = try quickSend.sendAgain(draftID: "failed", imageSource: .encodedData(try jpeg()), hasPartnerShare: true).get()
         await quickSend.waitForInFlightSends()
         XCTAssertEqual(quickSend.failedSends.map(\.id), ["failed"])
+    }
+
+    /// Sent from the photo's own page instead of the notice: a tap on "Try
+    /// again" afterwards would deliver the photo twice.
+    func testSendingThePhotoFromItsPageSettlesAnEarlierFailureWithoutWords() async throws {
+        let before = try makeQuickSend(FailedSendDispatcher(fails: true))
+        for (id, photoID) in [("same", "photo"), ("other", "another")] {
+            try await send("", id: id, photoID: photoID, with: before)
+            await before.waitForInFlightSends()
+        }
+        let after = try makeQuickSend(FailedSendDispatcher())
+        try await send("With words now", id: "new", with: after)
+        await after.waitForInFlightSends()
+        XCTAssertEqual(after.failedSends.map(\.id), ["other"])
     }
 
     func testQuittingInsideTheFiveSecondsIsTold() async throws {
@@ -178,7 +192,7 @@ final class PhoneFailedDailySendTests: XCTestCase {
         let recent = RecentPhotosController(provider: SyntheticRecentPhotosProvider(authorizationStatus: .authorized))
         let picture: (DailySendDraft) async -> SharedPreview.Rendered? = { (draft: DailySendDraft) in
             await DailySendImageSource.photo(
-                of: draft, thumbnails: session.thumbnails, shelf: session.shelf, recentPhotos: { recent }
+                of: draft, container: session.container, thumbnails: session.thumbnails, shelf: session.shelf, recentPhotos: { recent }
             ).renderScrubbedPreview()
         }
         let library = DailySendDraft(recipients: [.couple], remarkText: "", photosLocalIdentifier: "gone", otherPhotoIDs: [item.id])
@@ -186,6 +200,21 @@ final class PhoneFailedDailySendTests: XCTestCase {
         XCTAssertNotNil(fromLibrary)
         let fromRecent = await picture(DailySendDraft(recipients: [.couple], remarkText: "", photosLocalIdentifier: "synth-today-1"))
         XCTAssertNotNil(fromRecent)
+
+        // Sent from Recent, then deleted in Moments: Apple Photos still has it.
+        item.deletedAt = .now
+        try session.container.mainContext.save()
+        let deleted = DailySendDraft(
+            recipients: [.couple], remarkText: "", photosLocalIdentifier: "synth-today-1", otherPhotoIDs: [item.id]
+        )
+        let fromDeleted = await picture(deleted)
+        XCTAssertNil(fromDeleted, "A photo in Recently Deleted must not go out")
+
+        // Brought into the library only after it was sent.
+        item.photosLocalIdentifier = "synth-today-1"
+        try session.container.mainContext.save()
+        let fromImported = await picture(DailySendDraft(recipients: [.couple], remarkText: "", photosLocalIdentifier: "synth-today-1"))
+        XCTAssertNil(fromImported)
     }
 
     func testTheNoticeShowsTheStartOfTheWords() {

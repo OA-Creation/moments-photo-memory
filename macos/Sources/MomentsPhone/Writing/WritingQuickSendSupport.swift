@@ -53,32 +53,6 @@ extension DailySendImageSource {
     }
 }
 
-extension DailySendImageSource {
-    /// The picture of a draft that did not go out, found by the photo's IDs: its
-    /// page is closed, and the app may have been quit since. A photo in Recently
-    /// Deleted is not on the shelf and so is not sent.
-    @MainActor
-    static func photo(
-        of draft: DailySendDraft, thumbnails: PhoneThumbnails, shelf: ChapterShelf,
-        recentPhotos: @escaping @MainActor @Sendable () -> RecentPhotosController = { RecentPhotosController() }
-    ) -> DailySendImageSource {
-        let sentID: String? = draft.photosLocalIdentifier
-        let photoIDs: [String] = [sentID].compactMap { $0 } + (draft.otherPhotoIDs ?? [])
-        let load: @MainActor @Sendable () async -> Data? = {
-            for photoID in photoIDs {
-                let libraryID: String = shelf.primaryPhotoID(for: photoID)
-                guard shelf.photo(id: libraryID) != nil else { continue }
-                let image: UIImage? = await thumbnails.image(for: libraryID, longEdgePixels: SharedPreview.maxPixelSize)
-                if let image { return image.jpegData(compressionQuality: 0.9) }
-            }
-            guard let sentID else { return nil }
-            let image: UIImage? = await recentPhotos().image(forLocalIdentifier: sentID, longEdgePixels: SharedPreview.maxPixelSize)
-            return image?.jpegData(compressionQuality: 0.9)
-        }
-        return .deferred { await load() }
-    }
-}
-
 /// Compact quick-send footer inside `WritingPage`'s typing capsule (behind `DailyCirclesFlag`):
 /// displays on-device face-match preselect notice, group-photo degrade badge, and calm
 /// 5-second undo / chapter-isolation reminder.
