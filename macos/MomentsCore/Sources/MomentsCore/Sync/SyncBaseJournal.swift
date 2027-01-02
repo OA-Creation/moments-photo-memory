@@ -8,8 +8,8 @@ import Foundation
 /// version, or no version once it is gone. The newest line of a record counts
 /// and wins over its shard. A flush adds its lines and puts them on disk before
 /// it returns. Once the file is large, or the app starts again, the lines go
-/// into the shards, and only when those are on disk does the file go: a stop anywhere in between leaves
-/// lines that say again what a shard already holds.
+/// into the shards, and only when those are on disk does the file go: a stop
+/// anywhere in between leaves lines that say again what a shard already holds.
 ///
 /// A stop while lines are added can leave a broken end. It is skipped, as the
 /// flush never finished, and cut off before the next line goes in.
