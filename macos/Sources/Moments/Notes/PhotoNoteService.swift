@@ -591,9 +591,9 @@ final class PhotoNoteService {
         }
     }
 
-    private func drop(_ note: PhotoNote, context: ModelContext) {
+    private func drop(_ note: PhotoNote, byHand: Bool = false, context: ModelContext) {
         forget(note.id)
-        context.delete(note)
+        if byHand { context.deleteByHand(note) } else { context.delete(note) }
         context.saveOrReport()
     }
 
@@ -613,7 +613,7 @@ final class PhotoNoteService {
         var keptRemaining = false
         for note in notes where AuthorNames.isLocal(note.authorAccountID) && running[note.id] == nil {
             if !Self.isStillWritten(note.text, on: item) {
-                drop(note, context: context)
+                drop(note, byHand: true, context: context)
             } else {
                 keptRemaining = true
             }

@@ -193,6 +193,9 @@ public final class SyncCoordinator {
     /// Persisted keys explicitly authorized for removal from the owner's `.shared` zone.
     public private(set) var authorizedZoneRemovals: Set<SyncRecordKey>
     private var authorizedZoneRemovalsDirty = false
+    /// On the iPhone: first saves a batch let go of because their row was
+    /// gone, until the pass says whether the person deleted it.
+    private var savesWithoutRow: Set<SyncRecordKey> = []
     /// What belongs in the shared zone. Nil means the resolver has not run yet.
     public private(set) var sharedKeys: Set<SyncRecordKey>?
     /// Changes to records outside the shared set, checked again on the next
@@ -2088,7 +2091,12 @@ public final class SyncCoordinator {
             return
         }
         if state.hasBase(for: key) {
+            // Sharing its chapter again cancels what left with the chapter,
+            // never what the person deleted.
+            if isPhoneMode, authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
             enqueuePendingDelete(key)
+        } else if isPhoneMode, pending.pending(key)?.operation == .delete {
+            // Already taken back (``takeBackFirstSave(_:)``).
         } else if isPhoneMode, savesInFlight[key] != nil {
             // The first save is already on its way up: leave a delete
             // tombstone so the deletion goes out once the save lands.
@@ -2110,6 +2118,22 @@ public final class SyncCoordinator {
             // its copy does not come back (``restoredKeys``).
             discardPending(key)
         }
+    }
+
+    /// The person deleted by hand a record whose first save is still queued.
+    /// An earlier launch may have sent it without hearing the answer, so the
+    /// zone is told all the same; one it never had is no error. Only for an
+    /// ID made up once: a name put together from others (a draft, a choice, a
+    /// personal place name) may be another device's record by now.
+    func takeBackFirstSave(_ key: SyncRecordKey) {
+        guard isPhoneMode, key.type != .peopleGroup, !key.id.contains(":"), mayHaveSentFirstSave(key), !isIgnored(key) else { return }
+        deferred.remove(key)
+        savesWithoutRow.remove(key)
+        enqueuePendingDelete(key)
+    }
+
+    func mayHaveSentFirstSave(_ key: SyncRecordKey) -> Bool {
+        !state.hasBase(for: key) && (pending.hasPendingSave(key) || savesWithoutRow.contains(key))
     }
 
     /// The record currently in flight for `key`, if its first save is on its
@@ -2137,6 +2161,11 @@ public final class SyncCoordinator {
         var queued = Set<SyncRecordKey>()
         for key in keys.sorted() where key.type.spaces.contains(.shared) && !isIgnored(key) && state.hasBase(for: key) {
             deferred.remove(key)
+            // Deleted by hand before: that stays, whatever is shared later.
+            if isPhoneMode, pending.pending(key)?.operation == .delete, !authorizedZoneRemovals.contains(key) {
+                queued.insert(key)
+                continue
+            }
             if authorizedZoneRemovals.insert(key).inserted { authorizedZoneRemovalsDirty = true }
             if pending.pending(key)?.operation != .delete { enqueuePendingDelete(key) }
             queued.insert(key)
@@ -3429,6 +3458,7 @@ public final class SyncCoordinator {
                     continue
                 }
                 guard var record = liveRow(change.key) else {
+                    if isPhoneMode, !state.hasBase(for: change.key) { savesWithoutRow.insert(change.key) }
                     discardPendingSaveIfCurrent(change)
                     // His trip vanished here with an edit still queued: it comes back.
                     _ = keepsTripInZone(change.key)

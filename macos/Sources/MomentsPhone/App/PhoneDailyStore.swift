@@ -655,7 +655,7 @@ final class PhoneDailyStore {
         }
         let writeContext = ModelContext(container)
         writeContext.autosaveEnabled = false
-        PersonBindingStore.write(updated, in: writeContext, now: now)
+        PersonBindingStore.write(updated, byHand: true, in: writeContext, now: now)
         guard writeContext.saveOrReport() else {
             writeContext.rollback()
             return false

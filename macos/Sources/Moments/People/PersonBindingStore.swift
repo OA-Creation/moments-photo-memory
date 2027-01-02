@@ -91,11 +91,14 @@ enum PersonBindingStore {
     }
 
     /// Writes `bindings` directly into `LocalDecision` in `context` (caller saves `context`).
-    static func write(_ bindings: PersonRecipientBindings, in context: ModelContext, now: Date = .now) {
+    /// `byHand`: the person changed them, not a share or group that ended.
+    static func write(_ bindings: PersonRecipientBindings, byHand: Bool = false, in context: ModelContext, now: Date = .now) {
         let targetKey = key
         let rows = (try? context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == targetKey }))) ?? []
         if bindings.isEmpty {
-            for row in rows { context.delete(row) }
+            for row in rows {
+                if byHand { context.deleteByHand(row, now: now) } else { context.delete(row) }
+            }
             return
         }
         guard let payload = encodePayload(bindings),
