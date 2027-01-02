@@ -219,6 +219,7 @@ Sharing/ShareHistoryMarks.swift
 Sharing/LibraryOfAnotherAccount.swift
 Sharing/DailyOfAnEndedShare.swift
 Sharing/SharedPreview.swift
+Sharing/SharedPreviewMisses.swift
 Sharing/SharedPreviewProducer.swift
 Sharing/SharingController.swift
 Sharing/SwiftDataSyncStore.swift

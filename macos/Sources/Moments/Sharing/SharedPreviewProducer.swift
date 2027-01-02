@@ -12,7 +12,8 @@ import os
 /// whose original (or a sharp local copy) can't be read yet simply goes without
 /// a preview until a later sync — tiny degraded micro-thumbnails from Apple
 /// Photos' `.fastFormat` fallback are rejected rather than uploaded forever.
-/// Videos travel as a still for now.
+/// A photo without a usable picture here is not asked for again at every sync
+/// (`SharedPreviewMisses`). Videos travel as a still for now.
 enum SharedPreviewProducer {
     /// Minimum long edge (in pixels) required for a generated preview when the
     /// original photo is at least this large. Rejects Apple Photos' 32–120 px
@@ -66,6 +67,7 @@ enum SharedPreviewProducer {
     /// Writes the missing (or previously degraded) previews and returns how
     /// many were made.
     static func produce(_ sources: [Source], into files: SharedPreviewFiles) async -> Int {
+        let access: Int = SharedPreviewMisses.photosAccess()
         var made = 0
         for source in sources {
             if Task.isCancelled { break }
@@ -74,18 +76,39 @@ enum SharedPreviewProducer {
                !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
                 continue
             }
-            guard let image = await loadImage(source),
-                  isUsablePreview(
-                    pixelWidth: image.width,
-                    pixelHeight: image.height,
-                    originalWidth: source.pixelWidth,
-                    originalHeight: source.pixelHeight
-                  ),
-                  let rendered = SharedPreview.render(image),
-                  (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else { continue }
+            guard await makePreview(source, into: files, access: access, imageLoader: { await loadImage($0) }) else { continue }
             made += 1
         }
         return made
+    }
+
+    /// Loads, checks and writes one preview. Only a picture that is not here
+    /// counts as a miss: not a cancelled pass, and not a file that couldn't
+    /// be written.
+    private static func makePreview(
+        _ source: Source,
+        into files: SharedPreviewFiles,
+        access: Int,
+        imageLoader: @Sendable (Source) async -> CGImage?
+    ) async -> Bool {
+        guard !SharedPreviewMisses.waits(source, in: files, access: access) else { return false }
+        let news: UInt64 = SharedPreviewMisses.news
+        let image: CGImage? = await imageLoader(source)
+        guard !Task.isCancelled else { return false }
+        guard let image,
+              isUsablePreview(
+                pixelWidth: image.width,
+                pixelHeight: image.height,
+                originalWidth: source.pixelWidth,
+                originalHeight: source.pixelHeight
+              ),
+              let rendered = SharedPreview.render(image) else {
+            SharedPreviewMisses.missed(source, in: files, access: access, news: news)
+            return false
+        }
+        guard !Task.isCancelled, (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else { return false }
+        SharedPreviewMisses.made(source, in: files)
+        return true
     }
 
     /// Process-wide concurrency gate shared across `CloudSyncEngine` and
@@ -217,6 +240,7 @@ enum SharedPreviewProducer {
         let uniqueSources = sources.filter { seen.insert($0.mediaID).inserted }
         guard !uniqueSources.isEmpty, !Task.isCancelled else { return 0 }
 
+        let access: Int = SharedPreviewMisses.photosAccess()
         var made = 0
         var stopped = false
         var nextIndex = 0
@@ -229,7 +253,7 @@ enum SharedPreviewProducer {
                 let source = uniqueSources[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    await produceOne(source, into: files, imageLoader: imageLoader)
+                    await produceOne(source, into: files, access: access, imageLoader: imageLoader)
                 }
             }
             for _ in 0..<min(limit, uniqueSources.count) {
@@ -274,6 +298,7 @@ enum SharedPreviewProducer {
     private static func produceOne(
         _ source: Source,
         into files: SharedPreviewFiles,
+        access: Int,
         imageLoader: @Sendable (Source) async -> CGImage?
     ) async -> ProduceOneOutcome {
         guard !Task.isCancelled else { return .failed }
@@ -286,20 +311,8 @@ enum SharedPreviewProducer {
            !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
             return .alreadyValid(source.mediaID)
         }
-        guard let image = await imageLoader(source),
-              !Task.isCancelled,
-              isUsablePreview(
-                pixelWidth: image.width,
-                pixelHeight: image.height,
-                originalWidth: source.pixelWidth,
-                originalHeight: source.pixelHeight
-              ),
-              let rendered = SharedPreview.render(image),
-              !Task.isCancelled,
-              (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else {
-            return .failed
-        }
-        return .produced(source.mediaID)
+        let made: Bool = await makePreview(source, into: files, access: access, imageLoader: imageLoader)
+        return made ? .produced(source.mediaID) : .failed
     }
 
     /// Result of inspecting an on-disk preview JPEG in a single stat pass.

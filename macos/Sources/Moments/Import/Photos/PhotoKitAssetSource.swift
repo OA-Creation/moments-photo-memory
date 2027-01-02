@@ -628,6 +628,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
             targetSize: targetSize
         )
         let image = try await bestImage(for: asset, targetSize: params.targetSize, contentMode: params.contentMode, networkAccessAllowed: networkAccessAllowed)
+        if networkAccessAllowed, image != nil { SharedPreviewMisses.photosChanged([localIdentifier]) }
         #if os(macOS)
         return image?.tiffRepresentation.flatMap {
             NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
@@ -653,6 +654,8 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
             targetSize: targetSize
         )
         guard let image = try? await bestImage(for: asset, targetSize: params.targetSize, contentMode: params.contentMode, networkAccessAllowed: networkAccessAllowed) else { return nil }
+        // It may have been downloaded just now.
+        if networkAccessAllowed { SharedPreviewMisses.photosChanged([localIdentifier]) }
         return Self.cgImage(from: image)
     }
 
@@ -938,6 +941,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         lock.lock()
         observedFetchResult = details.fetchResultAfterChanges
         lock.unlock()
+        SharedPreviewMisses.photosChanged(event.insertedLocalIdentifiers + event.contentChangedLocalIdentifiers)
         for handler in handlers {
             handler(event)
         }

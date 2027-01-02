@@ -4934,6 +4934,7 @@ final class SharingController {
         guard !lockedForAccountSwitch else { return }
         let engines = activeEngines
         guard !engines.isEmpty else { return }
+        SharedPreviewMisses.lookAgainAtAll()
         let transport = ownPreviewTransport
         Task {
             for active in engines {
