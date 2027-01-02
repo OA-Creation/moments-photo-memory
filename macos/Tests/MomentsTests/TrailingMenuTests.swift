@@ -596,8 +596,87 @@ final class TrailingMenuTests: XCTestCase {
         observer.refresh(keyWindow: settings, modalWindow: nil)
         XCTAssertFalse(commands.isMainWindowActive, "Focusing Settings window must disable main-window ⌘1–⌘3")
 
+        observer.refresh(keyWindow: main, modalWindow: nil)
         observer.detach()
+        runScheduledRefreshes()
         XCTAssertFalse(commands.isMainWindowActive)
+    }
+
+    /// Command-N ended the app: SwiftUI attaches a new window's observer during
+    /// that window's layout, where nothing a view reads may change.
+    func testAttachingAndDetachingAWindowChangesNothingUntilTheRunLoopTurns() {
+        let commands = MainWindowCommands()
+        let front = MainWindowFocusObserver(commands: commands)
+        let new = MainWindowFocusObserver(commands: commands)
+        let frontWindow: NSWindow = makeWindow()
+        let newWindow: NSWindow = makeWindow()
+        front.attach(to: frontWindow)
+        front.refresh(keyWindow: frontWindow, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive)
+
+        new.attach(to: newWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "Attaching the new window changed the menus' state during its layout")
+        new.attach(to: newWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "Updating the new window changed the menus' state during its layout")
+        NotificationCenter.default.post(name: NSWindow.willBeginSheetNotification, object: frontWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "A sheet beginning during an update changed the menus' state at once")
+        front.detach()
+        XCTAssertTrue(commands.isMainWindowActive, "Taking a window's view away changed the menus' state during the update")
+
+        // Neither window has the keyboard in the test host.
+        runScheduledRefreshes()
+        XCTAssertFalse(commands.isMainWindowActive, "The change waiting for the run loop never came")
+        new.detach()
+        runScheduledRefreshes()
+    }
+
+    func testMenuCommandsFollowWhicheverMainWindowIsInFront() {
+        let commands = MainWindowCommands()
+        let first = MainWindowFocusObserver(commands: commands)
+        let second = MainWindowFocusObserver(commands: commands)
+        let firstWindow: NSWindow = makeWindow()
+        let secondWindow: NSWindow = makeWindow()
+        let settings: NSWindow = makeWindow()
+        first.attach(to: firstWindow)
+        second.attach(to: secondWindow)
+
+        // Every observer hears of every key change, in the order they attached.
+        func bringToFront(_ window: NSWindow?) {
+            first.refresh(keyWindow: window, modalWindow: nil)
+            second.refresh(keyWindow: window, modalWindow: nil)
+        }
+        bringToFront(secondWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "The menus are off with the second window in front")
+        bringToFront(firstWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "The window behind switched the menus off for the first one")
+        bringToFront(settings)
+        XCTAssertFalse(commands.isMainWindowActive, "The menus are on behind Settings")
+        // Moments in the background, or its last window minimised.
+        bringToFront(nil)
+        XCTAssertFalse(commands.isMainWindowActive, "The menus are on with no window in front")
+
+        // A sheet counts for its own window only.
+        NotificationCenter.default.post(name: NSWindow.willBeginSheetNotification, object: secondWindow)
+        bringToFront(secondWindow)
+        XCTAssertFalse(commands.isMainWindowActive, "The menus are on over a sheet")
+        bringToFront(firstWindow)
+        XCTAssertTrue(commands.isMainWindowActive, "A sheet on the window behind switched the menus off")
+
+        // The window behind closes.
+        second.detach()
+        second.refresh(keyWindow: firstWindow, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive, "Closing the window behind switched the menus off")
+        first.detach()
+        runScheduledRefreshes()
+        XCTAssertFalse(commands.isMainWindowActive)
+    }
+
+    private func makeWindow() -> NSWindow {
+        NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+    }
+
+    private func runScheduledRefreshes() {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     }
 
     func testPresentationTargetPromotesHiddenAnchorToWindowContentViewAndPreservesPosition() {
