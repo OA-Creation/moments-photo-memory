@@ -266,6 +266,79 @@ final class SyncBaseJournalTests: XCTestCase {
         try check(folder, Dictionary(uniqueKeysWithValues: keys.map { ($0, "v") }))
     }
 
+    /// Two keys of one shard.
+    private func neighbours() -> (SyncRecordKey, SyncRecordKey) {
+        let a = SyncRecordKey(.trip, "a")
+        let b: SyncRecordKey? = (0..<10_000).lazy.map { SyncRecordKey(.trip, "b\($0)") }
+            .first { SyncStateStore.shardIndex($0) == SyncStateStore.shardIndex(a) }
+        return (a, b!)
+    }
+
+    func testAnUnflushedChangeDoesNotHideWhatTheOtherStoreWroteBesideIt() throws {
+        let (a, b) = neighbours()
+        let c = SyncRecordKey(.trip, "c")
+        for scale in [true, false] {
+            let folder: URL = makeFolder()
+            let old = try SyncStateStore(folder: folder, scaleEnabled: true)
+            set(c, "v", old)
+            try old.flushBases()
+            let new = try SyncStateStore(folder: folder, scaleEnabled: scale)
+            set(a, "v", new)
+            set(b, "v", old)
+            try old.flushBases()
+            try new.flushBases()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: journal(folder).path))
+            XCTAssertNotNil(new.base(for: b))
+            try check(folder, [a: "v", b: "v", c: "v"], scale: scale)
+        }
+    }
+
+    /// A look-up that failed to read a shard must not get it written over.
+    func testAShardThatCannotBeReadIsNeverWrittenOver() throws {
+        let (a, b) = neighbours()
+        let shard: String = String(format: "%02x.json", SyncStateStore.shardIndex(a))
+        for scale in [true, false] {
+            let folder: URL = makeFolder()
+            let first = try SyncStateStore(folder: folder, scaleEnabled: scale, journalLimit: 0)
+            set(a, "v", first)
+            try first.flushBases()
+            // At the first look only, then for longer.
+            for failures in [1, 1_000] {
+                let state = try SyncStateStore(folder: folder, scaleEnabled: scale, journalLimit: 1)
+                var left: Int = failures
+                state.beforeReadFile = { (url: URL) throws -> Void in
+                    guard url.lastPathComponent == shard, left > 0 else { return }
+                    left -= 1
+                    throw CocoaError(.fileReadUnknown)
+                }
+                _ = state.hasBase(for: a)
+                set(b, "\(failures)", state)
+                if failures == 1 || scale { try state.flushBases() } else { XCTAssertThrowsError(try state.flushBases()) }
+                try check(folder, failures == 1 || scale ? [a: "v", b: "\(failures)"] : [a: "v", b: "1"], scale: scale)
+                left = 0
+                try state.flushBases()
+                try check(folder, [a: "v", b: "\(failures)"], scale: scale)
+            }
+        }
+    }
+
+    func testADamagedShardLeavesACopyAndAResetNeedsNothingReadable() throws {
+        let (a, b) = neighbours()
+        let folder: URL = makeFolder()
+        let shard: URL = folder.appendingPathComponent(String(format: "bases/%02x.json", SyncStateStore.shardIndex(a)))
+        _ = try SyncStateStore(folder: folder, scaleEnabled: true)
+        try Data("damaged".utf8).write(to: shard)
+        let state = try SyncStateStore(folder: folder, scaleEnabled: true, journalLimit: 1)
+        set(b, "v", state)
+        try state.flushBases()
+        try check(folder, [b: "v"])
+        XCTAssertEqual(try Data(contentsOf: shard.appendingPathExtension("damaged")), Data("damaged".utf8))
+
+        try FileManager.default.createDirectory(at: journal(folder), withIntermediateDirectories: false)
+        try SyncStateStore.reset(folder: folder)
+        XCTAssertFalse(try SyncStateStore(folder: folder, scaleEnabled: true).hasAnyBase)
+    }
+
     private func sizeOfFiles(in folder: URL) throws -> Int {
         let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]))
         var total = 0

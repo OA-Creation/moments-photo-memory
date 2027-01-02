@@ -162,8 +162,12 @@ public final class SyncStateStore {
     private var unfoldedNames: [Int: [String: SyncRecordKey?]] = [:]
     /// Name shards that were unreadable and have to be written again.
     private var damagedNameShards = Set<Int>()
-    /// What was written for the journal to go, while it is being folded.
-    private var folded: Set<URL>?
+    /// What is in memory does not have all the journal says yet.
+    private var isBehindJournal = false
+    /// Shard files that were there but could not be read when looked up.
+    private var unreadShards = Set<Int>()
+    /// Folders written to while the shards are, still to be put on disk.
+    private var writtenFolders: Set<URL>?
     /// Where this engine is after a restore, once read.
     private var restoreStage: RestoreStage?
     /// When the library was restored, read with ``restoreStage``.
@@ -1348,11 +1352,14 @@ public final class SyncStateStore {
     /// Puts what changed since the last flush on disk. Call it before saving
     /// the engine state that acknowledges the same fetch.
     public func flushBases() throws {
-        if try journal.readAgainIfChanged() {
-            // Another store on this folder wrote since.
+        // Another store on this folder wrote since.
+        if try journal.readAgainIfChanged() { isBehindJournal = true }
+        if isBehindJournal {
             baseLRU.evict(limit: 0, pinned: dirtyShards)
+            for index in dirtyShards { baseLRU.set(index, value: try shardToWrite(index)) }
             baseIndex = nil
             noteNamesInJournal()
+            isBehindJournal = false
         }
         if scaleEnabled, !legacyNamesChecked, !fileManager.fileExists(atPath: folder.appendingPathComponent("names.json").path) {
             legacyNamesChecked = true
@@ -1389,13 +1396,18 @@ public final class SyncStateStore {
     /// Writes every shard with changes, those in the journal included, which
     /// is over then.
     private func writeShards() throws {
-        let hadJournal: Bool = fileManager.fileExists(atPath: journal.url.path)
-        if hadJournal { folded = [] }
-        defer { folded = nil }
+        writtenFolders = []
+        defer { writtenFolders = nil }
+        for index in unreadShards {
+            baseLRU.set(index, value: try shardToWrite(index))
+            baseIndex = nil
+        }
+        unreadShards.removeAll()
+        // Names are kept by what the index knows, so it has to know it all.
+        if scaleEnabled { _ = ensureBaseIndex() }
+        guard unreadShards.isEmpty else { throw CocoaError(.fileReadUnknown) }
         for index in journal.shards.union(dirtyShards).sorted() {
-            let contents: [String: BaseEntry] = dirtyShards.contains(index)
-                ? baseLRU.entries[index] ?? [:] : try shardWithJournal(index)
-            let data = try Self.encoder.encode(contents)
+            let data = try Self.encoder.encode(try shardToWrite(index))
             try writeAtomically(data, to: shardURL(index))
             bytesWrittenToBases += data.count
         }
@@ -1403,10 +1415,8 @@ public final class SyncStateStore {
             deferredNameUpdates[index, default: [:]].merge(changes) { _, new in new }
         }
         try writeNames()
-        if hadJournal {
-            let folders: Set<URL> = Set((folded ?? []).map { $0.deletingLastPathComponent() })
-            for file in folded ?? [] { try SyncBaseJournal.putOnDisk(file) }
-            for folder in folders { try SyncBaseJournal.putOnDisk(folder) }
+        for folder in writtenFolders ?? [] { try SyncBaseJournal.putOnDisk(folder) }
+        if fileManager.fileExists(atPath: journal.url.path) {
             try beforeRemoveFile?(journal.url)
             try journal.remove()
         }
@@ -1418,15 +1428,25 @@ public final class SyncStateStore {
         if scaleEnabled { baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards) }
     }
 
-    /// Unlike a look-up, never takes a file it can't read for an empty one:
-    /// it would be written over.
-    private func shardWithJournal(_ index: Int) throws -> [String: BaseEntry] {
+    /// A shard as its file, the journal and the changes not flushed yet make
+    /// it. Unlike a look-up, never takes a file it can't read for an empty
+    /// one: it would be written over.
+    private func shardToWrite(_ index: Int) throws -> [String: BaseEntry] {
         var contents: [String: BaseEntry] = [:]
-        if fileManager.fileExists(atPath: shardURL(index).path) {
-            let data: Data = try readDataStrict(at: shardURL(index))
-            contents = (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
+        let url: URL = shardURL(index)
+        if fileManager.fileExists(atPath: url.path) {
+            let data: Data = try readDataStrict(at: url)
+            do { contents = try Self.decoder.decode([String: BaseEntry].self, from: data) } catch {
+                // Damaged for good. Waiting would stop syncing, so a copy
+                // stays beside it.
+                try data.write(to: url.appendingPathExtension("damaged"), options: .atomic)
+                onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-base-shard-damaged", count: 1))
+            }
         }
         try journal.apply(to: &contents, shard: index)
+        for key in dirtyKeys where Self.shardIndex(key) == index {
+            contents[Self.storageKey(key)] = baseLRU.entries[index]?[Self.storageKey(key)]
+        }
         return contents
     }
 
@@ -1501,10 +1521,16 @@ public final class SyncStateStore {
     public func reset() throws {
         forgetWhatIsInMemory()
         restoreStage = RestoreStage.none
-        if fileManager.fileExists(atPath: folder.path) {
-            try fileManager.removeItem(at: folder)
-        }
-        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
+        try Self.reset(folder: folder)
+    }
+
+    /// ``reset()`` for a folder no store is open on. What is in it need not
+    /// be readable to go.
+    public static func reset(folder: URL) throws {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SyncStateStore")
+        let files = FileManager.default
+        if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
+        try files.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
     /// ``readWholeZoneFirst(in:now:fileManager:)`` for a store in use. If the
@@ -1526,6 +1552,8 @@ public final class SyncStateStore {
         dirtyShards.removeAll()
         dirtyKeys.removeAll()
         journal.forget()
+        isBehindJournal = false
+        unreadShards.removeAll()
         unfoldedNames.removeAll()
         damagedNameShards.removeAll()
         foldsAt = journalLimit
@@ -1596,9 +1624,11 @@ public final class SyncStateStore {
 
     private func readBaseShardFromDisk(_ index: Int) -> [String: BaseEntry] {
         var contents: [String: BaseEntry] = [:]
-        if let data = try? Data(contentsOf: shardURL(index)) {
+        if let data = try? readDataStrict(at: shardURL(index)) {
             baseShardDiskLoads += 1
             contents = (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
+        } else if fileManager.fileExists(atPath: shardURL(index).path) {
+            unreadShards.insert(index)
         }
         // Its lines were all decoded once when they were read.
         try? journal.apply(to: &contents, shard: index)
@@ -1671,9 +1701,12 @@ public final class SyncStateStore {
 
     private func writeAtomically(_ data: Data, to url: URL) throws {
         try beforeWriteFile?(url)
-        // `.atomic` writes a temporary file and renames it into place.
-        try data.write(to: url, options: .atomic)
-        folded?.insert(url)
+        guard writtenFolders != nil else {
+            // `.atomic` writes a temporary file and renames it into place.
+            return try data.write(to: url, options: .atomic)
+        }
+        try SyncBaseJournal.replace(url, with: data)
+        writtenFolders?.insert(url.deletingLastPathComponent())
     }
 
     private func removeIfPresent(_ url: URL) throws {

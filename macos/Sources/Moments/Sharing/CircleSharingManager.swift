@@ -439,7 +439,7 @@ final class CircleSharingManager {
         let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
             .values.values.contains { $0.target == .circle(circleID) }
         let purged = try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
-        try? SyncStateStore(folder: stateFolder).reset()
+        try? SyncStateStore.reset(folder: stateFolder)
         Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
         if hadCircleBindings {
             if context.phonePushOnly {

@@ -30,6 +30,8 @@ struct SyncBaseJournal {
     /// Where the last whole line ends.
     private(set) var length = 0
     private var lengthOnDisk = 0
+    /// Whether the folder is known to name the file on disk, too.
+    private var isInFolder = false
     /// Something before the last whole line can't be read, so the file is not
     /// added to any more: what can be read goes into the shards.
     private(set) var isDamaged = false
@@ -91,8 +93,10 @@ struct SyncBaseJournal {
             data.append(0x0A)
             added.append((change, body))
         }
-        let isNew: Bool = !FileManager.default.fileExists(atPath: url.path)
-        if isNew { try Data().write(to: url, options: .withoutOverwriting) }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            isInFolder = false
+            try Data().write(to: url, options: .withoutOverwriting)
+        }
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
         // Until all of it is on disk, the next try reads the file again.
@@ -101,7 +105,8 @@ struct SyncBaseJournal {
         try handle.seek(toOffset: UInt64(length))
         try handle.write(contentsOf: data)
         try Self.putOnDisk(handle.fileDescriptor)
-        if isNew { try Self.putOnDisk(url.deletingLastPathComponent()) }
+        if !isInFolder { try Self.putOnDisk(url.deletingLastPathComponent()) }
+        isInFolder = true
         length += data.count
         lengthOnDisk = length
         for (line, body) in added { note(line, body) }
@@ -158,6 +163,19 @@ struct SyncBaseJournal {
     private static func isMissing(_ error: Error) -> Bool {
         let code: CocoaError.Code? = (error as? CocoaError)?.code
         return code == .fileReadNoSuchFile || code == .fileNoSuchFile
+    }
+
+    /// Puts the whole new file on disk before it takes the old one's place.
+    static func replace(_ url: URL, with data: Data) throws {
+        let new: URL = url.appendingPathExtension("new")
+        do {
+            try data.write(to: new)
+            try putOnDisk(new)
+            guard rename(new.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            try? FileManager.default.removeItem(at: new)
+            throw error
+        }
     }
 
     /// Puts a file or folder on disk, so that whatever is written afterwards
