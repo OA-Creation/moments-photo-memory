@@ -15,6 +15,7 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///
 /// - `settings.json`: the ``SharingScope``, which side of the share this
 ///   account is on, and the partner's account.
+/// - `share-history.json`: the ``ShareHistory`` as this device saw it.
 /// - `<role>/` (``engineFolder(accountFolder:role:)``): the sync engine's own
 ///   store, with
 ///   - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
@@ -271,6 +272,7 @@ public final class SyncStateStore {
     }
 
     private static let settingsFileName = "settings.json"
+    private static let shareHistoryFileName = "share-history.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
     private static let restoredKeysFileName = "restored-keys.json"
@@ -330,7 +332,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName]
+            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)
@@ -616,6 +618,34 @@ public final class SyncStateStore {
         }
     }
 
+    /// ``ShareHistory/formerPartner(among:hadShare:)`` for this account's
+    /// folder. `others`: the accounts other than this one that the library
+    /// names. With several accounts on this device nothing says under which of
+    /// them something was shared, or which are the same person's: then any
+    /// trace of a share means that it isn't known with whom.
+    public func formerPartner(among others: Set<String>, fileManager: FileManager = .default) -> String? {
+        let root: URL = folder.deletingLastPathComponent()
+        let own: String = folder.lastPathComponent
+        guard let names = try? fileManager.contentsOfDirectory(atPath: root.path) else { return ShareHistory.unknownPartner }
+        let earlier: [URL] = names.filter { $0.hasPrefix("account-") && $0 != own }.map { root.appendingPathComponent($0, isDirectory: true) }
+        // Whoever joined somebody's share has this folder. An owner's is also
+        // there when nobody came.
+        let joinedOne: Bool = ([folder] + earlier).contains {
+            fileManager.fileExists(atPath: Self.engineFolder(accountFolder: $0, role: .participant).path)
+        }
+        if earlier.isEmpty { return ShareHistory.formerPartner(among: others, hadShare: joinedOne) }
+        let sharedOne: Bool = earlier.contains { (account: URL) -> Bool in
+            let file: URL = account.appendingPathComponent(Self.settingsFileName)
+            guard fileManager.fileExists(atPath: file.path) else { return false }
+            guard let data = try? Data(contentsOf: file), let settings = try? Self.decoder.decode(Settings.self, from: data) else { return true }
+            return settings.role != nil || settings.partnerAccountID != nil || settings.joinedParticipantIDs?.isEmpty == false
+        }
+        let somebodyElse: Bool = others.contains {
+            !fileManager.fileExists(atPath: Self.accountFolder(root: root, accountID: $0).path)
+        }
+        return joinedOne || sharedOne || somebodyElse ? ShareHistory.unknownPartner : nil
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {
@@ -830,6 +860,18 @@ public final class SyncStateStore {
 
     public func saveSettings(_ settings: Settings) throws {
         try save(settings, to: "settings.json")
+    }
+
+    /// With whom this account shared and when, as far as this device saw it
+    /// itself. Beside the settings, which start anew when a share ends, and
+    /// kept when the library is restored. Nil: never written. A damaged file
+    /// counts as never written.
+    public func loadShareHistory() -> Set<ShareHistory.Entry>? {
+        load([ShareHistory.Entry].self, from: Self.shareHistoryFileName).map(Set.init)
+    }
+
+    public func saveShareHistory(_ entries: Set<ShareHistory.Entry>) throws {
+        try save(entries.sorted { $0.key < $1.key }, to: Self.shareHistoryFileName)
     }
 
     // MARK: Server versions (merge bases)
