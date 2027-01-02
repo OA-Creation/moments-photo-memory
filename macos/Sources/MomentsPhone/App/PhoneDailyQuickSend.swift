@@ -201,16 +201,16 @@ final class PhoneDailyQuickSend {
         ))
     }
 
-    /// The same photo goes to the same people again: an earlier failure without
-    /// words is settled, or "Try again" would send it twice.
+    /// The same photo goes out in another send: an earlier failure without words
+    /// is settled for the people who get it now, or "Try again" would send it twice.
     private func forgetFailedPicture(replacedBy draft: DailySendDraft) {
         let photoIDs: Set<String> = Self.photoIDs(of: draft)
         let replaced: [DailySendItem] = failedSends.filter { (item: DailySendItem) in
-            item.id != draft.id && Set(item.draft.recipients) == Set(draft.recipients)
+            item.id != draft.id
                 && item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !photoIDs.isDisjoint(with: Self.photoIDs(of: item.draft))
         }
-        sendQueue.discardUndelivered(draftIDs: Set(replaced.map(\.id)))
+        for item in replaced { sendQueue.settleFailure(draftID: item.id, sentTo: draft.recipients) }
     }
 
     private static func photoIDs(of draft: DailySendDraft) -> Set<String> {

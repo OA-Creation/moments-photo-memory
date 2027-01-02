@@ -61,7 +61,7 @@ enum DailySendImageSource: Sendable {
 /// Scrubbed daily-share draft (never holds exact GPS, EXIF, face embeddings, or person IDs).
 struct DailySendDraft: Equatable, Codable, Sendable, Identifiable {
     let id: String
-    let recipients: [DailyRecipient]
+    var recipients: [DailyRecipient]
     let remarkText: String
     let placeName: String?
     let captureDate: Date?
@@ -522,6 +522,17 @@ final class DailySendQueue {
         }
         items[index].draft.didNotGoOut = nil
         items[index].status = .unsent
+        draftsByID[draftID] = items[index].draft
+        persistUnsentCountdownStore()
+    }
+
+    /// The failed send's photo goes to `recipients` in another send: only those
+    /// it still misses are left, and without any the failure is settled.
+    func settleFailure(draftID: String, sentTo recipients: [DailyRecipient]) {
+        guard let index = items.firstIndex(where: { $0.id == draftID }), failedItems.contains(where: { $0.id == draftID }) else { return }
+        let missing: [DailyRecipient] = items[index].draft.recipients.filter { !recipients.contains($0) }
+        guard !missing.isEmpty else { return discardUndelivered(draftIDs: [draftID]) }
+        items[index].draft.recipients = missing
         draftsByID[draftID] = items[index].draft
         persistUnsentCountdownStore()
     }

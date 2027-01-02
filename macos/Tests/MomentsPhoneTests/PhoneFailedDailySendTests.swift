@@ -51,8 +51,8 @@ final class PhoneFailedDailySendTests: XCTestCase {
         return try XCTUnwrap(image.jpegData(compressionQuality: 0.8))
     }
 
-    private func send(_ words: String, id: String, photoID: String = "photo", to recipients: [DailyRecipient] = [.couple], with quickSend: PhoneDailyQuickSend) async throws {
-        let draft = DailySendDraft(id: id, recipients: recipients, remarkText: words, photosLocalIdentifier: photoID)
+    private func send(_ words: String, id: String, photoID: String = "photo", with quickSend: PhoneDailyQuickSend) async throws {
+        let draft = DailySendDraft(id: id, recipients: [.couple], remarkText: words, photosLocalIdentifier: photoID)
         let result = quickSend.enqueueSend(draft: draft, imageSource: .encodedData(try jpeg()), recipientNames: ["Us"])
         guard case .success = result else { return XCTFail("Expected the send to be queued") }
     }
@@ -115,6 +115,31 @@ final class PhoneFailedDailySendTests: XCTestCase {
         try await send("With words now", id: "new", with: after)
         await after.waitForInFlightSends()
         XCTAssertEqual(after.failedSends.map(\.id), ["other"])
+    }
+
+    func testAFailureIsSettledOnlyForThePeopleWhoGotThePhotoMeanwhile() async throws {
+        let circle = DailyRecipient.circle(id: "friends")
+        func fail(to recipients: [DailyRecipient]) async throws -> DailySendQueue {
+            let queue = DailySendQueue(
+                dispatcher: FailedSendDispatcher(fails: true), windowSeconds: 0,
+                pendingStoreURL: pendingURL, isDailyCirclesEnabled: { true }
+            )
+            let draft = DailySendDraft(id: "failed", recipients: recipients, remarkText: "", photosLocalIdentifier: "photo")
+            _ = try queue.enqueue(draft, imageSource: .encodedData(try jpeg())).get()
+            await queue.waitForInFlightCommits()
+            return queue
+        }
+
+        // Everyone of the failed send gets it now, and one more.
+        let fewer = try await fail(to: [.couple])
+        fewer.settleFailure(draftID: "failed", sentTo: [.couple, circle])
+        XCTAssertTrue(fewer.failedItems.isEmpty)
+
+        // The circle still misses it, also after a relaunch.
+        let more = try await fail(to: [.couple, circle])
+        more.settleFailure(draftID: "failed", sentTo: [.couple])
+        XCTAssertEqual(more.failedItems.map(\.draft.recipients), [[circle]])
+        XCTAssertEqual(try makeQuickSend(FailedSendDispatcher()).failedSends.map(\.draft.recipients), [[circle]])
     }
 
     func testQuittingInsideTheFiveSecondsIsTold() async throws {
