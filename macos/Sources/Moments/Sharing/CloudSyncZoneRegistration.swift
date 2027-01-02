@@ -92,6 +92,7 @@ extension CloudSyncEngine {
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
         let dailyBelongs: (@Sendable (SyncRecord) -> Bool)?
         let inboxGate: InboxShareGate?
+        let shareHistory: ShareHistoryGate?
         let othersTripsProvider: (@Sendable () -> Set<String>)?
         let sharedZoneReadyProvider: (@Sendable () -> Bool)?
         let ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)?
@@ -107,6 +108,7 @@ extension CloudSyncEngine {
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             inboxGate: InboxShareGate? = nil,
+            shareHistory: ShareHistoryGate? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
@@ -122,6 +124,7 @@ extension CloudSyncEngine {
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.inboxGate = inboxGate
+            self.shareHistory = shareHistory
             self.othersTripsProvider = othersTripsProvider
             self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
@@ -138,6 +141,7 @@ extension CloudSyncEngine {
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             inboxGate: InboxShareGate? = nil,
+            shareHistory: ShareHistoryGate? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
@@ -153,6 +157,7 @@ extension CloudSyncEngine {
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.inboxGate = inboxGate
+            self.shareHistory = shareHistory
             self.othersTripsProvider = othersTripsProvider
             self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
@@ -194,6 +199,13 @@ extension CloudSyncEngine {
 }
 
 extension CloudSyncEngine.ZoneSlot {
+    /// What this person's other devices know about earlier shares is here, or
+    /// there is no own zone.
+    func shareHistoryMayGoOn() {
+        guard shareHistory?.noteOwnZoneRead() == true else { return }
+        Task { @MainActor in SharingController.current?.lookForWhatMayGoAgain() }
+    }
+
     /// Remembers that this zone was read to the end since launch, by the
     /// engine or directly; true the first time. Unlike `zoneIsComplete` it
     /// stays so while a later fetch runs, or when that fetch finds nothing
@@ -201,6 +213,7 @@ extension CloudSyncEngine.ZoneSlot {
     func noteReadSinceStart() -> Bool {
         guard !wasReadSinceStart, coordinator.zoneIsComplete else { return false }
         wasReadSinceStart = true
+        if kind == .own { shareHistoryMayGoOn() }
         #if os(macOS)
         if kind == .own { Task { @MainActor in SharingController.current?.nameChaptersOfOldWords() } }
         #endif

@@ -183,6 +183,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
+        private(set) var shareHistory: ShareHistoryGate?
         #if DEBUG
         var formats: SyncDeviceRegistry?
         #else
@@ -369,10 +370,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // A base can survive a missed share teardown. Require the verified
             // recipient receipt even for saves restored from an older build.
             inboxGate = registration.inboxGate
+            shareHistory = registration.shareHistory
             if kind == .partnerShared {
                 let phonePushOnly = registration.phonePushOnly
                 let gate = registration.inboxGate
+                let history = registration.shareHistory
+                if let history {
+                    coordinator.staysHere = { [weak store] key in store?.isHeld(key, by: history, forGood: true) == true }
+                }
                 coordinator.holdLocalSave = { [weak store] key in
+                    if let history, let store, store.isHeld(key, by: history) { return true }
                     let id: String
                     switch key.type {
                     case .dailyMoment:
@@ -2531,7 +2538,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard self.engine === engine else {
                 for slot in slots { slot.status.isSyncing = false }
@@ -5990,7 +5997,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else {
                 for slot in slots { slot.status.isSyncing = false }
