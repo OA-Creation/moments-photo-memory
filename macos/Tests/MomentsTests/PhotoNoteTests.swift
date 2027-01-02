@@ -1488,7 +1488,8 @@ final class PhotoNoteTests: XCTestCase {
         binned.deletedAt = Date()
         try context.save()
         let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
-        var service: PhotoNoteService! = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
+        let defaults = try makeDefaults()
+        var service: PhotoNoteService! = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults, requiresManualTrigger: { true })
         service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
         let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
         await waitUntilDone(note, service)
@@ -1497,7 +1498,7 @@ final class PhotoNoteTests: XCTestCase {
         // The app starts again; the photo comes back another way (Photos, a
         // sync), beside a second row still in Recently Deleted.
         service = nil
-        let relaunched = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
+        let relaunched = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults, requiresManualTrigger: { true })
         relaunched.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
         insertItem("a", in: context).deletedAt = Date()
         binned.deletedAt = nil
