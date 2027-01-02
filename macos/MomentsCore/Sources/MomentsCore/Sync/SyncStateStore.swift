@@ -274,6 +274,8 @@ public final class SyncStateStore {
     private static let settingsFileName = "settings.json"
     private static let shareHistoryFileName = "share-history.json"
     private static let shareHostsFileName = "share-hosts.json"
+    /// Written by the app (`DailySendQueue`): the only copy of posts not sent yet.
+    public static let unsentDailyPostsFileName = "daily-send-unsent.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
     private static let restoredKeysFileName = "restored-keys.json"
@@ -333,7 +335,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName, shareHostsFileName]
+            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName, shareHostsFileName, unsentDailyPostsFileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)
@@ -378,6 +380,8 @@ public final class SyncStateStore {
             }
             for engine in engines { try finishForgetting(in: engine, fileManager: fileManager) }
         }
+        // Last: stopped before this, the next launch does it again.
+        try LibraryNote.remove(root: root, fileManager: fileManager)
     }
 
     /// For an engine whose zone holds what this device's library does not,
@@ -1286,6 +1290,8 @@ public final class SyncStateStore {
     private static func nameShardIndex(_ nameKey: String) -> Int {
         Int(SyncDigest.value(nameKey) % UInt64(shardCount))
     }
+
+    var hasUnsavedBases: Bool { !dirtyShards.isEmpty }
 
     /// Writes the shards changed since the last flush. Call it before saving
     /// the engine state that acknowledges the same fetch.

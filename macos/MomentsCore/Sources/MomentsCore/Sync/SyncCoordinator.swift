@@ -23,10 +23,15 @@ public protocol SyncLocalStore: AnyObject {
     /// Insert or update from the server and report whether the record is now
     /// present locally. Defaults to calling ``apply(_:)`` then ``record(for:)``.
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool
+    /// Server versions are about to be written to disk: the store notes which
+    /// save of the library they belong to (``LibraryNote``).
+    func willSaveServerVersions() throws
 }
 
 public extension SyncLocalStore {
     func livePhotos(ids: [String]) -> [SyncRecord] { [] }
+
+    func willSaveServerVersions() throws {}
 
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
@@ -4452,6 +4457,7 @@ public final class SyncCoordinator {
         if !droppedDuringFetch.isSubset(of: state.droppedOnDisk.keys) {
             try state.saveDropped(.init(keys: state.droppedOnDisk.keys.union(droppedDuringFetch), unread: dropsUnread || state.droppedOnDisk.unread))
         }
+        if state.hasUnsavedBases { try local.willSaveServerVersions() }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {
             try state.saveAuthorizedZoneRemovals(authorizedZoneRemovals)
@@ -4566,6 +4572,10 @@ public final class InMemorySyncLocalStore: SyncLocalStore {
     /// person's): a deletion from the server keeps them, as theirs, with
     /// what is on them, as the app does.
     public var ownImports = Set<String>()
+    /// Stands in for the app's note of the library's newest save.
+    public var onServerVersionsSave: () throws -> Void = {}
+
+    public func willSaveServerVersions() throws { try onServerVersionsSave() }
 
     public init(_ records: [SyncRecord] = []) {
         for record in records { self.records[record.key] = record }

@@ -326,7 +326,7 @@ final class DailySendQueue {
     /// drafts stay isolated across account switches and are cleared with
     /// sync-state resets.
     static func pendingStoreURL(accountFolder: URL) -> URL {
-        accountFolder.appendingPathComponent("daily-send-unsent.json")
+        accountFolder.appendingPathComponent(SyncStateStore.unsentDailyPostsFileName)
     }
 
     private(set) var items: [DailySendItem] = []

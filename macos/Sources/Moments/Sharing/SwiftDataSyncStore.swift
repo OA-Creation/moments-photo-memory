@@ -113,6 +113,14 @@ final class SwiftDataSyncStore: SyncLocalStore {
         )
     }
 
+    /// A Mac's library can be put back from a copy made by hand; see ``LibraryNote``.
+    func willSaveServerVersions() throws {
+        #if os(macOS)
+        guard let store = context.container.configurations.first?.url else { return }
+        try LibrarySaves.note(storeURL: store)
+        #endif
+    }
+
     /// With one partner, on both people's devices: this person's memories stay in
     /// the library when the other person's photo they are on leaves it (`SyncCoordinator.isOwnText`).
     var keepsOwnMemoriesWithoutPhoto = false

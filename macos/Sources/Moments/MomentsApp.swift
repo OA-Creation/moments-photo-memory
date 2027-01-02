@@ -454,6 +454,7 @@ struct MomentsApp: App {
             // library or let corruption recovery replace a missing database.
             try LibraryBackup.cleanUpLeftovers(location: location)
         }
+        try LibrarySaves.startOverIfReplaced(location: location, defaults: .standard)
         LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: .standard)
         let container = try MomentsPersistence.openWithRecovery(url: location.storeURL).container
         // Reconcile before any view or search feeder reads the cache (T2 #613).
@@ -463,6 +464,9 @@ struct MomentsApp: App {
             defaults: .standard
         )
         LibraryBackup.recordOpened(location: location)
+        // This library goes with the sync progress, checked above. An upgrade
+        // may have started its history afresh, so the note is made again.
+        try? LibrarySaves.note(storeURL: location.storeURL)
         backups.refresh()
         backups.startSchedule()
         return (container, true)
