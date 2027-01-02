@@ -304,7 +304,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             coordinator.coupleRitualsEnabled = coupleRitualsEnabled
             coordinator.voiceMemoriesEnabled = voiceMemoriesEnabled
             let formats: SyncDeviceRegistry? = deviceID.map { id in
-                SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
+                SyncDeviceRegistry(
+                    file: state.deviceListFile, deviceID: id, appVersion: appVersion,
+                    understands: SyncSchema.understanding(
+                        dailyCircles: dailyCirclesEnabled(), coupleRituals: coupleRitualsEnabled(), voiceMemories: voiceMemoriesEnabled())
+                )
             }
             coordinator.formats = formats
             coordinator.readsBeforeRemoving = CloudSyncEngine.readsRemovals(kind, scope, isPhone: registration.phonePushOnly)
@@ -874,11 +878,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         dailyCirclesEnabledProvider()
     }
 
-    private var isCoupleRitualsEnabled: Bool {
+    var isCoupleRitualsEnabled: Bool {
         coupleRitualsEnabledProvider()
     }
 
-    private var isVoiceMemoriesEnabled: Bool {
+    var isVoiceMemoriesEnabled: Bool {
         voiceMemoriesEnabledProvider()
     }
 
@@ -3346,6 +3350,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         zoneID: slot.zoneID,
                         systemFields: systemFields,
                         currentAccountID: accounts.currentAccountID,
+                        untouched: slot.coordinator.fieldsNeverRead(in: record, for: change.key),
                         assetFileByField: { fieldName, asset in
                             self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
                         }
@@ -4749,7 +4754,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let engineAtStart = engine
         let generationAtStart = engineGeneration
-        let batches = (fetchedBatches, sentBatches)
+        var batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
         #if DEBUG
         var drainedFakePages = false
@@ -4792,6 +4797,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
             slot.troubles.iCloudAnswered(.fetch)
+            guard let didReadAgain = try await readAgain(listed, present: present, in: slot) else { return nil }
+            batches = (fetchedBatches, sentBatches)
             let changed = listed.filter { !isKnownAsIs($0, in: slot) }.map(\.recordID)
             var deletions = deletionsMissing(present: present, in: slot)
             heldBack = !deletions.isEmpty && slot.holdsBack(deletions.count, present: present)
@@ -4839,7 +4846,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   hasActiveEngineForLiveDirectRead, !engineFetching,
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
-            let didApplyChanges = !fetched.isEmpty || !deletions.isEmpty
+            let didApplyChanges = didReadAgain || !fetched.isEmpty || !deletions.isEmpty
             if didApplyChanges {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions, explicitDeletions: false)
@@ -4904,33 +4911,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space),
               let key = slot.coordinator.localKey(type: type, recordName: name) else { return false }
         return slot.coordinator.pending.pending(key)?.operation == .delete
-    }
-
-    func isKnownAsIs(_ record: CKRecord, in slot: ZoneSlot) -> Bool {
-        if slot.kind == .partnerShared, Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: slot.zoneID) {
-            return false
-        }
-        if record.recordType == SyncSchema.deviceRecordType { return slot.formats == nil }
-        guard let type = SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) else { return true }
-        if !isCoupleRitualsEnabled {
-            if type.isCoupleRitualType { return true }
-            if slot.kind == .own, type == .peopleGroup,
-               record.recordID.recordName == slot.capsuleOpenedIDsRecordName {
-                return true
-            }
-        }
-        if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { return true }
-        guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName) else { return false }
-        if !isCoupleRitualsEnabled && slot.kind == .own && SyncCoordinator.isCoupleRitualKey(key) { return true }
-        if isScaleEnabled {
-            guard slot.state.hasBase(for: key) else { return false }
-            if let cachedTag = slot.state.baseChangeTag(for: key) {
-                return cachedTag == record.recordChangeTag
-            }
-        }
-        guard let fields = slot.state.baseEntry(for: key)?.systemFields,
-              let tag = CloudKitRecordCoding.decodeSystemFields(fields)?.recordChangeTag else { return false }
-        return tag == record.recordChangeTag
     }
 
     // MARK: Sync format and device list
@@ -5425,7 +5405,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var deletes: [CKRecord.ID] = []
         for item in outgoing {
             switch item {
-            case .save(let record, let name, let systemFields, _):
+            case .save(let record, let name, let systemFields, let change):
                 if let ckRecord = CloudKitRecordCoding.ckRecord(
                     from: record,
                     space: slot.space,
@@ -5433,6 +5413,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     zoneID: slot.zoneID,
                     systemFields: systemFields,
                     currentAccountID: accounts.currentAccountID,
+                    untouched: slot.coordinator.fieldsNeverRead(in: record, for: change.key),
                     assetFileByField: { fieldName, asset in
                         self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
                     }
@@ -5595,6 +5576,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                    zoneID: slot.zoneID,
                    systemFields: systemFields,
                    currentAccountID: accounts.currentAccountID,
+                   untouched: slot.coordinator.fieldsNeverRead(in: record, for: change.key),
                    assetFileByField: { fieldName, asset in
                        self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
                    }

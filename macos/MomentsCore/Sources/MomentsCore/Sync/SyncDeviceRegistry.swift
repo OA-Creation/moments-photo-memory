@@ -164,6 +164,17 @@ public final class SyncDeviceRegistry {
         var deviceListWhole = false
         /// Records were refused for their format and have not been applied.
         var refusedRecords = false
+        /// What the build that last read the whole zone understood
+        /// (``SyncSchema/understanding(dailyCircles:coupleRituals:voiceMemories:)``).
+        var understood: [String: String]?
+        /// How far this build has got with reading again what it understands
+        /// better: every record up to this name, in name order.
+        var readAgain: ReadAgain?
+
+        struct ReadAgain: Codable, Equatable {
+            var understands: [String: String]
+            var upTo: String
+        }
 
         init() {}
 
@@ -175,6 +186,8 @@ public final class SyncDeviceRegistry {
             ownSystemFields = try box.decodeIfPresent(Data.self, forKey: .ownSystemFields)
             deviceListWhole = try box.decodeIfPresent(Bool.self, forKey: .deviceListWhole) ?? false
             refusedRecords = try box.decodeIfPresent(Bool.self, forKey: .refusedRecords) ?? false
+            understood = try box.decodeIfPresent([String: String].self, forKey: .understood)
+            readAgain = try box.decodeIfPresent(ReadAgain.self, forKey: .readAgain)
         }
     }
 
@@ -187,6 +200,8 @@ public final class SyncDeviceRegistry {
     public var ownRecordName: String { SyncDeviceRegistration.recordNamePrefix + deviceID }
     /// The oldest format this build can still write.
     public let oldestWritable: Int
+    /// What this build reads of each record; nil leaves that unwatched.
+    private let understands: [String: String]?
     private let file: URL
     private var saved: Saved
     private var dirty = false
@@ -200,9 +215,11 @@ public final class SyncDeviceRegistry {
         platform: String = SyncDeviceRegistration.currentPlatform,
         appVersion: String,
         reads: Int = SyncFormat.current,
-        oldestWritable: Int = SyncFormat.oldestWritable
+        oldestWritable: Int = SyncFormat.oldestWritable,
+        understands: [String: String]? = nil
     ) {
         self.file = file
+        self.understands = understands
         self.deviceID = deviceID
         self.platform = platform
         self.appVersion = appVersion
@@ -294,9 +311,36 @@ public final class SyncDeviceRegistry {
 
     /// Whether every record in the zone must be fetched again, from its
     /// beginning: this device refused records it could not read, and this
-    /// build reads them. Never while this device needs updating.
+    /// build reads them, or the build before skipped fields or types this one
+    /// knows. Never while this device needs updating.
     public var needsRefetch: Bool {
-        !needsUpdate && saved.refusedRecords
+        !needsUpdate && (saved.refusedRecords || understandsMore)
+    }
+
+    /// The zone was last read whole by a build that understood it otherwise.
+    /// The engine's token has moved past what that build skipped.
+    public var understandsMore: Bool {
+        understands != nil && saved.understood != understands
+    }
+
+    /// Whether a record this device knows must be read again although it has
+    /// not changed in the zone: the build before did not know all its fields.
+    /// What a build from before this was noted knew is not certain, so then
+    /// every type counts but the small pictures, whose fields never changed
+    /// and which are by far the most to download.
+    public func mustReadAgain(_ type: SyncRecordType, recordName: String) -> Bool {
+        guard understandsMore, let now = understands?[type.rawValue] else { return false }
+        if let done = saved.readAgain, done.understands == understands, recordName <= done.upTo { return false }
+        guard let before = saved.understood else { return type != .previewAsset }
+        return before[type.rawValue] != now
+    }
+
+    /// Every record up to `recordName`, in name order, was read again and is
+    /// in the library: a pass that stops here goes on from there.
+    public func didReadAgain(upTo recordName: String) {
+        guard let understands else { return }
+        saved.readAgain = .init(understands: understands, upTo: recordName)
+        dirty = true
     }
 
     /// Every record in the zone has been fetched from its beginning: the
@@ -305,7 +349,13 @@ public final class SyncDeviceRegistry {
     public func fetchFromStartCompleted() {
         fetchCompleted()
         deviceListFetched()
-        guard !needsUpdate, saved.refusedRecords else { return }
+        guard !needsUpdate else { return }
+        if understandsMore {
+            saved.understood = understands
+            saved.readAgain = nil
+            dirty = true
+        }
+        guard saved.refusedRecords else { return }
         saved.refusedRecords = false
         dirty = true
     }
@@ -385,8 +435,8 @@ public final class SyncDeviceRegistry {
     }
 
     /// Whether anything may be sent now: the zone was fetched since launch,
-    /// its device list is whole, no refused record waits to be fetched
-    /// again, and this device reads every format met there.
+    /// its device list is whole, nothing refused or skipped before waits to
+    /// be fetched again, and this device reads every format met there.
     public var maySend: Bool {
         hasFetchedSinceLaunch && !needsUpdate && !needsDeviceList && !needsRefetch
     }

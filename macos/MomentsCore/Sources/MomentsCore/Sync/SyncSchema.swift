@@ -33,6 +33,11 @@ public struct SyncFieldSpec: Sendable, Equatable {
     /// A nil account here means "this device's person" (records made before
     /// sharing existed), so it goes out as the current account.
     public let nilMeansLocal: Bool
+    /// The field came in a later version than its type, so a device may hold
+    /// the record without knowing what the zone has here: with no version in
+    /// common, empty never replaces the zone's value. Mark every field added
+    /// to a type that was already released.
+    public let isAddedLater: Bool
 
     init(
         _ name: String,
@@ -41,7 +46,8 @@ public struct SyncFieldSpec: Sendable, Equatable {
         target: SyncRecordType? = nil,
         account: Bool = false,
         text: Bool = false,
-        nilMeansLocal: Bool = false
+        nilMeansLocal: Bool = false,
+        addedLater: Bool = false
     ) {
         self.name = name
         self.kind = kind
@@ -50,6 +56,7 @@ public struct SyncFieldSpec: Sendable, Equatable {
         self.isAccount = account
         self.isAuthoredText = text
         self.nilMeansLocal = nilMeansLocal
+        self.isAddedLater = addedLater
     }
 }
 
@@ -242,7 +249,7 @@ public enum SyncSchema {
                 SyncFieldSpec("deletedAt", .date),
                 SyncFieldSpec("deletedBy", .string, account: true),
                 SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
-                SyncFieldSpec("dailySourceJSON", .string, .immutable),
+                SyncFieldSpec("dailySourceJSON", .string, .immutable, addedLater: true),
                 SyncFieldSpec("updatedAt", .date, .stamp),
                 SyncFieldSpec("updatedBy", .string, account: true)
             ],
@@ -266,7 +273,7 @@ public enum SyncSchema {
                 SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
                 SyncFieldSpec("createdAt", .date, .immutable),
                 SyncFieldSpec("revision", .int, .maximum),
-                SyncFieldSpec("sealedUntilBothWritten", .bool, .latestWins),
+                SyncFieldSpec("sealedUntilBothWritten", .bool, .latestWins, addedLater: true),
                 SyncFieldSpec("updatedAt", .date, .stamp),
                 SyncFieldSpec("updatedBy", .string, account: true)
             ],

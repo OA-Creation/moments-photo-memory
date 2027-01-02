@@ -74,7 +74,9 @@ public final class InMemorySyncServer {
         stored[name].map { ($0.record, Self.systemFields($0.tag)) }
     }
 
-    public func save(_ record: SyncRecord, recordName: String, systemFields: Data?) -> SaveResult? {
+    /// `untouched`: fields the save says nothing about. As in CloudKit, the
+    /// zone keeps what it has of them, and the answer does not name them.
+    public func save(_ record: SyncRecord, recordName: String, systemFields: Data?, untouched: Set<String> = []) -> SaveResult? {
         guard isReachable else { return nil }
         guard !isStorageFull else { return .storageFull }
         let slot = Self.slot(record.type, recordName)
@@ -87,10 +89,12 @@ public final class InMemorySyncServer {
         }
         let tag = nextTag
         nextTag += 1
-        stored[slot] = Stored(record: record, tag: tag)
+        var kept = record
+        for field in untouched where record.fields[field] == nil { kept.fields[field] = stored[slot]?.record.fields[field] }
+        stored[slot] = Stored(record: kept, tag: tag)
         deleted.remove(slot)
         let fields = Self.systemFields(tag)
-        append(.saved(record, recordName: recordName, systemFields: fields))
+        append(.saved(kept, recordName: recordName, systemFields: fields))
         return .saved(record, systemFields: fields)
     }
 
@@ -246,7 +250,8 @@ public final class InMemorySyncDriver {
             for outgoing in batch {
                 switch outgoing {
                 case .save(let record, let name, let fields, let change):
-                    switch server.save(transport(record, name), recordName: name, systemFields: fields) {
+                    let untouched = coordinator.fieldsNeverRead(in: record, for: change.key)
+                    switch server.save(transport(record, name), recordName: name, systemFields: fields, untouched: untouched) {
                     case .saved(let stored, let systemFields)?:
                         saved = true
                         coordinator.didSave(change, serverRecord: receive(stored, name), recordName: name, systemFields: systemFields)

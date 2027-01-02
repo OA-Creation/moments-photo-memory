@@ -352,4 +352,26 @@ final class CloudKitRecordCodingTests: XCTestCase {
         XCTAssertTrue(Set(second.encryptedValues.changedKeys()).contains("latitude"))
         XCTAssertFalse(Set(second.encryptedValues.changedKeys()).contains(SyncSchema.formatField))
     }
+
+    /// Emptied here it goes out as empty; of a field in `untouched` the save
+    /// says nothing, unless it has a value.
+    func testASaveSaysNothingOfAnUntouchedField() throws {
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        for (space, zone) in [(SyncSpace.shared, zoneID), (.own, ownZoneID)] {
+            let name: String = space == .own
+                ? OwnZoneRecordName.make(type: .mediaItem, wireID: "m1", key: Data(repeating: 0xEF, count: 32))
+                : SyncRecordName.make(type: .mediaItem, id: "m1")
+            var edited: SyncRecord = fullRecord(.mediaItem, id: "m1")
+            edited.fields["latitude"] = nil
+            edited.fields["dailySourceJSON"] = nil
+            let record: CKRecord = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: edited, space: space, recordName: name, zoneID: zone, systemFields: nil,
+                untouched: ["dailySourceJSON", "longitude"], assetFileByField: { (_: String, _: SyncAssetRef) -> URL? in nil }
+            ))
+            let named = Set(record.changedKeys()).union(record.encryptedValues.changedKeys())
+            XCTAssertTrue(named.contains("latitude"), "\(space)")
+            XCTAssertFalse(named.contains("dailySourceJSON"), "\(space)")
+            XCTAssertTrue(named.contains("longitude"), "\(space)")
+        }
+    }
 }
