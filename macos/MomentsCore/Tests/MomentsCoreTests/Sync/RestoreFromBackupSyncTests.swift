@@ -315,11 +315,11 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// The same Mac after the restore: the backup's records, and the sync
     /// state the restore left in its folder.
-    private func restored(_ device: SimulatedDevice, root: URL, backup: [SyncRecordKey: SyncRecord], role: SyncStateStore.Role) throws -> SimulatedDevice {
+    private func restored(_ device: SimulatedDevice, root: URL, backup: [SyncRecordKey: SyncRecord], role: SyncStateStore.Role, rebuilding: Bool = false) throws -> SimulatedDevice {
         // As the app keeps it on disk at the moment of the restore.
         try device.coordinator.state.saveEngineState(Data("engine".utf8), for: device.coordinator.database)
         try device.coordinator.flush()
-        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(1_000))
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(1_000), rebuildingEmptyLibrary: rebuilding)
         let account: String = device.coordinator.accounts.currentAccountID
         let folder: URL = SyncStateStore.accountFolder(root: root, accountID: account)
         XCTAssertEqual(try SyncStateStore(folder: folder).loadSettings().role, role, "sharing goes on")
@@ -540,6 +540,58 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     func testAnEditWaitingInTheBackupSurvivesWhenHisMacSendsFirst() throws {
         try editWaitingInTheBackupSurvives(fetchFirst: false)
+    }
+
+    /// A damaged store that still opens reads all of iCloud first, as an
+    /// empty library does, but is not one: what iCloud doesn't have yet is
+    /// sent once the whole zone is here, and nothing leaves this Mac.
+    private func aLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn(role: SyncStateStore.Role, fetchFirst: Bool) throws {
+        let (owner, partner) = try shareThenBackUp()
+        let mine: (device: SimulatedDevice, root: URL) = role == .owner ? owner : partner
+        let other: SimulatedDevice = role == .owner ? partner.device : owner.device
+        server.isReachable = false
+        write(mine.device, "unsent", on: "m1", "words written offline", at: 30)
+        var unsentPhoto: SyncRecord = SyncFixtures.media("unsent-photo", trip: "t1")
+        unsentPhoto["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+        mine.device.edit(unsentPhoto)
+        write(mine.device, "unsent-on-it", on: "unsent-photo", "words on a photo nobody else has", at: 31)
+        let first: String = role == .owner ? "his-first" : "her-before"
+        var edited: SyncRecord = try XCTUnwrap(mine.device.local.record(for: SyncRecordKey(.memory, first)))
+        edited["text"] = .string("edited offline")
+        edited["updatedAt"] = .date(SyncFixtures.at(32))
+        mine.device.edit(edited)
+        let library: [SyncRecordKey: SyncRecord] = mine.device.local.records
+
+        let mac: SimulatedDevice = try restored(mine.device, root: mine.root, backup: library, role: role, rebuilding: true)
+        XCTAssertTrue(mac.coordinator.state.isRebuildingEmptyLibrary)
+        server.isReachable = true
+        try reconciles(mac)
+        mac.driver.send()
+        XCTAssertFalse(zoneHas(.memory, "unsent"), "nothing goes out before the whole zone was read")
+        for _ in 0..<2 {
+            if role == .owner { try ownerSyncs(mac, fetchFirst: fetchFirst) } else { try partnerSyncs(mac) }
+        }
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertTrue(Set(library.keys).isSubset(of: Set(mac.local.records.keys)), "nothing is taken away here")
+        XCTAssertTrue(mac.coordinator.pending.isEmpty)
+
+        if role == .owner { try partnerSyncs(other) } else { try ownerSyncs(other) }
+        for device in [mac, other] {
+            XCTAssertEqual(device.text(of: "unsent"), "words written offline")
+            XCTAssertEqual(device.text(of: "unsent-on-it"), "words on a photo nobody else has")
+            XCTAssertEqual(device.text(of: first), "edited offline")
+            XCTAssertNotNil(photo(device, "unsent-photo"))
+        }
+    }
+
+    func testTheOwnersLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn() throws {
+        try aLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn(role: .owner, fetchFirst: true)
+        server = InMemorySyncServer()
+        try aLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn(role: .owner, fetchFirst: false)
+    }
+
+    func testThePartnersLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn() throws {
+        try aLibraryThatStillOpensKeepsAndSendsWhatIsItsOwn(role: .participant, fetchFirst: true)
     }
 
     func testThePartnerRestores() throws {

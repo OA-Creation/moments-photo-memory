@@ -109,6 +109,22 @@ final class LibraryNoteTests: XCTestCase {
     func testAnOlderLibraryInTheSharedZoneAsTheAppReconciles() throws { try anOlderLibraryIsPutBack(space: .shared, scale: true) }
     func testAnOlderLibraryInTheOwnZone() throws { try anOlderLibraryIsPutBack(space: .own, scale: false) }
 
+    /// Damaged but still opening: see the same for the shared zone in
+    /// ``RestoreFromBackupSyncTests``.
+    func testInTheOwnZoneALibraryThatStillOpensSendsWhatItAloneHas() throws {
+        let first: SimulatedDevice = try mac(old, space: .own)
+        try sync(first, space: .own, scale: false)
+        first.local.write(SyncFixtures.memory("unsent", media: "m1", text: "written offline", at: 50))
+        let library = Library(records: Array(first.local.records.values), saves: old.saves)
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(1_000), rebuildingEmptyLibrary: true)
+        let back: SimulatedDevice = try mac(library, space: .own)
+        XCTAssertTrue(back.coordinator.state.isRebuildingEmptyLibrary)
+        for _ in 0..<2 { try sync(back, space: .own, scale: false) }
+        XCTAssertFalse(back.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertEqual(Set(back.local.records.keys), Set(library.records.map(\.key)), "nothing is taken away here")
+        XCTAssertNotNil(server.record(type: .memory, recordName: SyncRecordName.make(type: .memory, id: "unsent")))
+    }
+
     /// The note is on disk before the server versions, and they are not
     /// written without it.
     func testTheNoteGoesFirst() throws {
