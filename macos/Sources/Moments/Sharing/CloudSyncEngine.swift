@@ -4682,7 +4682,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var isFirstRead = false
         if zoneListingComplete {
             slot.coordinator.zoneIsComplete = true
-            slot.coordinator.noteZoneListed()
             isFirstRead = slot.noteReadSinceStart()
             if slot.status.isInitialFetch {
                 finishInitialFetchIfNeeded(for: slot)
@@ -4843,6 +4842,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             let missedNames = present.subtracting(listedNames).union(failedNames)
             if !libraryOwesASave { try setMissedRecords(missedNames, of: slot) }
+            if token != nil || drainedFakePages, fetched.count > 0 || failed.count < 2 { noteListedForQueue(slot, missed: libraryMissing) }
             zoneListingComplete = completeDirectReadTokenListing(
                 for: slot,
                 missing: missing,

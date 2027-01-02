@@ -1,7 +1,8 @@
 """A state file that is there and cannot be read is not an empty one.
 
-Every place in SyncStateStore.swift that loads one says what happens then:
-`// damaged: <what>`, on the line above it.
+Every `load(…, from:)` in SyncStateStore.swift says what happens then:
+`// damaged: <what>`, on the line above it. The server versions (`bases/`) and
+the record names (`names/`) are read in their own way and not covered.
 """
 import re
 import unittest

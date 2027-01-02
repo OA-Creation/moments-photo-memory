@@ -28,8 +28,8 @@ final class UnreadQueueEngineTests: XCTestCase {
     /// On the iPhone a deletion by hand is lost with the list: the next pass
     /// reads the zone from its start by itself, and the words are back.
     func testThePhoneReadsTheZoneFromItsStartBeforeItSends() async throws {
-        for circles in [false, true] {
-            let state = folder.appending(path: "own-\(circles)", directoryHint: .isDirectory)
+        for (circles, broken) in [(false, false), (true, false), (true, true)] {
+            let state = folder.appending(path: "own-\(circles)-\(broken)", directoryHint: .isDirectory)
             try SyncStateStore(folder: state).saveEngineState(Data("opaque-saved-state".utf8), for: .privateDatabase)
             let container = try MomentsPersistence.makeContainer(inMemory: true)
             let context = container.mainContext
@@ -68,6 +68,16 @@ final class UnreadQueueEngineTests: XCTestCase {
             await engine.phoneSyncPrepare(saved: [], deleted: [])
             let early = await engine.testBuildOutgoingRecords(for: .own, now: clock.withLock { $0 })
             XCTAssertTrue(early.saves.isEmpty && early.deletes.isEmpty, "nothing goes out first, circles \(circles)")
+            if broken {
+                // One record iCloud does not hand over: the others still go.
+                let record = try XCTUnwrap(fake.records(in: zone).first { text(of: $0) == "gone" })
+                fake.unreadable.withLock { $0 = [record.recordID] }
+                for _ in 0..<3 { await pass(engine, clock: clock) }
+                XCTAssertEqual(words(in: fake), ["after", "gone"])
+                fake.unreadable.withLock { $0 = [] }
+                clock.withLock { $0 = $0.addingTimeInterval(3600) }
+                _ = await engine.syncNow(readZone: true)
+            }
             for _ in 0..<3 { await pass(engine, clock: clock) }
 
             let here = try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text).sorted()
@@ -112,8 +122,11 @@ final class UnreadQueueEngineTests: XCTestCase {
     }
 
     private func words(in fake: FakeCloudSyncBackend) -> [String] {
-        fake.records(in: zone).compactMap {
-            CloudKitRecordCoding.syncRecord(from: $0, expectedSpace: .own, storeAsset: { _, _, _ in nil })
-        }.filter { $0.type == .memory }.compactMap { $0.string("text") }.sorted()
+        fake.records(in: zone).compactMap(text(of:)).sorted()
+    }
+
+    private func text(of record: CKRecord) -> String? {
+        let row = CloudKitRecordCoding.syncRecord(from: record, expectedSpace: .own, storeAsset: { _, _, _ in nil })
+        return row?.type == .memory ? row?.string("text") : nil
     }
 }

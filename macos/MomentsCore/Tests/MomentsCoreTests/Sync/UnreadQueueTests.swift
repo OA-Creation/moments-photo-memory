@@ -185,25 +185,4 @@ final class UnreadQueueTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path))
         XCTAssertFalse(try SyncStateStore(folder: folder).isQueueUnread)
     }
-
-    /// What left with something the zone took out is not deleted from it.
-    func testAfterARestoreADamagedListReadsTheZoneFromItsStart() throws {
-        let root = SyncFixtures.temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let own = SyncStateStore.engineFolder(accountFolder: SyncStateStore.accountFolder(root: root, accountID: "a"), space: .own)
-        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
-        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: Date())
-        let list = own.appendingPathComponent("taken-out.json")
-        var state = try SyncStateStore(folder: own)
-        state.setBase(SyncFixtures.memory("mem", media: "m", text: "first"), recordName: "r", systemFields: nil)
-        try state.flushBases()
-        try state.saveTakenOutSinceRestore([mem])
-        state = try SyncStateStore(folder: own)
-        XCTAssertFalse(state.isRebuildingEmptyLibrary)
-        XCTAssertTrue(state.hasBase(for: mem))
-        try Data("{".utf8).write(to: list)
-        state = try SyncStateStore(folder: own)
-        XCTAssertTrue(state.isRebuildingEmptyLibrary)
-        XCTAssertFalse(state.hasBase(for: mem))
-    }
 }

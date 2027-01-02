@@ -2714,7 +2714,13 @@ public final class SyncCoordinator {
         let loaded: Set<SyncRecordKey> = state.loadTakenOutSinceRestore()
         takenOutByTheZone = loaded
         takenOutOnDisk = loaded
-        return loaded
+        if state.isTakenOutUnread {
+            // At worst something deleted here comes back. Counted as taken
+            // from the zone, or it would leave the zone as deleted here.
+            let deleted = deletedHereSinceRestore()
+            takenOutByTheZone = Set(state.allBaseKeys().filter { local.record(for: $0) == nil && !deleted.contains($0) })
+        }
+        return takenOutByTheZone ?? loaded
     }
 
     private func deletedHereSinceRestore() -> Set<SyncRecordKey> {

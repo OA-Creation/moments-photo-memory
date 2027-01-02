@@ -204,6 +204,17 @@ extension CloudSyncEngine {
         return !found.isEmpty
     }
 
+    /// The zone was listed for a queue that could not be read. One broken
+    /// record does not stop all sending: without a token the next reads list
+    /// the zone too, until it comes.
+    func noteListedForQueue(_ slot: ZoneSlot, missed: Int) {
+        guard slot.state.isQueueUnread, slot.formats?.needsUpdate != true, saveLocal() else { return }
+        if missed > 0 { slot.directReadToken.remove() }
+        slot.coordinator.noteZoneListed()
+        saveLocal()
+        mirrorPendingIntoEngine(for: slot)
+    }
+
     /// In the engine's state folder, forgotten with the token.
     private static func missedRecordsFile(of slot: ZoneSlot) -> URL {
         slot.directReadToken.url.deletingPathExtension().appendingPathExtension("missed")

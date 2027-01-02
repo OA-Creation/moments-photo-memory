@@ -223,10 +223,6 @@ public final class SyncStateStore {
         // A forget after a restore that stopped partway is finished before
         // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).
         try Self.finishForgetting(in: folder, fileManager: fileManager)
-        // Without this list, what left with something the zone took out would
-        // count as deleted here, and leave the zone too.
-        if isCatchingUpAfterRestore, (try? Data(contentsOf: folder.appendingPathComponent(Self.takenOutFileName))) != nil,
-           isDamaged(Self.takenOutFileName, [SyncRecordKey].self) { try startReadingWholeZone() }
         try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
@@ -550,9 +546,12 @@ public final class SyncStateStore {
     /// that one came back only once the library holds it. Gone with the
     /// catch-up.
     public func loadTakenOutSinceRestore() -> Set<SyncRecordKey> {
-        // damaged: the zone is read from its start (``init(folder:)``).
+        // damaged: see ``isTakenOutUnread``.
         load([SyncRecordKey].self, from: Self.takenOutFileName).map { Set($0) } ?? []
     }
+
+    /// Anything gone from here may have been on the list.
+    var isTakenOutUnread: Bool { isDamaged(Self.takenOutFileName, [SyncRecordKey].self) }
 
     public func saveTakenOutSinceRestore(_ keys: Set<SyncRecordKey>) throws {
         try save(keys.sorted(), to: Self.takenOutFileName)

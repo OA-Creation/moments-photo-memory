@@ -1031,9 +1031,21 @@ final class RestoreFromBackupSyncTests: XCTestCase {
             XCTAssertEqual(owner.device.text(of: "her-late"), "her words")
             if !backUpFirst { backup = owner.device.local.records }
             var mac = owner.device
-            if damaged { try Data("{".utf8).write(to: mac.folder.appendingPathComponent("kept-words.json")) }
+            if damaged {
+                try mac.coordinator.flush()
+                try Data("{".utf8).write(to: mac.folder.appendingPathComponent("kept-words.json"))
+            }
             for _ in 0..<2 {
                 mac = try restored(mac, root: owner.root, backup: backup, role: .owner)
+                if damaged {
+                    // As from CloudKit, a read from the start brings no
+                    // deletions, which would say again whose words stayed.
+                    for case .saved(let record, let name, let fields) in try XCTUnwrap(server.changes(since: 0)).changes {
+                        mac.coordinator.fetched(record, recordName: name, systemFields: fields)
+                    }
+                    mac.coordinator.zoneIsComplete = true
+                    try reconciles(mac)
+                }
                 try ownerSyncs(mac)
                 try ownerSyncs(mac)
                 XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
@@ -2738,6 +2750,15 @@ final class RestoreFromBackupSyncTests: XCTestCase {
     /// still knows the tag was taken off by the zone, not by him, and once
     /// she puts it back it stays.
     func testATagSheTakesOffAndPutsBackStaysWhenHisMacQuitsBeforeTheRestIsSaved() throws {
+        try tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: false)
+    }
+
+    /// Nor does it leave the zone when his Mac cannot read what it noted.
+    func testATagSheTakesOffAndPutsBackStaysWhenTheListCannotBeRead() throws {
+        try tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: true)
+    }
+
+    private func tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: Bool) throws {
         let key = SyncRecordKey(.mediaTag, "m1:tg")
         let (owner, partner) = try shareThenBackUp(ownerRecords: [
             SyncFixtures.tag("tg", name: "Synthetic tag"),
@@ -2756,6 +2777,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner.device)
         fetch(mac, until: { mac.local.record(for: key) == nil })
         try mac.coordinator.saveWhatTheZoneTookOut()
+        if damaged { try Data("{".utf8).write(to: mac.folder.appendingPathComponent("taken-out.json")) }
         let again: SimulatedDevice = try relaunched(mac, records: Array(mac.local.records.values))
         XCTAssertNotNil(again.coordinator.state.baseEntry(for: key), "the server versions were not saved")
 
