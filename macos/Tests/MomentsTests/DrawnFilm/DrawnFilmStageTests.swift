@@ -170,6 +170,7 @@ final class DrawnFilmStageTests: XCTestCase {
         // Ended, not only given up on: the web process is idle again.
         let process: pid_t = try XCTUnwrap(webProcess())
         try await comesToRest(process)
+        XCTAssertEqual(webProcess(), process, "the web process died, which is no rest")
         #endif
     }
 
@@ -359,20 +360,23 @@ final class DrawnFilmStageTests: XCTestCase {
         (stage.webView?.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value
     }
 
-    /// Less than 0.6 s of processor time in some 3 s. Right after its last
-    /// answer WebKit may still tidy up, and longer on a busy Mac, so a stretch
-    /// over the limit is followed by another. Code that was not ended goes on
-    /// for good and is over the limit in every one.
+    /// Less than 0.6 s of processor time in 3 s. A busy Mac can push a page
+    /// at rest a little over that, so one such stretch is forgiven when the
+    /// two after it are quiet. A stretch of 1.5 s or more never is: code that
+    /// was not ended keeps a whole core busy, and the system may still slow or
+    /// stop it later, so that it only looks ended.
     private func comesToRest(_ process: pid_t) async throws {
         var used: [Double] = []
         for _ in 0..<3 {
             let before: Double = cpuSeconds(process)
             try await Task.sleep(for: .seconds(3))
             used.append(cpuSeconds(process) - before)
-            if used[used.count - 1] < 0.6 { break }
+            if used[0] < 0.6 || used[0] >= 1.5 { break }
         }
         print("DRAWN-FILM-REST \(used)")
-        XCTAssertLessThan(used[used.count - 1], 0.6, "the web process goes on working: \(used)")
+        XCTAssertLessThan(used[0], 1.5, "the web process goes on working: \(used)")
+        let later: [Double] = used.count == 1 ? used : Array(used.dropFirst())
+        for stretch in later { XCTAssertLessThan(stretch, 0.6, "the web process goes on working: \(used)") }
     }
 
     private func cpuSeconds(_ process: pid_t) -> Double {
