@@ -159,58 +159,6 @@ struct ThumbnailSource: Sendable, Equatable {
     }
 }
 
-/// Bounds concurrent on-demand CloudKit preview fetches while cancelling
-/// waiting offscreen cells immediately so 50k-photo scrolling stays locked at 120Hz.
-private actor OwnPreviewFetchGate {
-    private let limit: Int
-    private var inFlight = 0
-    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
-
-    init(limit: Int = 6) {
-        self.limit = max(1, limit)
-    }
-
-    func acquire() async -> Bool {
-        if Task.isCancelled { return false }
-        if inFlight < limit {
-            inFlight += 1
-            return true
-        }
-        let waiterID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(returning: false)
-                    return
-                }
-                if inFlight < limit {
-                    inFlight += 1
-                    continuation.resume(returning: true)
-                    return
-                }
-                waiters.append((id: waiterID, continuation: continuation))
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(id: waiterID) }
-        }
-    }
-
-    func release() {
-        while !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.continuation.resume(returning: true)
-            return
-        }
-        inFlight = max(0, inFlight - 1)
-    }
-
-    private func cancelWaiter(id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        let removed = waiters.remove(at: index)
-        removed.continuation.resume(returning: false)
-    }
-}
-
 /// Thumbnails for every screen. Reading, scaling and decoding happen off the
 /// main thread, so a cell only hands an already decoded bitmap to SwiftUI.
 /// Apple Photos items come from PhotoKit, folder items from the original file.
@@ -309,10 +257,13 @@ final class ThumbnailCache {
     /// (e.g. before `ownPreviewTransport` connected at launch or while offline),
     /// retried automatically once sync connects, finishes a pass, or network returns.
     private var missingSyncedPreviewIDs: Set<String> = []
-    private let ownPreviewGate: OwnPreviewFetchGate
+    /// Bounds on-demand CloudKit preview fetches.
+    private let ownPreviewGate: SlotGate
     /// Bounds concurrent local thumbnail decode/render jobs so a zoom tier
     /// switch never spawns dozens of CPU-heavy tasks fighting the main thread.
-    private let decodeGate: OwnPreviewFetchGate
+    /// Waiting for iCloud Photos has places of its own, as many again.
+    private let loadSlots: ThumbnailLoadSlots
+    nonisolated static let maxConcurrentLoads = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
     private nonisolated let cache: NSCache<NSString, ThumbnailImage> = {
         let cache = NSCache<NSString, ThumbnailImage>()
         let limits = ThumbnailCache.memoryCacheLimits()
@@ -355,8 +306,8 @@ final class ThumbnailCache {
         self.photos = photos
         self.fetchOwnPreview = fetchOwnPreview
         self.resolveCloudIdentifier = resolveCloudIdentifier
-        self.ownPreviewGate = OwnPreviewFetchGate(limit: maxConcurrentOwnPreviewFetches)
-        self.decodeGate = OwnPreviewFetchGate(limit: max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        self.ownPreviewGate = SlotGate(limit: maxConcurrentOwnPreviewFetches)
+        self.loadSlots = ThumbnailLoadSlots(local: Self.maxConcurrentLoads, downloads: Self.maxConcurrentLoads)
         self.editions = ThumbnailEditions()
         if let directory {
             TestDataIsolationGuard.assertSafeFileURL(directory, purpose: "ThumbnailCache")
@@ -746,21 +697,21 @@ final class ThumbnailCache {
         let writeIfCurrent: @Sendable (URL, Data) -> Bool = { url, bytes in
             versions.writeIfCurrent(bytes, to: url, id: resolvedForLoad.id, edition: edition)
         }
-        let decodeGate = self.decodeGate
+        let loadSlots = self.loadSlots
         let work = Task.detached(priority: priority) { () async -> (image: CGImage, isFinal: Bool)? in
-            guard await decodeGate.acquire() else { return nil }
-            let loaded = await Self.load(
-                source: resolvedForLoad,
-                photos: photoKit,
-                diskURL: diskURL,
-                width: width,
-                height: height,
-                allowNetworkAccess: allowNetworkAccess,
-                writeIfCurrent: writeIfCurrent,
-                onOpportunisticPreview: deliverPreview
-            )
-            await decodeGate.release()
-            return loaded
+            await loadSlots.load { turn in
+                await Self.load(
+                    source: resolvedForLoad,
+                    photos: photoKit,
+                    diskURL: diskURL,
+                    width: width,
+                    height: height,
+                    allowNetworkAccess: allowNetworkAccess,
+                    turn: turn,
+                    writeIfCurrent: writeIfCurrent,
+                    onOpportunisticPreview: deliverPreview
+                )
+            }
         }
         var result = await withTaskCancellationHandler {
             await work.value
@@ -1031,6 +982,7 @@ final class ThumbnailCache {
         width: Int,
         height: Int,
         allowNetworkAccess: Bool = false,
+        turn: ThumbnailLoadSlots.Turn? = nil,
         writeIfCurrent: (@Sendable (URL, Data) -> Bool)? = nil,
         onOpportunisticPreview: (@Sendable (CGImage) -> Void)? = nil
     ) async -> (image: CGImage, isFinal: Bool)? {
@@ -1071,10 +1023,13 @@ final class ThumbnailCache {
                         identifier: identifier,
                         width: width,
                         height: height,
-                        networkAccessAllowed: true
+                        networkAccessAllowed: true,
+                        turn: turn
                        ) {
                         made = cloudImage
                     }
+                    // Scrolled away meanwhile: this load has no place to work in.
+                    guard !Task.isCancelled else { return nil }
                 }
             } else {
                 made = localImage
@@ -1169,31 +1124,50 @@ final class ThumbnailCache {
     /// TIFF -> PNG encode -> PNG decode round trip), downscaling only when
     /// PhotoKit returns a larger copy than `coverMaxPixelSize`. Falls back to
     /// `thumbnailData` only for legacy test doubles that do not conform to
-    /// `DirectThumbnailImageSource`.
+    /// `DirectThumbnailImageSource`. With a `turn`, the request waits for the
+    /// network outside the local places; scaling and decoding are back in one.
     nonisolated private static func photoKitThumbnail(
         photos: any PhotosAssetSource,
         identifier: String,
         width: Int,
         height: Int,
-        networkAccessAllowed: Bool
+        networkAccessAllowed: Bool,
+        turn: ThumbnailLoadSlots.Turn? = nil
     ) async -> CGImage? {
         let targetSize = CGSize(width: width, height: height)
-        if let direct = await photos.thumbnailImage(
-            forLocalIdentifier: identifier,
-            targetSize: targetSize,
-            networkAccessAllowed: networkAccessAllowed
-        ) {
-            return scaledThumbnail(direct, targetWidth: width, targetHeight: height)
+        let request: @Sendable () async -> PhotoKitPicture? = {
+            if let direct = await photos.thumbnailImage(
+                forLocalIdentifier: identifier,
+                targetSize: targetSize,
+                networkAccessAllowed: networkAccessAllowed
+            ) {
+                return .image(direct)
+            }
+            guard !(photos is DirectThumbnailImageSource) else { return nil }
+            let data = try? await photos.thumbnailData(
+                forLocalIdentifier: identifier,
+                targetSize: targetSize,
+                networkAccessAllowed: networkAccessAllowed
+            )
+            return data.map(PhotoKitPicture.data)
         }
-        guard !(photos is DirectThumbnailImageSource) else { return nil }
-        if let data = try? await photos.thumbnailData(
-            forLocalIdentifier: identifier,
-            targetSize: targetSize,
-            networkAccessAllowed: networkAccessAllowed
-        ) {
-            return decodedImage(data: data, targetWidth: width, targetHeight: height)
+        let picture: PhotoKitPicture?
+        if let turn {
+            picture = await turn.download(request)
+        } else {
+            picture = await request()
         }
-        return nil
+        switch picture {
+        case .image(let image): return scaledThumbnail(image, targetWidth: width, targetHeight: height)
+        case .data(let data): return decodedImage(data: data, targetWidth: width, targetHeight: height)
+        case nil: return nil
+        }
+    }
+
+    /// What PhotoKit handed over, before it is scaled. A `CGImage` never changes.
+    private enum PhotoKitPicture: @unchecked Sendable {
+        case image(CGImage)
+        case data(Data)
     }
 
     /// Downscales `image` proportionally to fit within `coverMaxPixelSize` on
