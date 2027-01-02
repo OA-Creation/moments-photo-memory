@@ -279,10 +279,14 @@ public final class SyncStateStore {
     private static let restoredKeysFileName = "restored-keys.json"
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
+    private static let pendingFileName = "pending.json"
+    private static let damagedPendingFileName = "pending.damaged.json"
+    private static let queueUnreadFileName = "queue-unread.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
     private static let droppedFileName = "dropped.json"
     private static let keptWordsFileName = "kept-words.json"
+    private static let damagedKeptWordsFileName = "kept-words.damaged.json"
     private static let sameFileFileName = "same-file-as-theirs.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
@@ -393,7 +397,7 @@ public final class SyncStateStore {
     }
 
     private static let progressFiles: Set<String> = [
-        "bases", "names", "names.json", "pending.json", "devices.json", "orphans.json",
+        "bases", "names", "names.json", pendingFileName, damagedPendingFileName, queueUnreadFileName, "devices.json", "orphans.json",
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
@@ -413,7 +417,7 @@ public final class SyncStateStore {
         if mark?.forgotten == true { return }
         let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
             // No cursor: what a restore must not let go of.
-            $0 != restoredFileName && $0 != keptWordsFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+            ![restoredFileName, keptWordsFileName, damagedKeptWordsFileName].contains($0) && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
         }.sorted()
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
@@ -508,6 +512,7 @@ public final class SyncStateStore {
     /// records changed here since, for merging the changes with the zone's
     /// copies when those come (``SyncCoordinator``). Gone with the catch-up.
     public func loadRestoredCopies() -> [SyncRecord] {
+        // damaged: the change is merged by its time instead.
         load([SyncRecord].self, from: Self.restoredCopiesFileName) ?? []
     }
 
@@ -525,6 +530,7 @@ public final class SyncStateStore {
     /// from here when its zone copy comes was deleted here since. Nil
     /// before they are saved. Gone with the catch-up.
     public func loadRestoredKeys() -> Set<SyncRecordKey>? {
+        // damaged: noted again by the next pass; at worst something deleted since is back.
         load([SyncRecordKey].self, from: Self.restoredKeysFileName).map { Set($0) }
     }
 
@@ -540,8 +546,12 @@ public final class SyncStateStore {
     /// that one came back only once the library holds it. Gone with the
     /// catch-up.
     public func loadTakenOutSinceRestore() -> Set<SyncRecordKey> {
+        // damaged: see ``isTakenOutUnread``.
         load([SyncRecordKey].self, from: Self.takenOutFileName).map { Set($0) } ?? []
     }
+
+    /// Anything gone from here may have been on the list.
+    var isTakenOutUnread: Bool { isDamaged(Self.takenOutFileName, [SyncRecordKey].self) }
 
     public func saveTakenOutSinceRestore(_ keys: Set<SyncRecordKey>) throws {
         try save(keys.sorted(), to: Self.takenOutFileName)
@@ -552,6 +562,7 @@ public final class SyncStateStore {
     /// zone has taken out what they hung off since (``SyncCoordinator``).
     /// Gone with the catch-up.
     public func loadDeletedHereSinceRestore() -> Set<SyncRecordKey> {
+        // damaged: the reconcile that ends the catch-up decides; at worst it is back.
         load([SyncRecordKey].self, from: Self.deletedHereFileName).map { Set($0) } ?? []
     }
 
@@ -731,19 +742,53 @@ public final class SyncStateStore {
 
     // MARK: Pending changes and settings
 
+    /// A missing file is an empty queue. One that is there and cannot be read
+    /// is not: what it held is unknown (``isQueueUnread``).
     public func loadPending() -> SyncPendingQueue {
-        load(SyncPendingQueue.self, from: "pending.json") ?? SyncPendingQueue()
+        // damaged: see ``isQueueUnread``.
+        if let queue = load(SyncPendingQueue.self, from: Self.pendingFileName) { return queue }
+        if exists(Self.pendingFileName) {
+            isQueueUnread = true
+            queueFileIsDamaged = true
+            // Tried again before the next queue is written.
+            try? keepDamagedQueue()
+        }
+        return SyncPendingQueue()
     }
 
     public func savePending(_ queue: SyncPendingQueue) throws {
+        try keepDamagedQueue()
         let data = try Self.encoder.encode(queue)
-        try writeAtomically(data, to: folder.appendingPathComponent("pending.json"))
+        try writeAtomically(data, to: folder.appendingPathComponent(Self.pendingFileName))
         bytesWrittenToPending += data.count
+    }
+
+    /// The queue could not be read. Until the zone was listed from its start,
+    /// nothing is sent (``SyncCoordinator/noteZoneListed()``). Kept on disk
+    /// over launches.
+    public private(set) lazy var isQueueUnread = exists(Self.queueUnreadFileName)
+    private var queueFileIsDamaged = false
+
+    /// Writes the mark before the damaged file is moved aside, so that after
+    /// a crash in between the queue never reads as empty.
+    private func keepDamagedQueue() throws {
+        guard queueFileIsDamaged else { return }
+        try save(true, to: Self.queueUnreadFileName)
+        let kept = folder.appendingPathComponent(Self.damagedPendingFileName)
+        try removeIfPresent(kept)
+        try fileManager.moveItem(at: folder.appendingPathComponent(Self.pendingFileName), to: kept)
+        queueFileIsDamaged = false
+    }
+
+    func queueIsMadeUpFor() throws {
+        try removeIfPresent(folder.appendingPathComponent(Self.queueUnreadFileName))
+        isQueueUnread = false
     }
 
     /// Keys dropped by this zone while another zone on this device still holds
     /// them, persisted across relaunches so a Mac pass never re-uploads them.
     public func loadHeldBackKeys() -> Set<SyncRecordKey> {
+        // damaged: ``loadDropped()`` looks.
         load([SyncRecordKey].self, from: Self.heldBackFileName).map { Set($0) } ?? []
     }
 
@@ -764,9 +809,7 @@ public final class SyncStateStore {
     }
 
     func loadDropped() -> Dropped {
-        func isDamaged<T: Decodable>(_ name: String, _ type: T.Type) -> Bool {
-            fileManager.fileExists(atPath: folder.appendingPathComponent(name).path) && load(type, from: name) == nil
-        }
+        // damaged: counts as unread, below.
         droppedOnDisk = load(Dropped.self, from: Self.droppedFileName) ?? Dropped()
         var found = droppedOnDisk
         if isDamaged(Self.droppedFileName, Dropped.self) || isDamaged(Self.heldBackFileName, [SyncRecordKey].self) { found.unread = true }
@@ -781,10 +824,30 @@ public final class SyncStateStore {
 
     /// Keys of the partner's words that stay on the owner's devices though the
     /// zone no longer has them. Survives a restore from a backup.
-    func loadKeptWords() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.keptWordsFileName).map(Set.init) ?? [] }
-    func saveKeptWords(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.keptWordsFileName) }
+    func loadKeptWords() -> Set<SyncRecordKey> {
+        try? keepDamagedKeptWords()
+        // damaged: see ``areKeptWordsUnread``.
+        return load([SyncRecordKey].self, from: Self.keptWordsFileName).map(Set.init) ?? []
+    }
+
+    func saveKeptWords(_ keys: Set<SyncRecordKey>) throws {
+        try keepDamagedKeptWords()
+        try saveKeys(keys, to: Self.keptWordsFileName)
+    }
+
+    /// The keys could not be read once: any of the partner's words may be
+    /// among them. The file set aside says so, also after a restore.
+    var areKeptWordsUnread: Bool { exists(Self.damagedKeptWordsFileName) || isDamaged(Self.keptWordsFileName, [SyncRecordKey].self) }
+
+    private func keepDamagedKeptWords() throws {
+        guard isDamaged(Self.keptWordsFileName, [SyncRecordKey].self) else { return }
+        let kept = folder.appendingPathComponent(Self.damagedKeptWordsFileName)
+        try removeIfPresent(kept)
+        try fileManager.moveItem(at: folder.appendingPathComponent(Self.keptWordsFileName), to: kept)
+    }
 
     /// Keys of the partner's photos that this person has here as their own.
+    // damaged: words on such a photo stay when it is deleted, as on any other.
     func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
     func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
 
@@ -794,6 +857,7 @@ public final class SyncStateStore {
 
     /// Keys explicitly authorized for removal from the owner's `moments-shared` zone.
     public func loadAuthorizedZoneRemovals() -> Set<SyncRecordKey> {
+        // damaged: worked out again from what is shared (``PhoneSyncWriter/refreshRemovals(force:)``).
         load([SyncRecordKey].self, from: Self.authorizedZoneRemovalsFileName).map(Set.init) ?? []
     }
 
@@ -806,6 +870,7 @@ public final class SyncStateStore {
     /// record keys, sequence numbers and digests. A missing or damaged file
     /// is no evidence.
     func loadFirstSaves() -> [SyncRecordKey: SyncPendingQueue.FirstWrite] {
+        // damaged: no evidence; the zone's copy is then merged as anybody's.
         load([SyncRecordKey: SyncPendingQueue.FirstWrite].self, from: Self.firstSavesFileName) ?? [:]
     }
 
@@ -827,6 +892,7 @@ public final class SyncStateStore {
     }
 
     func loadPhoneRemovalLinks() -> PhoneRemovalLinks? {
+        // damaged: worked out again from the server versions.
         load(PhoneRemovalLinks.self, from: "phone-removal-links.json")
     }
 
@@ -866,6 +932,8 @@ public final class SyncStateStore {
     }
 
     func loadPhoneRemovalEvidence() -> PhoneRemovalEvidence {
+        // damaged: at worst a place or a tag stays in the zone, or the place of
+        // a photo both have leaves it.
         load(PhoneRemovalEvidence.self, from: "phone-removal-evidence.json") ?? .init()
     }
 
@@ -879,6 +947,7 @@ public final class SyncStateStore {
     }
 
     public func loadSettings() -> Settings {
+        // damaged: counts as no sharing: nothing is sent or removed.
         load(Settings.self, from: "settings.json") ?? Settings()
     }
 
@@ -909,6 +978,7 @@ public final class SyncStateStore {
     /// kept when the library is restored. Nil: never written. A damaged file
     /// counts as never written.
     public func loadShareHistory() -> Set<ShareHistory.Entry>? {
+        // damaged: the library holds the same list.
         load([ShareHistory.Entry].self, from: Self.shareHistoryFileName).map(Set.init)
     }
 
@@ -920,6 +990,7 @@ public final class SyncStateStore {
     /// opaque digests like in ``ShareHistory``. Nil: never written down. It
     /// outlives the share, and a restore, which brings their things back.
     public func loadShareHosts() -> Set<String>? {
+        // damaged: worked out again from the library.
         load([String].self, from: Self.shareHostsFileName).map(Set.init)
     }
 
@@ -1156,6 +1227,7 @@ public final class SyncStateStore {
             }
             return [:]
         }
+        // damaged: at worst a deletion made elsewhere is not recognised here.
         let loaded = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
         names = loaded
         return loaded
@@ -1381,6 +1453,8 @@ public final class SyncStateStore {
     }
 
     private func forgetWhatIsInMemory() {
+        isQueueUnread = false
+        queueFileIsDamaged = false
         droppedOnDisk = Dropped()
         baseLRU.removeAll()
         onBaseChanged?(nil, nil)
@@ -1511,6 +1585,12 @@ public final class SyncStateStore {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
         return try? Self.decoder.decode(type, from: data)
     }
+
+    private func exists(_ name: String) -> Bool {
+        fileManager.fileExists(atPath: folder.appendingPathComponent(name).path)
+    }
+
+    private func isDamaged<T: Decodable>(_ name: String, _ type: T.Type) -> Bool { exists(name) && load(type, from: name) == nil }
 
     private func save<T: Encodable>(_ value: T, to name: String) throws {
         try writeAtomically(try Self.encoder.encode(value), to: folder.appendingPathComponent(name))

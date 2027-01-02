@@ -284,6 +284,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 recordNameBuilder: recordNameBuilder,
                 scaleEnabled: scaleEnabled()
             )
+            if state.isQueueUnread { MomentsLog.notice(.sharing, "sync-queue-unread") }
             let resolvedDailyBelongs: ((SyncRecord) -> Bool)?
             if let custom = registration.dailyBelongs {
                 resolvedDailyBelongs = custom
@@ -2539,7 +2540,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.asksForARead) {
             await readZoneDirectly()
             guard self.engine === engine else {
                 for slot in slots { slot.status.isSyncing = false }
@@ -4664,14 +4665,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return wantsZoneSave
     }
 
-    nonisolated static func directReadLibraryMissingCount(
-        present: Set<String>,
-        listedRecordNames: Set<String>,
-        failedRecordNames: Set<String>
-    ) -> Int {
-        present.subtracting(listedRecordNames).union(failedRecordNames).count
-    }
-
     @discardableResult
     private func completeDirectReadTokenListing(
         for slot: ZoneSlot,
@@ -4792,6 +4785,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
             slot.troubles.iCloudAnswered(.fetch)
+            slot.coordinator.forgetWhatIsGoneFromHere()
             let changed = listed.filter { !isKnownAsIs($0, in: slot) }.map(\.recordID)
             var deletions = deletionsMissing(present: present, in: slot)
             heldBack = !deletions.isEmpty && slot.holdsBack(deletions.count, present: present)
@@ -4848,6 +4842,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             let missedNames = present.subtracting(listedNames).union(failedNames)
             if !libraryOwesASave { try setMissedRecords(missedNames, of: slot) }
+            if token != nil || drainedFakePages, fetched.count > 0 || failed.count < 2 { noteListedForQueue(slot, missed: libraryMissing) }
             zoneListingComplete = completeDirectReadTokenListing(
                 for: slot,
                 missing: missing,
@@ -5998,7 +5993,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.asksForARead) {
             await readZoneDirectly()
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else {
                 for slot in slots { slot.status.isSyncing = false }

@@ -2714,7 +2714,15 @@ public final class SyncCoordinator {
         let loaded: Set<SyncRecordKey> = state.loadTakenOutSinceRestore()
         takenOutByTheZone = loaded
         takenOutOnDisk = loaded
-        return loaded
+        if state.isTakenOutUnread {
+            // At worst something deleted here comes back. Counted as taken
+            // from the zone, or it would leave the zone as deleted here.
+            let deleted = deletedHereSinceRestore()
+            // What the zone took out may have no server version left.
+            let known = Set(state.allBaseKeys()).union(restoredKeys ?? state.loadRestoredKeys() ?? [])
+            takenOutByTheZone = known.filter { local.record(for: $0) == nil && !deleted.contains($0) }
+        }
+        return takenOutByTheZone ?? loaded
     }
 
     private func deletedHereSinceRestore() -> Set<SyncRecordKey> {
@@ -3130,7 +3138,7 @@ public final class SyncCoordinator {
         if database == .sharedDatabase { return true }
         // Kept when their photo left the share: their Mac may not have it any
         // more, also when the trip is shared again.
-        if keptWords.contains(record.key) { return false }
+        if keptWords.contains(record.key) || state.areKeptWordsUnread { return false }
         // Her Mac stamped it, the server stamped the share: `<` only (see
         // ``changedLater(_:than:)``).
         if let sharingSince, let stamp = record.stamp, !(stamp < sharingSince) { return true }
@@ -3338,7 +3346,7 @@ public final class SyncCoordinator {
     /// Selected owner saves require live ancestry even for registration.
     /// No path needs wire encoding here.
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
-        guard !state.isRebuildingEmptyLibrary else { return [] }
+        guard !state.isRebuildingEmptyLibrary, !state.isQueueUnread else { return [] }
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
         var queued = sendableChanges(limit: limit, now: now, deletesOnly: deletesOnly)
@@ -3379,7 +3387,7 @@ public final class SyncCoordinator {
         markInFlight: Bool = true,
         deletesOnly: Bool = false
     ) -> [SyncOutgoing] {
-        guard !state.isRebuildingEmptyLibrary else { return [] }
+        guard !state.isRebuildingEmptyLibrary, !state.isQueueUnread else { return [] }
         removalWriter?.refreshRemovals(force: false)
         // Persist a server-learned boundary before a retry can be handed back
         // to the transport and mistaken for first-upload ownership evidence.
@@ -4488,7 +4496,36 @@ public final class SyncCoordinator {
             try state.saveFirstSaves(firstSaves)
             writtenFirstSaves = firstSaves
         }
+        if listedForQueue {
+            try state.queueIsMadeUpFor()
+            listedForQueue = false
+        }
     }
+
+    /// Call before comparing the zone's list with what this device knows,
+    /// while the queue is unread (``SyncStateStore/isQueueUnread``). A Mac
+    /// finds its deletions again by itself (``reconcile(localRecords:)``). An
+    /// iPhone never reads a missing record as deleted, so it forgets the
+    /// server's version of what is gone from here: the list brings it back,
+    /// and the person sees that it is still there.
+    public func forgetWhatIsGoneFromHere() {
+        guard state.isQueueUnread, isPhoneMode else { return }
+        for key in state.allBaseKeys() where local.record(for: key) == nil && pending.pending(key) == nil
+            && !isIgnored(key) && !authorizedZoneRemovals.contains(key) {
+            state.removeBase(key)
+        }
+    }
+
+    /// The whole zone was listed from its start and is in the library: that
+    /// makes up for a queue that could not be read. The next ``flush(force:)``
+    /// lets changes go out again.
+    public func noteZoneListed() {
+        guard state.isQueueUnread else { return }
+        listedForQueue = true
+        // What came may change what goes out.
+        waitedForWholeZone = true
+    }
+    private var listedForQueue = false
 
     private func shouldWritePending(force: Bool) -> Bool {
         guard scaleEnabled else { return true }
