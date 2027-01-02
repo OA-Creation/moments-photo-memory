@@ -4886,12 +4886,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func deletionsMissing(present: Set<String>, in slot: ZoneSlot) -> [(id: CKRecord.ID, type: CKRecord.RecordType)] {
         var missing: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
-        for key in slot.state.allBaseKeys() {
+        for (key, recordName) in slot.state.bases(missingFrom: present) {
             if !isCoupleRitualsEnabled && SyncCoordinator.isCoupleRitualKey(key) { continue }
             if !isVoiceMemoriesEnabled && key.type.isVoiceMemoryType { continue }
-            guard let entry = slot.state.baseEntry(for: key), !present.contains(entry.recordName),
-                  let wireType = SyncWireNames.recordTypeName(key.type, in: slot.space) else { continue }
-            let deletion = (id: CKRecord.ID(recordName: entry.recordName, zoneID: slot.zoneID), type: wireType)
+            guard let wireType = SyncWireNames.recordTypeName(key.type, in: slot.space) else { continue }
+            let deletion = (id: CKRecord.ID(recordName: recordName, zoneID: slot.zoneID), type: wireType)
             if isOwnDeleteUnderWay(deletion, in: slot) { continue }
             missing.append(deletion)
         }

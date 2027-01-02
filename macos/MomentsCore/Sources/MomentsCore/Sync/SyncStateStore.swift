@@ -137,6 +137,9 @@ public final class SyncStateStore {
     private(set) var droppedOnDisk = Dropped()
     private var baseLRU = ShardLRU<[String: BaseEntry]>()
     private var baseIndex: [SyncRecordKey: BaseMeta]?
+    /// Shards on disk that gave nothing when the index was built: empty, or
+    /// not readable then. What the index lacks may still be in them.
+    private var shardsNotIndexed = Set<Int>()
     private var nonLocalMediaCount = 0
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
@@ -944,7 +947,10 @@ public final class SyncStateStore {
     }
 
     public func baseEntry(for key: SyncRecordKey) -> BaseEntry? {
-        shard(Self.shardIndex(key))[Self.storageKey(key)]
+        let index: Int = Self.shardIndex(key)
+        // No file is read for a record the zone never held.
+        if let baseIndex, baseIndex[key] == nil, !shardsNotIndexed.contains(index) { return nil }
+        return shard(index)[Self.storageKey(key)]
     }
 
     public func hasBase(for key: SyncRecordKey) -> Bool {
@@ -972,6 +978,32 @@ public final class SyncStateStore {
 
     func baseComparableDigest(for key: SyncRecordKey) -> UInt64? {
         ensureBaseIndex()[key]?.comparableDigest
+    }
+
+    /// Whether the last server version of this record is the same as `record`.
+    /// When it is, the answer comes from memory. Otherwise the version itself
+    /// is read: its file may have been unreadable when the index was built.
+    func holdsSameVersion(as record: SyncRecord) -> Bool {
+        let digest: UInt64 = SyncCoordinator.comparableDigest(record)
+        if baseComparableDigest(for: record.key) == digest { return true }
+        return base(for: record.key).map(SyncCoordinator.comparableDigest) == digest
+    }
+
+    /// The records this device has a server version of that are not among the
+    /// record names a listing of the whole zone brought, with their names.
+    /// Only the missing ones are read. One that can't be read is left out:
+    /// without it nothing tells whose words would go.
+    public func bases(missingFrom present: Set<String>) -> [(key: SyncRecordKey, recordName: String)] {
+        let index: [SyncRecordKey: BaseMeta] = ensureBaseIndex()
+        var missing: [SyncRecordKey] = index.compactMap { present.contains($1.recordName) ? nil : $0 }
+        for number in shardsNotIndexed {
+            for entry in shard(number).values where index[entry.record.key] == nil && !present.contains(entry.recordName) {
+                missing.append(entry.record.key)
+            }
+        }
+        return Self.bucketedByShard(missing, key: { $0 }).compactMap { key in
+            baseEntry(for: key).map { (key: key, recordName: $0.recordName) }
+        }
     }
 
     var hasNonLocalMedia: Bool {
@@ -1417,12 +1449,15 @@ public final class SyncStateStore {
         var index: [SyncRecordKey: BaseMeta] = [:]
         var nonLocalCount = 0
         let basesDir = folder.appendingPathComponent("bases", isDirectory: true)
-        let existing = Set((try? fileManager.contentsOfDirectory(atPath: basesDir.path)) ?? [])
+        let listed: [String]? = try? fileManager.contentsOfDirectory(atPath: basesDir.path)
+        let existing = Set(listed ?? [])
+        shardsNotIndexed = listed == nil ? Set(0..<Self.shardCount) : []
         for i in 0..<Self.shardCount {
             let entries: [String: BaseEntry]
             if let resident = baseLRU.entries[i] { entries = resident }
             else if existing.contains(Self.shardFileName(i)) { entries = readBaseShardFromDisk(i) }
             else { continue }
+            if entries.isEmpty { shardsNotIndexed.insert(i) }
             for entry in entries.values {
                 let nonLocal = Self.isNonLocalMediaRecord(entry.record)
                 if nonLocal { nonLocalCount += 1 }
