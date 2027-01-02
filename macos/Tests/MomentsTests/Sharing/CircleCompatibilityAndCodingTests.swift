@@ -26,6 +26,35 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
         super.tearDown()
     }
 
+    /// A post sent again by a device that no longer has its picture file (the
+    /// pictures are not in system backups) leaves the picture on the server alone.
+    func testDailyPostSentAgainWithoutItsFileDoesNotTouchThePicture() throws {
+        let picture = folder.appending(path: "picture.jpg")
+        try Data([1, 2, 3]).write(to: picture)
+        let asset = SyncAssetRef(sha256: "x", byteCount: 3, pixelWidth: 0, pixelHeight: 0)
+        let name = SyncRecordName.make(type: .dailyMoment, id: "dm-1")
+        func encode(_ fields: [String: SyncValue], systemFields: Data?, file: URL?) throws -> CKRecord {
+            try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: SyncRecord(type: .dailyMoment, id: "dm-1", fields: fields),
+                space: .shared, recordName: name, zoneID: sharedZoneID, systemFields: systemFields, assetFile: { _ in file }
+            ))
+        }
+        let words: [String: SyncValue] = ["remarkText": .string("Hello"), SyncSchema.idField: .string("dm-1")]
+        let withPicture: [String: SyncValue] = words.merging(["preview": .asset(asset)]) { $1 }
+        let first: CKRecord = try encode(withPicture, systemFields: nil, file: picture)
+        XCTAssertNotNil(first["preview"] as? CKAsset)
+        let known: Data = CloudKitRecordCoding.encodeSystemFields(first)
+
+        for fields in [words, withPicture] {
+            let again: CKRecord = try encode(fields, systemFields: known, file: nil)
+            XCTAssertEqual(again["remarkText"] as? String, "Hello")
+            XCTAssertTrue(again.changedKeys().contains("placeName"), "a field that is empty here is cleared there")
+            XCTAssertFalse(again.changedKeys().contains("preview"), "the picture there is not cleared")
+        }
+        let replaced: CKRecord = try encode(withPicture, systemFields: known, file: picture)
+        XCTAssertTrue(replaced.changedKeys().contains("preview"), "a picture that is here is still sent")
+    }
+
     /// Simulates an older client receiving an unknown record type (and deletion
     /// of an unknown record type) mixed into the same `moments-shared` fetch
     /// batch as valid library records. The unknown type must be skipped
