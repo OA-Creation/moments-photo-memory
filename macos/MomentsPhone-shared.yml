@@ -167,9 +167,6 @@ targets:
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
       - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
       - path: Sources/Moments/Sharing/SavedReplyNotice.swift
-      - path: Sources/Moments/Sharing/ShareHistoryMarks.swift
-      - path: Sources/Moments/Sharing/LibraryOfAnotherAccount.swift
-      - path: Sources/Moments/Sharing/DailyOfAnEndedShare.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift
       - path: Sources/Moments/Sharing/SharedPreviewProducer.swift
       - path: Sources/Moments/Sharing/SharingController.swift

@@ -1397,62 +1397,6 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["dm-wk", "dm-cf"])
     }
 
-    /// The Mac's Apple Account changes before iCloud is asked, or while it
-    /// answers: the group and its posts stay in the library.
-    func testAnotherAccountMeanwhileTakesNoGroupAway() async throws {
-        for changesBeforeAsking in [true, false] {
-            let container = try makeContainer()
-            let folder = dir("acct-changes-\(changesBeforeAsking)")
-            let cloud = FakeCircleCloud()
-            var isCurrent = true
-            var checks = 0
-            var leaving = false
-            let manager = CircleSharingManager(
-                contextProvider: {
-                    CircleSharingContext(
-                        modelContainer: container, accountFolder: folder, currentAccountID: "_me", phonePushOnly: false, cloud: cloud,
-                        registerSlot: { _, _ in 1 },
-                        unregisterSlot: { _, _, _ in true },
-                        setZonePendingDeletion: { _, _ in },
-                        setCircleArrivalsSuppressed: { _, _, _ in if leaving, changesBeforeAsking { isCurrent = false } },
-                        scheduleSync: { _ in },
-                        isCurrent: {
-                            checks += 1
-                            // The second question comes once iCloud has answered.
-                            return isCurrent && !(leaving && !changesBeforeAsking && checks > 1)
-                        }
-                    )
-                },
-                isDailyCirclesEnabled: { true }
-            )
-            _ = try await manager.acceptCircleInvitation(.init(zoneName: "moments-circle-joined", zoneOwnerName: "_owner1", ownerAccountID: "_owner1", shareTitle: "Joined"))
-            _ = try await manager.createCircle(id: "owned", name: "Owned")
-            let context = ModelContext(container)
-            for id in ["joined", "owned"] {
-                context.insert(DailyMoment(id: "post-\(id)", circleID: id, authorAccountID: "_friend", createdAt: t0, updatedAt: t0, remarkText: "Hello"))
-            }
-            try context.save()
-
-            leaving = true
-            for id in ["joined", "owned"] {
-                isCurrent = true
-                checks = 0
-                do {
-                    if id == "joined" { try await manager.leaveCircle(circleID: id) } else { try await manager.dissolveCircle(circleID: id) }
-                    XCTFail("\(id) must not be left")
-                } catch {
-                    XCTAssertEqual(error as? CircleSharingError, .notReady)
-                }
-            }
-            let asked = changesBeforeAsking ? 0 : 1
-            XCTAssertEqual(cloud.leftZones.count, asked)
-            XCTAssertEqual(cloud.deletedOwnedZones.count, asked)
-            let verify = ModelContext(container)
-            XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["joined", "owned"])
-            XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["post-joined", "post-owned"])
-        }
-    }
-
     func testCircleExitPathsClearBindingsAndRouteMacAndPhonePushOnlySync() async throws {
         let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
 

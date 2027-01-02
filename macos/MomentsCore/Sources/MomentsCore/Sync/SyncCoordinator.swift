@@ -1690,10 +1690,6 @@ public final class SyncCoordinator {
         guard exitedSaves[record.key] == nil else { return false }
         guard var keys = sharedKeys else { return true }
         if keys.contains(record.key) { return true }
-        // Somebody else's photo goes in only with the scope, which knows
-        // whether they are in the share (``SharingScopeResolver/ownerKeys``).
-        if ownerShare, record.type == .mediaItem, !state.hasBase(for: record.key),
-           accounts.role(of: record.string("ownerAccountID")) != .me { return false }
         let anchors = anchorKeys(of: record)
         let joinsByDailyMembership: Bool = {
             guard let dailyBelongsToZone else { return false }

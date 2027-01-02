@@ -1400,12 +1400,10 @@ final class PhoneShareEngineTests: XCTestCase {
         let ownPhoto = MediaItem(id: "m-own", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
         ownPhoto.ownerAccountID = MomentsAccount.localID
         let retryPhoto = MediaItem(id: "m-retry", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
-        let replacedPhoto = MediaItem(id: "m-replaced", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
         retryPhoto.ownerAccountID = MomentsAccount.localID
-        replacedPhoto.ownerAccountID = MomentsAccount.localID
-        ctx.insert(partnerPhoto); ctx.insert(deletedOwn); ctx.insert(ownPhoto); ctx.insert(retryPhoto); ctx.insert(replacedPhoto)
+        ctx.insert(partnerPhoto); ctx.insert(deletedOwn); ctx.insert(ownPhoto); ctx.insert(retryPhoto)
         try ctx.save()
-        for id in ["m-partner", "m-deleted", "m-own", "m-retry", "m-replaced"] { _ = try previews.write(jpeg, mediaID: id) }
+        for id in ["m-partner", "m-deleted", "m-own", "m-retry"] { _ = try previews.write(jpeg, mediaID: id) }
 
         let engine = try CloudSyncEngine.makeForTesting(
             container: container,
@@ -1456,16 +1454,6 @@ final class PhoneShareEngineTests: XCTestCase {
         await controller.testWaitForPendingSync()
         let statsOnline = await backend.stats()
         XCTAssertTrue(statsOnline.savedNames.contains(OwnPreviewTransport.recordName(mediaID: "m-retry", key: ownKey)), "Failed own preview upload must re-queue and upload when back online")
-
-        // A pass that took the photo is replaced by another one right away.
-        controller.notePhoneSave(saved: [SyncRecordKey(.mediaItem, "m-replaced")], deleted: [])
-        _ = controller.scheduleSync(after: 0)
-        for _ in 0..<1_000 where !controller.testPendingPhoneSavedKeys.isEmpty { await Task.yield() }
-        XCTAssertTrue(controller.testPendingPhoneSavedKeys.isEmpty)
-        _ = controller.scheduleSync(after: 0)
-        await controller.testWaitForPendingSync()
-        let statsReplaced = await backend.stats()
-        XCTAssertTrue(statsReplaced.savedNames.contains(OwnPreviewTransport.recordName(mediaID: "m-replaced", key: ownKey)), "the pass that replaces another one sends its previews too")
     }
 
     // MARK: 12. MF-5A: ownerSharingScope .serverRecordChanged conflict notifies controller post-save
@@ -1496,9 +1484,7 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // Mac locally shares t2 and queues ownerSharingScope save to .own.
         macController.recordOwnerSharingScope(tripIDs: ["t2"], shared: true, now: t0.addingTimeInterval(10))
-        // Nothing observes saves here (`observeSaves`), and a pass the
-        // controller began itself may have read the library before this one.
-        await macEngine.reconcile(sharingScope: nil, localChanges: .unknown)
+        await macEngine.reconcile(sharingScope: nil)
         let pendingOut = await macEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(15))
         let pendingScope = try XCTUnwrap(pendingOut.saves.first { $0.encryptedValues[SyncSchema.idField] as? String == CrossDeviceSyncKeys.ownerSharingScopeRecordID })
 

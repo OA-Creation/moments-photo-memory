@@ -211,40 +211,6 @@ public enum SharingScopeResolver {
         return included
     }
 
-    /// ``includedKeys(scope:records:sharedDailyMomentIDs:coupleRitualsEnabled:voiceMemoriesEnabled:)``
-    /// for the person who shares: a chapter shares their own photos. Somebody
-    /// else's goes only if `mayGo` says so, with what hangs on it. Whatever
-    /// the zone holds already (`isInZone`) stays in it.
-    public static func ownerKeys(
-        scope: SharingScope,
-        records: [SyncRecord],
-        sharedDailyMomentIDs: Set<String> = [],
-        coupleRitualsEnabled: Bool = false,
-        voiceMemoriesEnabled: Bool = false,
-        isInZone: (SyncRecordKey) -> Bool,
-        mayGo: (_ photo: SyncRecord, _ owner: String) -> Bool
-    ) -> Set<SyncRecordKey> {
-        func keys(_ records: [SyncRecord]) -> Set<SyncRecordKey> {
-            includedKeys(
-                scope: scope, records: records, sharedDailyMomentIDs: sharedDailyMomentIDs,
-                coupleRitualsEnabled: coupleRitualsEnabled, voiceMemoriesEnabled: voiceMemoriesEnabled
-            )
-        }
-        let all: Set<SyncRecordKey> = keys(records)
-        var staying = Set<String>()
-        for record in records where record.type == .mediaItem && all.contains(record.key) {
-            guard let owner = record.string("ownerAccountID"), owner != SyncAccountMap.localAlias,
-                  !isInZone(record.key), !mayGo(record, owner) else { continue }
-            staying.insert(record.id)
-        }
-        guard !staying.isEmpty else { return all }
-        let others: [SyncRecord] = records.filter { (record: SyncRecord) -> Bool in
-            if record.type == .mediaItem { return !staying.contains(record.id) }
-            return record.string("mediaID").map { !staying.contains($0) } ?? true
-        }
-        return keys(others).union(all.filter(isInZone))
-    }
-
     /// Whether this person's text waits because where it was written is not
     /// shared. A text about a day, a place or a chapter that names its sources
     /// (``SourceNotes``) is new to the partner only when the photos of all its

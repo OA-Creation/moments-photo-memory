@@ -64,10 +64,6 @@ extension CloudSyncEngine {
         return shared.ownZoneUnreadInPass?() == true
     }
 
-    /// CloudKit's engine skips a zone with nothing new, so a pass reads the own
-    /// zone itself once in each run of the app.
-    var waitsForShareHistory: Bool { slots.contains { $0.shareHistory?.isWaiting == true } }
-
     /// Joins this engine's zone to the one in the invited person's other engine.
     func setPlaceBoard(_ board: PlaceBoard) {
         ownZoneRead.board = board
@@ -89,7 +85,6 @@ extension CloudSyncEngine {
     /// iCloud answered that the zone does not exist. While this iPhone still
     /// knows records of it, it was deleted: that is settled first.
     func noteZoneGone(_ slot: ZoneSlot) {
-        if slot.kind == .own, slot.state.allBaseKeys().isEmpty { slot.shareHistoryMayGoOn() }
         guard mayLackOwnZone(slot), slot.state.allBaseKeys().isEmpty else { return }
         ownZoneRead.board?.noteOwnZoneMissing()
     }
@@ -249,7 +244,7 @@ extension CloudSyncEngine {
     func scheduleOwnZoneRead() {
         if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: shared.hasChangesToSend()) }
         // Of two engines, the one with the shared zone asks for the next pass.
-        guard awaitsOwnZoneRead || waitsForShareHistory, !forgotten, ownZoneRead.board == nil || sharedSlot != nil else {
+        guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || sharedSlot != nil else {
             let nothingLeft = sharedSlot?.coordinator.hasChangesToSend() != true
             cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return
@@ -269,7 +264,7 @@ extension CloudSyncEngine {
     func ownZoneReadIsDue() {
         ownZoneRead.task?.cancel()
         ownZoneRead.task = nil
-        guard awaitsOwnZoneRead || waitsForShareHistory, !forgotten else { return scheduleOwnZoneRead() }
+        guard awaitsOwnZoneRead, !forgotten else { return scheduleOwnZoneRead() }
         ownZoneRead.tries += 1
         // The pass asks for the next one if it does not help either.
         onTroubleRetry?()

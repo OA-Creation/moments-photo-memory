@@ -61,17 +61,7 @@ struct SharingSettingsSections: View {
             }
         case .signedOut:
             Section(String(localized: "Sharing")) {
-                if sharing.libraryOfAnother != nil {
-                    SharingMessageRow(
-                        symbol: "icloud",
-                        title: String(localized: "Apple Account changed", table: "Settings"),
-                        detail: String(localized: "This library is kept in another Apple Account’s iCloud, so syncing has paused and nothing went to the account signed in now. Switch back to the earlier account and it picks up by itself.", table: "Settings"),
-                        linkAction: (String(localized: "Check Again"), { sharing.checkAccountNow() }),
-                        identifier: "settings.sharing-account",
-                        detailIdentifier: "settings.sharing-account-detail",
-                        linkIdentifier: "settings.sharing-check-again"
-                    )
-                } else if sharing.accountProblem == .restricted {
+                if sharing.accountProblem == .restricted {
                     SharingMessageRow(
                         symbol: "icloud.slash",
                         title: String(localized: "iCloud is restricted on this Mac"),

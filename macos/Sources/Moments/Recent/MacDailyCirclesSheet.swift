@@ -77,7 +77,7 @@ struct MacDailyCirclesSheet: View {
                     .paperWell(padding: 12).accessibilityIdentifier("daily.groups.justUs")
 
                     if circles.isEmpty {
-                        Text("Small groups you create or join on iPhone appear here.", tableName: "Recent")
+                        Text(Self.emptyText(offersNewCircle: NewCircleFlag.isEnabled))
                             .font(.callout).foregroundStyle(Paper.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .paperWell(padding: 14).accessibilityIdentifier("daily.groups.empty")
@@ -113,6 +113,13 @@ struct MacDailyCirclesSheet: View {
         } message: {
             Text(pendingAction?.message ?? "")
         }
+    }
+
+    /// Groups are made on the iPhone, so this promises nothing while it offers no new ones.
+    static func emptyText(offersNewCircle: Bool) -> String {
+        offersNewCircle
+            ? String(localized: "Small groups you create or join on iPhone appear here.", table: "Recent")
+            : String(localized: "No circles yet", table: "Recent")
     }
 
     private func circleCard(_ circle: MacDailyCircleSummary) -> some View {

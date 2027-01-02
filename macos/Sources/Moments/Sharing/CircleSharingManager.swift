@@ -149,14 +149,6 @@ struct CircleSharingContext {
     var setCircleArrivalsSuppressed: (@MainActor (_ suppressed: Bool, _ zoneID: CKRecordZone.ID, _ isSharedDatabase: Bool) async -> Void)? = nil
     let scheduleSync: @MainActor (_ readZone: Bool) -> Void
     var notePhoneSave: @MainActor (_ saved: Set<SyncRecordKey>, _ deleted: Set<SyncRecordKey>) -> Void = { _, _ in }
-    /// False once the device let go of the account this is for: iCloud may be
-    /// another account's, where "no such group" says nothing about this one.
-    var isCurrent: @MainActor () -> Bool = { true }
-
-    @MainActor
-    func requireCurrent() throws {
-        guard isCurrent() else { throw CircleSharingError.notReady }
-    }
 }
 
 /// Manages daily circle (`moments-circle-*`) lifecycle behind ``DailyCirclesFlag``,
@@ -190,7 +182,6 @@ final class CircleSharingManager {
         let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let shareRecord = try await context.cloud.createCircleZoneAndShare(zoneID: zoneID, title: trimmedName)
-        try context.requireCurrent()
         let modelContext = ModelContext(context.modelContainer), now = Date.now
         let trimmedOwner = ownerDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let existing = try Self.fetchCircle(id: validID, in: modelContext) {
@@ -284,7 +275,6 @@ final class CircleSharingManager {
             guard sameShared else { throw CircleSharingError.circleAlreadyExists }
         }
         try await context.cloud.acceptInvitation(metadata)
-        try context.requireCurrent()
         let modelContext = ModelContext(context.modelContainer), now = Date.now
         let ownerAccount = invitation.ownerAccountID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedOwner = (ownerAccount?.isEmpty == false ? ownerAccount! : ownerName)
@@ -322,7 +312,6 @@ final class CircleSharingManager {
 
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: validID), ownerName: CKCurrentUserDefaultName)
         let remaining = try await context.cloud.removeParticipant(accountID: target, from: zoneID)
-        try context.requireCurrent()
         var names = CircleMemberMap.decodeMemberNames(circle.memberNamesJSON)
         names.removeValue(forKey: target)
         circle.memberNamesJSON = CircleMemberMap.encodeMemberNames(names)
@@ -347,9 +336,7 @@ final class CircleSharingManager {
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: circle.zoneOwnerName)
         await context.setCircleArrivalsSuppressed?(true, zoneID, true)
         do {
-            try context.requireCurrent()
             try await context.cloud.leaveSharedCircle(zoneID: zoneID)
-            try context.requireCurrent()
         } catch {
             await context.setCircleArrivalsSuppressed?(false, zoneID, true)
             throw error
@@ -368,17 +355,12 @@ final class CircleSharingManager {
 
         try? await context.setZonePendingDeletion(true, zoneID)
         await context.setCircleArrivalsSuppressed?(true, zoneID, false)
-        do {
-            try context.requireCurrent()
-            try await context.cloud.deleteOwnedCircleZone(zoneID: zoneID)
-        }
+        do { try await context.cloud.deleteOwnedCircleZone(zoneID: zoneID) }
         catch {
             try? await context.setZonePendingDeletion(false, zoneID)
             await context.setCircleArrivalsSuppressed?(false, zoneID, false)
             throw error
         }
-        // The zone may be gone: it stays marked, so that it is not made again.
-        try context.requireCurrent()
         let purged = try await cleanupCircleLocalState(circleID: validID, zoneID: zoneID, isSharedDatabase: false, context: context)
         MomentsLog.notice(.sharing, "circle-dissolved", count: purged)
     }
@@ -433,7 +415,6 @@ final class CircleSharingManager {
         // the engine kept goes only once the mark is on the disk: without
         // either, the next launch would take the zone for one still to create.
         _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, false)
-        try context.requireCurrent()
         let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)
         try? SyncStateStore.readWholeZoneFirst(in: stateFolder)
         let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
@@ -510,7 +491,7 @@ final class CircleSharingManager {
     /// so joining the circle again can't bring a picture that this removes.
     /// A daily picture's name comes from its moment's id: a picture whose id
     /// still has a row stays, and so do all when the library can't be read.
-    static func removePreviews(ofPurged momentIDs: Set<String>, in container: ModelContainer, from previews: SharedPreviewFiles?) {
+    private static func removePreviews(ofPurged momentIDs: Set<String>, in container: ModelContainer, from previews: SharedPreviewFiles?) {
         guard let previews, !momentIDs.isEmpty else { return }
         do {
             let kept = Set(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.id))
