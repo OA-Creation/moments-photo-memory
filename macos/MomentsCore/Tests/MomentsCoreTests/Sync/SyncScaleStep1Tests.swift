@@ -368,7 +368,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         let n3 = makeKeyedName(.trip, r3.id)
 
         // Session 1: New binary (ON) writes r1, r2 to bases/ and names/.
-        let s1 = try SyncStateStore(folder: folder, scaleEnabled: true)
+        let s1 = try SyncStateStore(folder: folder, scaleEnabled: true, journalLimit: 0)
         s1.setBase(r1, recordName: n1, systemFields: nil, recordChangeTag: "t1")
         s1.setBase(r2, recordName: n2, systemFields: nil, recordChangeTag: "t2")
         try s1.flushBases()
@@ -402,7 +402,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         try encoder.encode(legacyNames).write(to: folder.appendingPathComponent("names.json"), options: .atomic)
 
         // Session 3: Upgrade back to New binary (ON).
-        let s3 = try SyncStateStore(folder: folder, scaleEnabled: true)
+        let s3 = try SyncStateStore(folder: folder, scaleEnabled: true, journalLimit: 0)
         XCTAssertEqual(s3.key(type: .trip, hashedRecordName: n3), r3.key)
         XCTAssertEqual(s3.key(type: .trip, hashedRecordName: n2), r2.key)
         XCTAssertNil(s3.key(type: .trip, hashedRecordName: n1), "stale key deleted on old binary must not match")
@@ -963,7 +963,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         let high = try XCTUnwrap(rHigh)
         let kept = try XCTUnwrap(rKept)
 
-        let onA = try SyncStateStore(folder: folderA, scaleEnabled: true)
+        let onA = try SyncStateStore(folder: folderA, scaleEnabled: true, journalLimit: 0)
         onA.beforeWriteMigratedNameShard = { idx in if idx == 128 { throw SimulatedCrash.powerLoss } }
         XCTAssertThrowsError(try onA.migrateLegacyNamesIfNeeded())
         // While !legacyNamesChecked, remove both low (<128) and high (>128) bases.
@@ -993,7 +993,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         let n1New = OwnZoneRecordName.make(type: .trip, wireID: r1.id, key: altKey)
         XCTAssertNotEqual(n1Old, n1New)
 
-        let s1 = try SyncStateStore(folder: folderB, scaleEnabled: true)
+        let s1 = try SyncStateStore(folder: folderB, scaleEnabled: true, journalLimit: 0)
         s1.setBase(r1, recordName: n1Old, systemFields: nil)
         s1.setBase(r2, recordName: n2, systemFields: nil)
         try s1.flushBases()
@@ -1020,7 +1020,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         try encoder.encode(["Trip/" + n3: r3.key]).write(to: folderB.appendingPathComponent("names.json"), options: .atomic)
 
         // Session 3 (ON): migration prunes stale n1Old from names/.
-        let s3 = try SyncStateStore(folder: folderB, scaleEnabled: true)
+        let s3 = try SyncStateStore(folder: folderB, scaleEnabled: true, journalLimit: 0)
         try s3.flushBases()
         XCTAssertNil(s3.key(type: .trip, hashedRecordName: n1Old))
         XCTAssertEqual(s3.key(type: .trip, hashedRecordName: n2), r2.key)
@@ -1035,7 +1035,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         staleShard["Trip/" + n1Old] = r1.key
         try encoder.encode(staleShard).write(to: n1OldURL, options: .atomic)
 
-        let s3b = try SyncStateStore(folder: folderB, scaleEnabled: true)
+        let s3b = try SyncStateStore(folder: folderB, scaleEnabled: true, journalLimit: 0)
         let localB = InMemorySyncLocalStore([r1, r2, r3])
         let coordB = SyncCoordinator(accounts: accounts, state: s3b, database: .privateDatabase, local: localB, scaleEnabled: true)
         s3b.setBase(r1, recordName: n1New, systemFields: Data("sf-new".utf8))

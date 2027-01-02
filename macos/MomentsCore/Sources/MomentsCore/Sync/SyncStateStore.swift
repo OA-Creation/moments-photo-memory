@@ -23,6 +23,8 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///   - `bases/<shard>.json`: the last server version of each record, for
 ///     three-way merges. 256 shard files, so saving a batch rewrites only the
 ///     shards it touched even with 50,000 photos.
+///   - `bases/changes.journal`: the versions changed since, until there are
+///     enough of them to be worth rewriting shards (``SyncBaseJournal``).
 ///   - `names.json`: the IDs behind hashed record names.
 ///   - `devices.json`: the zone's device list and sync format
 ///     (``SyncDeviceRegistry``, at ``deviceListFile``).
@@ -123,6 +125,9 @@ public final class SyncStateStore {
     #else
     public static let defaultMaxResidentShards = 32
     #endif
+    /// How large the journal grows before it goes into the shards. It is also
+    /// kept in memory. 0: no journal, every flush writes the shards.
+    public static let defaultJournalLimit = 4 << 20
 
     /// Builds the CloudKit custom zone name for a daily sharing circle.
     public static func circleZoneName(for circleID: String) -> String {
@@ -147,6 +152,16 @@ public final class SyncStateStore {
     private var legacyNamesFallback: [String: SyncRecordKey]?
     private var legacyNamesChecked = false
     private var dirtyShards = Set<Int>()
+    /// The versions changed since the last flush.
+    private var dirtyKeys = Set<SyncRecordKey>()
+    private var journal: SyncBaseJournal
+    private let journalLimit: Int
+    /// The length at which the journal goes into the shards.
+    private var foldsAt: Int
+    /// ``lastChangeOfBases()`` when this store last read or wrote there.
+    private var basesChangedAt: Date?
+    /// What is in memory does not have all that another store wrote yet.
+    private var isBehindJournal = false
     /// Where this engine is after a restore, once read.
     private var restoreStage: RestoreStage?
     /// When the library was restored, read with ``restoreStage``.
@@ -158,6 +173,7 @@ public final class SyncStateStore {
     /// Privacy-safe diagnostic hook (event name + count only, never record contents or paths).
     public var onDiagnosticEvent: ((DiagnosticEvent) -> Void)?
     private(set) var baseShardDiskLoads = 0
+    private(set) var bytesWrittenToBases = 0
     private(set) var bytesWrittenToNames = 0
     private(set) var bytesWrittenToPending = 0
     var residentBaseShardCount: Int { baseLRU.entries.count }
@@ -214,16 +230,25 @@ public final class SyncStateStore {
     public init(
         folder: URL,
         scaleEnabled: Bool = SyncScaleFlag.isEnabled,
-        maxResidentShards: Int = SyncStateStore.defaultMaxResidentShards
+        maxResidentShards: Int = SyncStateStore.defaultMaxResidentShards,
+        journalLimit: Int = SyncStateStore.defaultJournalLimit
     ) throws {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SyncStateStore")
         self.folder = folder
         self.scaleEnabled = scaleEnabled
         self.maxResidentShards = max(1, maxResidentShards)
+        self.journalLimit = journalLimit
+        foldsAt = journalLimit
         // A forget after a restore that stopped partway is finished before
         // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).
         try Self.finishForgetting(in: folder, fileManager: fileManager)
-        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
+        let bases: URL = folder.appendingPathComponent("bases", isDirectory: true)
+        try fileManager.createDirectory(at: bases, withIntermediateDirectories: true)
+        journal = try SyncBaseJournal(folder: bases)
+        // Older lines still say what was changed or removed since, so they
+        // don't outlive the next start.
+        if journal.length > 0 { foldsAt = 0 }
+        basesChangedAt = lastChangeOfBases()
     }
 
     /// The folder for one account inside a root folder. The account ID is
@@ -997,6 +1022,7 @@ public final class SyncStateStore {
         contents[keyString] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        dirtyKeys.insert(record.key)
         onBaseChanged?(record.key, record)
         if baseIndex != nil {
             let oldNonLocal = baseIndex?[record.key]?.isNonLocalMedia ?? false
@@ -1021,6 +1047,7 @@ public final class SyncStateStore {
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
+        dirtyKeys.insert(key)
         onBaseChanged?(key, nil)
         if baseIndex?.removeValue(forKey: key)?.isNonLocalMedia == true {
             nonLocalMediaCount -= 1
@@ -1287,14 +1314,101 @@ public final class SyncStateStore {
         Int(SyncDigest.value(nameKey) % UInt64(shardCount))
     }
 
-    /// Writes the shards changed since the last flush. Call it before saving
+    /// Puts what changed since the last flush on disk. Call it before saving
     /// the engine state that acknowledges the same fetch.
     public func flushBases() throws {
-        for index in dirtyShards.sorted() {
-            let data = try Self.encoder.encode(baseLRU.entries[index] ?? [:])
-            try writeAtomically(data, to: shardURL(index))
+        // Another store on this folder wrote since.
+        if basesChangedAt != lastChangeOfBases() { isBehindJournal = true }
+        if try journal.readAgainIfChanged() { isBehindJournal = true }
+        if isBehindJournal {
+            baseLRU.evict(limit: 0, pinned: dirtyShards)
+            for index in dirtyShards { baseLRU.set(index, value: try shardToWrite(index)) }
+            baseIndex = nil
+            isBehindJournal = false
+            basesChangedAt = lastChangeOfBases()
+        }
+        // With scaling off there is no journal, and a damaged one is settled.
+        guard scaleEnabled, journalLimit > 0, !journal.isDamaged else {
+            try writeShards()
+            return try writeNames()
+        }
+        if !dirtyKeys.isEmpty { try appendToJournal() }
+        try writeNames()
+        guard journal.length > 0, journal.length >= foldsAt else { return }
+        // All of it is on disk already: without room for the shards it stays
+        // in the journal, and a later flush tries again.
+        do { try writeShards() } catch {
+            foldsAt = journal.length + journalLimit / 4
+            onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-journal-not-folded", count: journal.length))
+        }
+    }
+
+    private func appendToJournal() throws {
+        let changes: [SyncBaseJournal.Line] = dirtyKeys.sorted().map { (key: SyncRecordKey) -> SyncBaseJournal.Line in
+            .init(key: key, entry: baseLRU.entries[Self.shardIndex(key)]?[Self.storageKey(key)])
+        }
+        try beforeWriteFile?(journal.url)
+        let lengthBefore: Int = journal.length
+        try journal.append(changes)
+        basesChangedAt = lastChangeOfBases()
+        bytesWrittenToBases += journal.length - lengthBefore
+        dirtyKeys.removeAll()
+        dirtyShards.removeAll()
+    }
+
+    /// Writes every shard with changes, those in the journal included, which
+    /// is over then.
+    private func writeShards() throws {
+        let indices: [Int] = journal.shards.union(dirtyShards).sorted()
+        for index in indices {
+            let contents: [String: BaseEntry] = try shardToWrite(index)
+            let data = try Self.encoder.encode(contents)
+            try beforeWriteFile?(shardURL(index))
+            try SyncBaseJournal.replace(shardURL(index), with: data)
+            bytesWrittenToBases += data.count
+            // A look-up may have failed to read it.
+            if baseLRU.entries[index] != nil { baseLRU.entries[index] = contents }
+        }
+        if !indices.isEmpty { try SyncBaseJournal.putOnDisk(journal.url.deletingLastPathComponent()) }
+        if fileManager.fileExists(atPath: journal.url.path) {
+            try beforeRemoveFile?(journal.url)
+            try journal.remove()
         }
         dirtyShards.removeAll()
+        dirtyKeys.removeAll()
+        foldsAt = journalLimit
+        basesChangedAt = lastChangeOfBases()
+    }
+
+    /// Every file put into `bases/` changes it, adding lines does not.
+    private func lastChangeOfBases() -> Date? {
+        let attributes = try? fileManager.attributesOfItem(atPath: journal.url.deletingLastPathComponent().path)
+        return attributes?[.modificationDate] as? Date
+    }
+
+    /// A shard as its file, the journal and the changes not flushed yet make
+    /// it. Unlike a look-up, never takes a file it can't read for an empty
+    /// one: it would be written over.
+    private func shardToWrite(_ index: Int) throws -> [String: BaseEntry] {
+        var contents: [String: BaseEntry] = [:]
+        let url: URL = shardURL(index)
+        if fileManager.fileExists(atPath: url.path) {
+            let data: Data = try readDataStrict(at: url)
+            do { contents = try Self.decoder.decode([String: BaseEntry].self, from: data) } catch {
+                // Damaged for good. Waiting would stop syncing, so a copy
+                // stays beside it.
+                try data.write(to: url.appendingPathExtension("damaged"), options: .atomic)
+                onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-base-shard-damaged", count: 1))
+            }
+        }
+        try journal.apply(to: &contents, shard: index)
+        for key in dirtyKeys where Self.shardIndex(key) == index {
+            contents[Self.storageKey(key)] = baseLRU.entries[index]?[Self.storageKey(key)]
+        }
+        return contents
+    }
+
+    private func writeNames() throws {
         if scaleEnabled {
             baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards)
             if !legacyNamesChecked { try migrateLegacyNamesIfNeeded() }
@@ -1365,10 +1479,16 @@ public final class SyncStateStore {
     public func reset() throws {
         forgetWhatIsInMemory()
         restoreStage = RestoreStage.none
-        if fileManager.fileExists(atPath: folder.path) {
-            try fileManager.removeItem(at: folder)
-        }
-        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
+        try Self.reset(folder: folder)
+    }
+
+    /// ``reset()`` for a folder no store is open on. What is in it need not
+    /// be readable to go.
+    public static func reset(folder: URL) throws {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SyncStateStore")
+        let files = FileManager.default
+        if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
+        try files.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
     /// ``readWholeZoneFirst(in:now:fileManager:)`` for a store in use. If the
@@ -1378,6 +1498,7 @@ public final class SyncStateStore {
         forgetWhatIsInMemory()
         restoreStage = nil
         try Self.finishForgetting(in: folder, fileManager: fileManager)
+        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
     private func forgetWhatIsInMemory() {
@@ -1387,6 +1508,11 @@ public final class SyncStateStore {
         baseIndex = nil
         nonLocalMediaCount = 0
         dirtyShards.removeAll()
+        dirtyKeys.removeAll()
+        journal.forget()
+        isBehindJournal = false
+        basesChangedAt = nil
+        foldsAt = journalLimit
         names = nil
         namesDirty = false
         rollbackMergeComplete = false
@@ -1421,7 +1547,7 @@ public final class SyncStateStore {
         for i in 0..<Self.shardCount {
             let entries: [String: BaseEntry]
             if let resident = baseLRU.entries[i] { entries = resident }
-            else if existing.contains(Self.shardFileName(i)) { entries = readBaseShardFromDisk(i) }
+            else if existing.contains(Self.shardFileName(i)) || journal.holds(shard: i) { entries = readBaseShardFromDisk(i) }
             else { continue }
             for entry in entries.values {
                 let nonLocal = Self.isNonLocalMediaRecord(entry.record)
@@ -1453,9 +1579,14 @@ public final class SyncStateStore {
     }
 
     private func readBaseShardFromDisk(_ index: Int) -> [String: BaseEntry] {
-        guard let data = try? Data(contentsOf: shardURL(index)) else { return [:] }
-        baseShardDiskLoads += 1
-        return (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
+        var contents: [String: BaseEntry] = [:]
+        if let data = try? readDataStrict(at: shardURL(index)) {
+            baseShardDiskLoads += 1
+            contents = (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
+        }
+        // Its lines were all decoded once when they were read.
+        try? journal.apply(to: &contents, shard: index)
+        return contents
     }
 
     private func nameShardIfReadable(_ index: Int) -> [String: SyncRecordKey]? {
@@ -1492,7 +1623,7 @@ public final class SyncStateStore {
 
     // MARK: Files
 
-    private static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .secondsSince1970
@@ -1500,7 +1631,7 @@ public final class SyncStateStore {
         return encoder
     }()
 
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         decoder.dataDecodingStrategy = .base64

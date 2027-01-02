@@ -2650,7 +2650,7 @@ final class SharingController {
                 try? await oldPrivate.forget(space: .shared)
             }
         } else if let store = settingsStore, let previousRole {
-            try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
+            try? SyncStateStore.reset(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole))
         }
         sync = CloudSyncEngine.Status()
         var receivedStays: Bool = !removingReceived && settings.receivedStays == true
@@ -3905,7 +3905,7 @@ final class SharingController {
             }
         }
         guard era == accountEra else { throw SharingError.notReady }
-        try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
+        try? SyncStateStore.reset(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant))
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
@@ -5592,7 +5592,7 @@ extension SharingController {
             for reply in (try? ctx.fetch(FetchDescriptor<DailyReply>())) ?? [] { ctx.delete(reply) }
             for circle in (try? ctx.fetch(FetchDescriptor<DailyCircle>())) ?? [] {
                 if let folder = settingsStore?.folder {
-                    try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: circle.id)).reset()
+                    try? SyncStateStore.reset(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: circle.id))
                 }
                 ctx.delete(circle)
             }
@@ -5600,7 +5600,7 @@ extension SharingController {
         }
         if let folder = settingsStore?.folder {
             for cid in CircleAccountIndex.load(accountFolder: folder).entries.keys {
-                try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: cid)).reset()
+                try? SyncStateStore.reset(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: cid))
             }
             try? FileManager.default.removeItem(at: CircleAccountIndex.fileURL(accountFolder: folder))
             try? FileManager.default.removeItem(at: DailySendQueue.pendingStoreURL(accountFolder: folder))
