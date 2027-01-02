@@ -169,9 +169,7 @@ final class DrawnFilmStageTests: XCTestCase {
         #if os(macOS)
         // Ended, not only given up on: the web process is idle again.
         let process: pid_t = try XCTUnwrap(webProcess())
-        let before = cpuSeconds(process)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertLessThan(cpuSeconds(process) - before, 0.6)
+        try await comesToRest(process)
         #endif
     }
 
@@ -341,9 +339,7 @@ final class DrawnFilmStageTests: XCTestCase {
         #if os(macOS)
         // Gone, or kept by WebKit for the next page but doing nothing.
         try await Task.sleep(for: .seconds(2))
-        let before = cpuSeconds(process)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertLessThan(cpuSeconds(process) - before, 0.6)
+        try await comesToRest(process)
         #endif
     }
 
@@ -361,6 +357,22 @@ final class DrawnFilmStageTests: XCTestCase {
     /// Test only: which process the page runs in is not public.
     private func webProcess() -> pid_t? {
         (stage.webView?.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value
+    }
+
+    /// Less than 0.6 s of processor time in some 3 s. Right after its last
+    /// answer WebKit may still tidy up, and longer on a busy Mac, so a stretch
+    /// over the limit is followed by another. Code that was not ended goes on
+    /// for good and is over the limit in every one.
+    private func comesToRest(_ process: pid_t) async throws {
+        var used: [Double] = []
+        for _ in 0..<3 {
+            let before: Double = cpuSeconds(process)
+            try await Task.sleep(for: .seconds(3))
+            used.append(cpuSeconds(process) - before)
+            if used[used.count - 1] < 0.6 { break }
+        }
+        print("DRAWN-FILM-REST \(used)")
+        XCTAssertLessThan(used[used.count - 1], 0.6, "the web process goes on working: \(used)")
     }
 
     private func cpuSeconds(_ process: pid_t) -> Double {
