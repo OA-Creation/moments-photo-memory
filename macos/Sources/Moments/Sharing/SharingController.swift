@@ -321,7 +321,9 @@ final class SharingController {
         guard settings.role == .owner, !phonePushOnly else { return nil }
         let clock = ownerScopeClock
         let version = clock.withLock { $0.undelivered == 0 ? $0.version : nil }
-        return { clock.withLock { $0.version == version } }
+        // Who is in the share may come from this person's other devices.
+        let history: UInt64 = ShareHistoryMarks.writeCount
+        return { clock.withLock { $0.version == version } && ShareHistoryMarks.writeCount == history }
     }
     // didSave lists rows, not fields. Compare the same links and ownership
     // used by the resolver and encoder, including unselected photos, without
@@ -458,6 +460,9 @@ final class SharingController {
     // the lock for its account and share, never one from a later session.
     @ObservationIgnored private var phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
     private var pendingPhoneOwnPreviewMediaIDs = Set<String>()
+    /// From a pass that a newer one replaced after their photos were handed to
+    /// the engine: the newer one sends them, also if it had begun already.
+    private var ownPreviewsOfReplacedPass = Set<String>()
     /// First account bound to this controller's open library on iPhone. Set
     /// once per launch and NEVER cleared by `dropAccount()`, so a two-step
     /// Apple ID switch (`A -> signOut -> B`) cannot bypass isolation.
@@ -933,7 +938,10 @@ final class SharingController {
         // The settings still name a partner who left by themselves.
         let partner: String? = settings.role == nil || phase == .invited ? nil
             : settings.partnerAccountID.map { Self.accountMark(of: $0) }.flatMap { ownShareHistory.hasEnded($0) ? nil : $0 }
-        shareHistoryGate.update(partner: partner, entries: ownShareHistory.entries)
+        guard shareHistoryGate.update(partner: partner, entries: ownShareHistory.entries), settings.role == .owner else { return }
+        // What may go in was worked out for who was in the share before.
+        ownerScopeClock.withLock { $0.version &+= 1 }
+        lookForWhatMayGoAgain()
     }
 
     /// Writes `entries` down beside the settings and in the library, which
@@ -948,6 +956,8 @@ final class SharingController {
             guard let modelContainer else { return }
             let added: Set<SyncRecordKey> = try ShareHistoryMarks.add(ownShareHistory.entries, to: modelContainer)
             if phonePushOnly { pendingPhoneSaved.formUnion(added) }
+            // What was worked out before they were written waits (`ownerScopeCheck`).
+            if !added.isEmpty, settings.role == .owner { lookForWhatMayGoAgain() }
         } catch {
             MomentsLog.error(.sharing, "share-history-not-kept", error: error)
         }
@@ -1793,6 +1803,7 @@ final class SharingController {
         pendingPhoneShareTrips.removeAll()
         phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
+        ownPreviewsOfReplacedPass.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
@@ -5095,8 +5106,11 @@ final class SharingController {
                 let saved = self.pendingPhoneSaved, deleted = self.pendingPhoneDeleted
                 self.pendingPhoneSaved.removeAll(); self.pendingPhoneDeleted.removeAll()
                 if self.modelContainer != nil {
-                    phoneOwnPreviewMediaIDs = self.ownNonDeletedPreviewMediaIDs(from: self.pendingPhoneOwnPreviewMediaIDs)
+                    phoneOwnPreviewMediaIDs = self.ownNonDeletedPreviewMediaIDs(
+                        from: self.pendingPhoneOwnPreviewMediaIDs.union(self.ownPreviewsOfReplacedPass)
+                    )
                     self.pendingPhoneOwnPreviewMediaIDs.removeAll()
+                    self.ownPreviewsOfReplacedPass.removeAll()
                 }
                 if let shared = capturedShared {
                     await shared.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
@@ -5135,7 +5149,7 @@ final class SharingController {
             self.reconcilesInFlight -= 1
             guard !Task.isCancelled else {
                 if !phoneOwnPreviewMediaIDs.isEmpty, !self.lockedForAccountSwitch, self.privateEngine === capturedPrivate {
-                    self.pendingPhoneOwnPreviewMediaIDs.formUnion(phoneOwnPreviewMediaIDs)
+                    self.ownPreviewsOfReplacedPass.formUnion(phoneOwnPreviewMediaIDs)
                 }
                 return
             }
@@ -5177,8 +5191,10 @@ final class SharingController {
                     NotificationCenter.default.post(name: .momentsOwnZoneDidFetch, object: nil)
                 }
                 #endif
-                if self.phonePushOnly, !phoneOwnPreviewMediaIDs.isEmpty {
-                    let ids = self.ownNonDeletedPreviewMediaIDs(from: phoneOwnPreviewMediaIDs)
+                let phonePreviews: Set<String> = phoneOwnPreviewMediaIDs.union(self.ownPreviewsOfReplacedPass)
+                self.ownPreviewsOfReplacedPass.removeAll()
+                if self.phonePushOnly, !phonePreviews.isEmpty {
+                    let ids = self.ownNonDeletedPreviewMediaIDs(from: phonePreviews)
                     if !ids.isEmpty {
                         if ownDeletionsBefore == ownDeletionsAfter, let transport = self.ownPreviewTransport {
                             let prev = self.ownPreviewSyncTask
@@ -5515,6 +5531,7 @@ extension SharingController {
         pendingPhoneShareTrips.removeAll()
         phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
+        ownPreviewsOfReplacedPass.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
@@ -5892,6 +5909,7 @@ extension SharingController {
         loadShareHistory(of: settingsStore)
     }
     func testNotePartnerJoined() { notePartnerJoined() }
+    func testOwnerScopeCheck() -> (@Sendable () -> Bool)? { ownerScopeCheck() }
     func testNotePartnerAccepted(_ id: String?) { notePartnerAccepted(id, wasInvited: false) }
     func testRefreshOwnerShare() async throws {
         try await refreshOwnerShare()
