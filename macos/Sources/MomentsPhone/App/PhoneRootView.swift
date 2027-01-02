@@ -161,6 +161,10 @@ private struct PhoneSessionView: View {
                     session.syncSharedChapterIDs()
                     session.publishShareInboxContext()
                 }
+                // A friend's link: the Chapters page opens the join page.
+                .onChange(of: FriendChaptersHost.shared.openedLink, initial: true) { (_: FriendChapterLink?, link: FriendChapterLink?) in
+                    if link != nil { router.showChaptersForJoining() }
+                }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in
                     if active == true {
                         session.thumbnails.retryMissingSyncedPreviews()
@@ -561,7 +565,7 @@ private struct PhoneSessionView: View {
               let quickSend = session.daily.quickSend, quickSend.activeUndoBanner == nil, partnerToast == nil else { return nil }
         switch router.rootPath.last {
         case .photo, .recentLocalPhoto: return nil
-        case .chapter, .dailyFeed, nil: return quickSend.failedSends.last
+        case .chapter, .friendChapter, .dailyFeed, nil: return quickSend.failedSends.last
         }
     }
 
@@ -634,6 +638,11 @@ private struct PhoneSessionView: View {
                     localDeck: router.recentLocalDeck
                 )
                 .phoneInteractivePopEnabled()
+            case .friendChapter(let zone):
+                FriendChapterReadPage()
+                    .navigationTransition(.zoom(sourceID: FriendChapterCardRow.zoomID(zone), in: chapterZoomNamespace))
+                    .phoneInteractivePopEnabled()
+                    .phoneSidewaysSwipeGuard()
             }
         }
         .overlay(alignment: .top) {
@@ -913,7 +922,7 @@ enum PhonePartnerActivityTracker {
             return currentID == photoID
         case .recentLocalPhoto(let localID, _):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
-        case .chapter, .dailyFeed, nil:
+        case .chapter, .dailyFeed, .friendChapter, nil:
             return false
         }
     }

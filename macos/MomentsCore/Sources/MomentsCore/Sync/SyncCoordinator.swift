@@ -371,6 +371,11 @@ public final class SyncCoordinator {
     /// An unverified destination must neither collect local saves during
     /// catch-up nor consume a previously queued save while offline.
     public var holdLocalSave: ((SyncRecordKey) -> Bool)?
+    /// What this zone is not to get, though it belongs in its scope
+    /// (``ShareHistory``). Unlike a held save it is not queued at all, so that
+    /// nothing counts as waiting; once this no longer says so, a reconcile or
+    /// ``PhoneSyncWriter/catchUp(localRecords:)`` queues it.
+    public var staysHere: ((SyncRecordKey) -> Bool)?
     /// Words still being written on this device. They are queued as any change
     /// and stay in the queue until their box is left.
     public var unfinishedWords: UnfinishedWords?
@@ -566,6 +571,7 @@ public final class SyncCoordinator {
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
+        guard staysHere?(key) != true else { return }
         if let resolvedLinks {
             guard resolvedLinks[key] != nil, let live = liveRow(key), accounts.canEdit(live),
                   matchesResolvedScope(live) else { return }
@@ -1684,6 +1690,10 @@ public final class SyncCoordinator {
         guard exitedSaves[record.key] == nil else { return false }
         guard var keys = sharedKeys else { return true }
         if keys.contains(record.key) { return true }
+        // Somebody else's photo goes in only with the scope, which knows
+        // whether they are in the share (``SharingScopeResolver/ownerKeys``).
+        if ownerShare, record.type == .mediaItem, !state.hasBase(for: record.key),
+           accounts.role(of: record.string("ownerAccountID")) != .me { return false }
         let anchors = anchorKeys(of: record)
         let joinsByDailyMembership: Bool = {
             guard let dailyBelongsToZone else { return false }
@@ -2146,6 +2156,14 @@ public final class SyncCoordinator {
             deferred.remove(key)
             savesInFlight.removeValue(forKey: key)
             changed = true
+        }
+        // Queued before it was known that it stays here (``staysHere``). One
+        // that was sent once may be in the zone: that is settled first.
+        if let staysHere {
+            for key in pending.keys(for: .save) where savesInFlight[key] == nil && firstSaves[key] == nil && staysHere(key) {
+                discardPending(key)
+                changed = true
+            }
         }
         return changed
     }

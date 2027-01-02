@@ -460,6 +460,11 @@ final class SelectionModel {
         return Self.levelUp(from: pageStop)
     }
 
+    /// A chapter with friends lies over the shelf: Back closes it first.
+    var isReadingWithFriends: Bool {
+        FriendChaptersHost.shared.reading != nil && page == .trips && openTripID == nil && mapScope == nil
+    }
+
     /// The back button and ⌘[. The open photo closes first; then the window
     /// returns to `backTarget`. Returns the page to show.
     @discardableResult

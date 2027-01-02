@@ -6,8 +6,11 @@ import SwiftData
 /// This person's own words that go with the other person's photos when the
 /// share ends: `SharingController.removeReceivedRecords` hands over each
 /// record just before it deletes it, and saves the file before it saves the
-/// library. The file has the format of "Save Memories as Text", stays on this
-/// device, is never read again, and holds nothing the other person wrote.
+/// library. Own words whose photo or chapter left earlier are in the file too
+/// and stay in the library. `CircleSharingManager.purgeLocalCircleData` does
+/// the same for a small group. The file has the format of "Save Memories as
+/// Text", stays on this device, is never read again, and holds nothing the
+/// other person wrote. Own recordings lie beside it as sound files, which it names.
 struct WordsKeptOnLeaving {
     private struct Line {
         var date: Date
@@ -27,6 +30,8 @@ struct WordsKeptOnLeaving {
     private var chapterLines: [String: [Line]] = [:]
     private var dayLines: [String: [Line]] = [:]
     private var placeNotes: [MemoryBookPlaceNote] = []
+    /// Own recordings, by the name of their file.
+    private var recordings: [String: URL] = [:]
 
     /// `trips` still has the trips that go; `names` are the names this person
     /// gave shared chapters for themselves.
@@ -99,9 +104,43 @@ struct WordsKeptOnLeaving {
         add(Line(date: capsule.createdAt, id: capsule.id, text: text), toPhoto: mediaID)
     }
 
-    mutating func add(_ voice: VoiceMemory) {
-        guard AuthorNames.isLocal(voice.authorAccountID), let words = voice.transcript else { return }
-        add(Line(date: voice.createdAt, id: voice.id, text: words, isVoice: true), toPhoto: voice.mediaID)
+    /// `sound`: the recording on this device. False when its sound can't be saved.
+    @discardableResult
+    mutating func add(_ voice: VoiceMemory, sound: URL?) -> Bool {
+        guard AuthorNames.isLocal(voice.authorAccountID) else { return false }
+        add(Line(date: voice.createdAt, id: voice.id, text: voice.transcript ?? "", isVoice: true), toPhoto: voice.mediaID)
+        guard let sound, let bytes = try? Data(contentsOf: sound), !bytes.isEmpty else { return false }
+        // By its bytes: the same recording always gets the same name, so a
+        // second file about it names the first copy, and another gets another.
+        let day: String = photos[voice.mediaID]?.dayKey ?? PhotoNoteDay.key(for: voice.createdAt)
+        let name = "\(String(localized: "Our memories")) \(day) \(VoiceMemoryRules.sha256Hex(of: bytes).prefix(12)).m4a"
+        recordings[name] = sound
+        add(Line(date: voice.createdAt, id: voice.id + ".sound", text: name), toPhoto: voice.mediaID)
+        return true
+    }
+
+    /// A post in a small group that goes, with its replies and the reply still
+    /// being written. Only this person's own words are taken; the group is
+    /// named where the file names chapters.
+    mutating func add(_ moment: DailyMoment, replies: [DailyReply], draft: String?, circleID: String, circleName: String) {
+        var lines: [Line] = []
+        if AuthorNames.isLocal(moment.authorAccountID), moment.deletedAt == nil {
+            lines.append(Line(date: moment.createdAt, id: moment.id, text: moment.remarkText))
+        }
+        for reply in replies where AuthorNames.isLocal(reply.authorAccountID) {
+            lines.append(Line(date: reply.createdAt, id: reply.id, text: reply.text))
+        }
+        if let draft { lines.append(Line(date: .now, id: "draft-\(moment.id)", text: draft)) }
+        lines.removeAll { Self.isBlank($0.text) }
+        guard !lines.isEmpty else { return }
+        let date: Date = moment.captureDate ?? moment.createdAt
+        let dayKey: String = PhotoNoteDay.key(for: date)
+        var chapter = chapters[circleID] ?? MemoryArchive.Chapter(id: circleID, title: circleName)
+        chapter.dayKeys.insert(dayKey)
+        chapters[circleID] = chapter
+        let photo = MemoryBookPhoto(id: moment.id, date: date, placeName: moment.placeName)
+        photos[moment.id] = MemoryArchive.Photo(chapterID: circleID, dayKey: dayKey, photo: photo)
+        for line in lines { add(line, toPhoto: moment.id) }
     }
 
     private mutating func add(_ line: Line, toPhoto mediaID: String) {
@@ -155,6 +194,12 @@ struct WordsKeptOnLeaving {
         let text: String = MemoryArchive.markdown(archive, order: .byChapter, strings: strings)
         let files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, sound) in recordings {
+            let copy: URL = folder.appending(path: name, directoryHint: .notDirectory)
+            if files.contentsEqual(atPath: copy.path(percentEncoded: false), andPath: sound.path(percentEncoded: false)) { continue }
+            // In one step, so that a stop on the way leaves no half a recording.
+            try Data(contentsOf: sound).write(to: copy, options: .atomic)
+        }
         let base = "\(title) \(PhotoNoteDay.key(for: now))"
         var file: URL = folder.appending(path: "\(base).md", directoryHint: .notDirectory)
         var number = 2

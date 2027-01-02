@@ -1542,6 +1542,12 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("12", "共享：没能确认 iCloud 账号·没联网", "设置里没有没能确认 iCloud 账号的那一行")
         }
+        app.terminate()
+        if let settings = settingsWithAccountProblem("anothersLibrary") {
+            shot("15", "共享：Apple 账号已更换", base: settings)
+        } else {
+            missing("15", "共享：Apple 账号已更换", "设置里没有 Apple 账号已更换的那一行")
+        }
         finish()
     }
 
@@ -2060,7 +2066,50 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("06", "加入之前", "打开已同意的链接后没有出现说明")
         }
         startChapterWithFriends()
+        readChapterWithFriends()
         finish()
+    }
+
+    /// One chapter and one photo of it.
+    private func readChapterWithFriends() {
+        openRead("whole")
+        if find("friends.read.range", timeout: 20) != nil {
+            settle(1)
+            shot("15", "打开朋友的篇章")
+            control("friends.read.photo", timeout: 5)?.click()
+        } else {
+            missing("15", "打开朋友的篇章", "点了卡片没有打开篇章")
+        }
+        if find("friends.photo.close", timeout: 10) != nil {
+            settle(1)
+            shot("16", "看一张照片")
+        } else {
+            missing("16", "看一张照片", "点了照片没有打开")
+        }
+        openRead("missing")
+        if find("friends.read.note", timeout: 20) != nil {
+            settle(1)
+            shot("17", "朋友的篇章没读完")
+        } else {
+            missing("17", "朋友的篇章没读完", "没有写可能不全")
+        }
+        openRead("closed")
+        if app.buttons[language == "zh-Hans" ? "好" : "OK"].firstMatch.waitForExistence(timeout: 20) {
+            settle(0.6)
+            shot("18", "朋友的篇章打不开了")
+        } else {
+            missing("18", "朋友的篇章打不开了", "篇章关了以后没有说明")
+        }
+    }
+
+    private func openRead(_ state: String) {
+        app.terminate()
+        launch(["-MomentsFriendDemo", "list", "-MomentsFriendReadDemo", state])
+        find("sidebar.trips")?.click()
+        if let shelf = find("trips.shelf", timeout: 20) {
+            for _ in 0 ..< 12 where find("friends.card", timeout: 0.5) == nil { shelf.scroll(byDeltaX: 0, deltaY: -600) }
+        }
+        control("friends.card", timeout: 5)?.click()
     }
 
     /// "Share with friends…" on a sample chapter, page after page.

@@ -198,6 +198,9 @@ Sharing/FriendChaptersViews.swift
 Sharing/FriendDoorCloudKit.swift
 Sharing/FriendLinkCloudKit.swift
 Sharing/FriendPhotoLooks.swift
+Sharing/FriendReadingCloudKit.swift
+Sharing/FriendReadingDemo.swift
+Sharing/FriendReadingViews.swift
 Sharing/FriendSavedPictures.swift
 Sharing/FriendShelfCloudKit.swift
 Sharing/FriendStepPictures.swift
@@ -212,6 +215,9 @@ Sharing/PhotoAudienceCopy.swift
 Sharing/PartnerNotifier.swift
 Sharing/PartnerPhotosAutoSaver.swift
 Sharing/SavedReplyNotice.swift
+Sharing/ShareHistoryMarks.swift
+Sharing/LibraryOfAnotherAccount.swift
+Sharing/DailyOfAnEndedShare.swift
 Sharing/SharedPreview.swift
 Sharing/SharedPreviewProducer.swift
 Sharing/SharingController.swift

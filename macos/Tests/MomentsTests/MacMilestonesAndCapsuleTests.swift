@@ -71,6 +71,39 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<TimeCapsule>()), 0)
     }
 
+    /// The same for a letter taken back and sealed again: it stays as it was.
+    func testAChangedLetterThatCannotBeSavedStaysAsItWas() throws {
+        let context = try makeInMemoryContext()
+        let day = CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(30)
+        let letter = try XCTUnwrap(MacCoupleRitualsStore.sealCapsule(editing: nil, title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter", unlockDay: day, in: context))
+        let sealedAt = letter.sealedAt
+        SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
+        defer { SaveProblems.guard.injectFailure = nil }
+        XCTAssertNil(MacCoupleRitualsStore.sealCapsule(editing: letter, title: nil, text: "Synthetic change", tripID: nil, unlockDay: day.addingDays(1), in: context))
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(context.saveOrReport())
+        XCTAssertEqual(letter.text, "Synthetic letter")
+        XCTAssertEqual(letter.title, "Synthetic title")
+        XCTAssertEqual(letter.tripID, "synthetic-chapter")
+        XCTAssertEqual(letter.unlockDayKey, MacCoupleRitualsStore.formatDayKey(day))
+        XCTAssertEqual(letter.sealedAt, sealedAt)
+    }
+
+    /// Cancel keeps the letter its fields showed. Their bindings, which may
+    /// hold only its first letters, still report while the sheet goes.
+    func testAClosedLetterIsNotShortenedAfterwards() {
+        let store = makeSuite()
+        let keeper = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        keeper.keep(TimeCapsuleDraft(text: "KEEP n"))
+        keeper.close(with: TimeCapsuleDraft(text: "KEEP ni hao"))
+        keeper.keep(TimeCapsuleDraft(text: "KEEP n"))
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store).text, "KEEP ni hao")
+
+        // A sealed letter being changed still keeps no draft.
+        TimeCapsuleDraftKeeper(store: store, isNew: false).close(with: TimeCapsuleDraft(text: "Synthetic change"))
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store).text, "KEEP ni hao")
+    }
+
     private func isoDate(_ iso: String) throws -> Date {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]

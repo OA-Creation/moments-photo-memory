@@ -78,6 +78,9 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         reveal(test)
         test.click()
         XCTAssertTrue(goToSettings.waitForNonExistence(timeout: 90), "The banner stayed after the setup worked")
+        // The banner goes when the setup works; the answers follow a moment later.
+        let answersDue = Date().addingTimeInterval(timeout)
+        while service.chapterAnswerCount() == 0, Date() < answersDue { settle(0.2) }
         XCTAssertGreaterThan(service.chapterAnswerCount(), 0, "The chapters were not asked again")
         XCTAssertFalse(waitForText("AI 没判成", in: mainWindow, timeout: 2), "The banner still shows")
 

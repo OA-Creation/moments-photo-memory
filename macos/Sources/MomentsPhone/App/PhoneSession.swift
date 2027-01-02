@@ -1189,6 +1189,7 @@ final class PhoneSession {
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
         DrawnFilmTrial.openDeskIfAsked(container: container, thumbnails: cache)
+        FriendChaptersDemo.startIfAsked()
         let translationSessionHost = TranslationSessionHostController()
         let translationCoordinator: TranslationCoordinator
         if arguments.contains("-MomentsPhoneUITestTranslation") {

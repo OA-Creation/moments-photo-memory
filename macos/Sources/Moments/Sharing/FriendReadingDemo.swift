@@ -1,0 +1,145 @@
+#if DEBUG
+// high-risk: sharing: a made-up chapter with friends to read in UI tests and screenshots, never iCloud
+import Foundation
+import MomentsCore
+
+/// The chapter of the approved mock-ups: 16 photos by Mia, Jonas and me.
+/// Its records go through the same reading as those from iCloud.
+@MainActor
+final class FriendReadingDemo {
+    enum State: String {
+        case whole
+        /// One photo wasn't read, and one picture can't be had.
+        case missing
+        /// The first read is whole, every later one finds no network.
+        case offline
+        /// Never read, and no network.
+        case never
+        /// Closed under its reader.
+        case closed
+        /// The first read is whole, then it closed.
+        case closedLater
+        /// Somebody else signs in while it is open.
+        case account
+        case newer
+        /// iCloud doesn't tell the others' names.
+        case nameless
+        /// 60 more photos, to scroll.
+        case many
+    }
+
+    static let launchArgument = "-MomentsFriendReadDemo"
+
+    private let state: State
+    private let zone: FriendChapterZone
+    private var reads = 0
+    private var records: [FriendStoredRecord] = []
+    /// By name of the photo.
+    private var pictures: [String: Int] = [:]
+    private var lost: FriendPhotoID?
+
+    init(_ state: String?, zone: FriendChapterZone) {
+        self.state = state.flatMap(State.init) ?? .whole
+        self.zone = zone
+        fill()
+    }
+
+    var tools: FriendReadingTools {
+        FriendReadingTools(
+            read: { () async throws -> FriendChapterReading in
+                self.reads += 1
+                switch self.state {
+                case .offline where self.reads > 1: throw FriendReadFailure.wait(seconds: 1)
+                case .never: throw FriendReadFailure.wait(seconds: 1)
+                case .closed: throw FriendReadFailure.notThere
+                case .closedLater where self.reads > 1: throw FriendReadFailure.notThere
+                case .account:
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        FriendChaptersHost.shared.demoAccountID = "_somebodyElse"
+                    }
+                default: break
+                }
+                return FriendChapterReading(records: self.records, zoneName: self.zone.zoneName, me: "_me", starter: "_demo")
+            },
+            names: { () async -> [String: String] in
+                self.state == .nameless ? [:] : [
+                    "_demo": FriendChaptersDemo.say("小满", "Mia"), "_jonas": FriendChaptersDemo.say("阿哲", "Jonas"),
+                ]
+            },
+            picture: { (photo: FriendPhotoID) async -> URL? in
+                if self.state == .never || photo == self.lost { return nil }
+                return FriendChaptersDemo.picture(self.pictures[photo.name] ?? 0)
+            },
+            keepOnly: { (_: Set<FriendPhotoID>) in },
+            close: {}
+        )
+    }
+
+    private func fill() {
+        func say(_ chinese: String, _ other: String) -> String { FriendChaptersDemo.say(chinese, other) }
+        add("Trip", "chapter1", by: "_demo", ["name": .string(say("京都的秋天", "Autumn in Kyoto"))])
+        write(say("第一次在秋天来，走到哪里都是红的。", "First time here in autumn. Red wherever we walked."), by: "_demo")
+        for minute in 0 ..< 3 { photo("20261127T1\(minute)1500", by: "_demo") }
+        photo("20261128T093000", by: "_jonas")
+        let first = photo("20261129T101200", by: "_demo")
+        write(say("下了一阵小雨，躲进一家豆腐店。老板娘给我们倒了两杯热茶，说雨十分钟就停。",
+                  "A little rain, so we hid in a tofu shop. The owner poured us hot tea and said it would stop in ten minutes."),
+              by: "_demo", under: first)
+        write(say("豆腐比雨还好喝。", "The tofu was better than the rain."), by: "_me", under: first)
+        let bamboo = id("20261129T113000")
+        write(say("竹子比我想的高好多。", "The bamboo is so much taller than I thought."), by: "_me", under: bamboo)
+        photo("20261129T140500", by: "_jonas")
+        photo("20261129T152000", by: "_me")
+        let river = photo("20261130T142000", by: "_jonas")
+        write(say("原来那天你们也在河边。", "So you were by the river that day too."), by: "_demo", under: river)
+        write(say("这张是我从对岸拍的。", "I took this one from the other side."), by: "_jonas", under: river)
+        write(say("那盏灯后来亮了吗？", "Did that lamp ever light up?"), by: "_me", under: river)
+        photo("20261130T143500", by: "_demo")
+        photo("20261130T174000", by: "_jonas")
+        photo("20261130T180000", by: "_jonas")
+        photo("20261130T181000", by: "_demo")
+        let last = photo("20261201T090000", by: "_demo")
+        photo("20261201T093000", by: "_jonas")
+        photo("none-20261229T100000Z", by: "_jonas")
+        photo("none-20261229T100100Z", by: "_me")
+        switch state {
+        case .missing:
+            if let index = records.firstIndex(where: { $0.name == river.name }) { records[index].isRead = false }
+            lost = last
+        case .newer:
+            add("PreviewAsset", "photo2_\(String(repeating: "b", count: 32))_x", by: "_jonas")
+            add("Memory", "entry2_" + String(repeating: "c", count: 32), by: "_jonas")
+        case .many:
+            for index in 0 ..< 60 { photo("20261202T1\(index / 10)0\(index % 10)00", by: index % 2 == 0 ? "_demo" : "_jonas") }
+        case .whole, .offline, .never, .closed, .closedLater, .account, .nameless: break
+        }
+    }
+
+    private func id(_ time: String) -> FriendPhotoID {
+        let group: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return FriendPhotoID(name: "photo1_\(String(repeating: "a", count: 32))_\(group)_1_\(time)")!
+    }
+
+    @discardableResult
+    private func photo(_ time: String, by account: String) -> FriendPhotoID {
+        let photo: FriendPhotoID = id(time)
+        pictures[photo.name] = pictures.count
+        add("PreviewAsset", photo.name, by: account)
+        return photo
+    }
+
+    private func write(_ text: String, by account: String, under photo: FriendPhotoID? = nil) {
+        var fields: [String: SyncValue] = ["text": .string(text)]
+        if let photo { fields["mediaID"] = .string(photo.name) }
+        add("Memory", FriendRecordName.newEntry(), by: account, fields)
+    }
+
+    private func add(_ type: String, _ name: String, by account: String, _ fields: [String: SyncValue] = [:]) {
+        records.append(FriendStoredRecord(
+            type: type, name: name, creator: account, modifier: account,
+            created: Date(timeIntervalSince1970: 1_796_000_000 + Double(records.count)), fields: fields
+        ))
+    }
+}
+#endif

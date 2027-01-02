@@ -49,6 +49,7 @@ NUMBER_KEYS = {
         ('Moments/Map/MapScreen.swift', 'photoCount'): 3,
         ('Moments/Places/KnownPlacesViews.swift', 'city.photos'): 1,
         ('Moments/Sharing/FriendChaptersViews.swift', 'card.photos'): 1,
+        ('Moments/Sharing/FriendReadingViews.swift', 'count'): 1,
         ('Moments/Timeline/TripsScreen.swift', 'count'): 1,
         ('MomentsPhone/Chapters/ChapterCardContextPreview.swift', 'card.photoCount'): 1,
         ('MomentsPhone/Chapters/ChapterCardRow.swift', 'card.photoCount'): 1,

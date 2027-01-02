@@ -5,6 +5,7 @@ import SwiftUI
 /// the cards as on the iPhone). Only while `FriendChaptersHost.isShown`.
 struct FriendChaptersShelfSection: View {
     private let host = FriendChaptersHost.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let model: FriendChaptersModel = host.model
@@ -28,7 +29,11 @@ struct FriendChaptersShelfSection: View {
             if !model.cards.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 420), spacing: 20, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(model.cards) { (card: FriendShelfCard) in
-                        FriendShelfCardView(card: card)
+                        Button { withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) { host.openReading(card) } } label: {
+                            FriendShelfCardView(card: card)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("friends.card")
                     }
                 }
             }
@@ -126,13 +131,13 @@ private struct FriendShelfCardView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
         .paperCard(padding: 0)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("friends.card")
     }
 }
 
 /// A note among the cards: a quiet icon, a line, what it means, and answers.
-private struct FriendShelfNote<Actions: View>: View {
+struct FriendShelfNote<Actions: View>: View {
     let symbol: String
     let title: String
     var detail: String?
@@ -165,7 +170,7 @@ private struct FriendShelfNote<Actions: View>: View {
 
 /// Accent words. Pale while their own work runs, so that a click is seen
 /// even when nothing comes of it.
-private struct FriendShelfAction: View {
+struct FriendShelfAction: View {
     let title: String
     let id: String
     let action: () async -> Void

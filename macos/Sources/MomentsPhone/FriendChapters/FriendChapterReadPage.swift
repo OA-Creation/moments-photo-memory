@@ -1,0 +1,304 @@
+import CoreGraphics
+import MomentsCore
+import SwiftUI
+import UIKit
+
+/// One chapter with friends (approved mock-ups p09, p10, p48, and p11, p20,
+/// p36 for what is missing, gone or offline): its cover, the words about all
+/// of it, then the photos by day and time, each with who added it and what
+/// everybody wrote. Reading only: writing, adding and people come with their
+/// own pages.
+struct FriendChapterReadPage: View {
+    /// Stays while the page goes away, after the host let go of it.
+    @State private var model: FriendReadingModel?
+    private let host = FriendChaptersHost.shared
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
+    /// Until the large photo is all the way back in its place.
+    @State private var isPhotoOpen = false
+
+    init() { _model = State(initialValue: FriendChaptersHost.shared.reading) }
+
+    var body: some View {
+        ZStack {
+            Paper.canvas.ignoresSafeArea()
+            if let model, host.isShown, !model.isForgotten { FriendChapterReadContent(model: model, isPhotoOpen: $isPhotoOpen, onBack: leave) }
+        }
+        .modifier(FriendReadingFollowing(model: model))
+        .background {
+            FriendPageArrival { (place: FriendClosedPage.Place) in
+                if let model { host.page(model, isNow: place) }
+            }
+            .accessibilityHidden(true)
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
+        .onChange(of: mayLeave, initial: true) { (_: Bool, now: Bool) in
+            if now { leave() }
+        }
+    }
+
+    /// Closed, or somebody else is signed in: then at once, with the photo.
+    private var mayLeave: Bool { host.reading == nil && (!isPhotoOpen || model?.isForgotten != false) }
+
+    private func leave() { router?.chaptersPath.removeAll(where: \.isFriendChapter) }
+}
+
+/// `onAppear` comes when the page starts to open; UIKit also says when it has
+/// arrived, and when it starts to go or a photo covers it.
+private struct FriendPageArrival: UIViewControllerRepresentable {
+    let onChange: (FriendClosedPage.Place) -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.onChange = onChange }
+
+    final class Controller: UIViewController {
+        var onChange: ((FriendClosedPage.Place) -> Void)?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onChange?(.open)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onChange?(.moving)
+        }
+    }
+}
+
+private struct FriendChapterReadContent: View {
+    let model: FriendReadingModel
+    @Binding var isPhotoOpen: Bool
+    let onBack: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var photoZoom
+    @State private var window = ChapterReadWindowMetrics.current()
+    @State private var isCollapsed = false
+    @State private var note: FriendReadingModel.Note?
+    @State private var opened: FriendOpenedPhoto?
+
+    private static let space = "friends.read.scroll"
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    cover
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let note { noteCard(note) }
+                        if let page = model.page {
+                            ForEach(page.opening) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                        } else if model.isReading {
+                            WaitingIndicator()
+                                .frame(maxWidth: .infinity, minHeight: 200)
+                                .accessibilityIdentifier("friends.read.waiting")
+                        }
+                    }
+                    .padding(.top, 14)
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    if let page = model.page { days(page) }
+                }
+                .padding(.bottom, 32)
+            }
+            .coordinateSpace(name: Self.space)
+            .ignoresSafeArea(.container, edges: .top)
+            .accessibilityIdentifier("friends.read")
+            topBar
+        }
+        .background(Paper.canvas.ignoresSafeArea())
+        .friendNote(of: model, isAtTop: !isCollapsed, shown: $note)
+        .fullScreenCover(item: $opened, onDismiss: { isPhotoOpen = opened != nil }) { (photo: FriendOpenedPhoto) in
+            FriendPhotoPage(model: model, opened: $opened, first: photo, zoom: photoZoom)
+        }
+    }
+
+    // MARK: Top
+
+    private var cover: some View {
+        let space: String = Self.space
+        let safeTop: Double = window.safeTop
+        let reduce: Bool = reduceMotion
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: model.title)
+                .font(PaperType.hero)
+                .lineLimit(3)
+                .minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("friends.read.title")
+            if let page = model.page {
+                Group {
+                    Text(verbatim: FriendWords.range(page))
+                        .accessibilityIdentifier("friends.read.range")
+                    if let starter = FriendWords.starter(page) { Text(verbatim: starter) }
+                }
+                .font(.footnote.weight(.medium).monospacedDigit())
+            }
+        }
+        .foregroundStyle(.white)
+        .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, PhoneMetrics.textInset)
+        .padding(.top, CGFloat(safeTop) + PhoneMetrics.control + 20)
+        .padding(.bottom, 20)
+        .frame(
+            maxWidth: .infinity, minHeight: CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: window.height)), alignment: .bottomLeading
+        )
+        .background {
+            ZStack {
+                Paper.well
+                if let photo = model.page == nil ? model.card.cover : model.page?.cover {
+                    FriendReadingPicture(model: model, photo: photo, tellsFailure: false)
+                        .id(photo)
+                        .visualEffect { content, proxy in
+                            let top: Double = Double(proxy.frame(in: .scrollView).minY)
+                            return content.offset(y: CGFloat(ChapterReadCoverMetrics.parallaxOffset(minY: top, reduceMotion: reduce)))
+                        }
+                }
+                LinearGradient(
+                    stops: [
+                        .init(color: Paper.shadow.opacity(0.28), location: 0),
+                        .init(color: .clear, location: 0.28),
+                        .init(color: .clear, location: 0.48),
+                        .init(color: Paper.shadow.opacity(0.56), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .accessibilityHidden(true)
+        }
+        .clipped()
+        .onGeometryChange(for: Bool.self) { (proxy: GeometryProxy) -> Bool in
+            ChapterReadCoverMetrics.isHeaderCollapsed(coverMaxY: Double(proxy.frame(in: .named(space)).maxY), safeTop: safeTop)
+        } action: { (collapsed: Bool) in
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { isCollapsed = collapsed }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            PhoneGlassButton("Back", symbol: "chevron.backward", glass: isCollapsed ? .regular : .onPhoto, iconOnly: true, action: onBack)
+                .fixedSize()
+                .accessibilityIdentifier("friends.read.back")
+            Spacer(minLength: 0)
+        }
+        .overlay {
+            if isCollapsed {
+                Text(verbatim: model.title)
+                    .font(PaperType.heading)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .padding(.horizontal, PhoneMetrics.control + 10)
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, PhoneMetrics.screenInset)
+        .padding(.vertical, 8)
+    }
+
+    private func noteCard(_ note: FriendReadingModel.Note) -> some View {
+        let words = FriendWords.note(note)
+        return FriendNoteCard(symbol: words.symbol, title: Text(verbatim: words.title), message: words.detail.map { Text(verbatim: $0) }) {
+            if note.canRetry {
+                FriendNoteAction(Text("Try again", tableName: "Friends"), id: "friends.read.retry") { await model.refresh() }
+            }
+        }
+        .transition(.opacity)
+        .accessibilityIdentifier("friends.read.note")
+    }
+
+    // MARK: Days
+
+    /// Built only as they come by: a chapter may hold many photos.
+    private func days(_ page: FriendChapterPage) -> some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(page.days) { (day: FriendChapterPage.Day) in
+                heading(day)
+                ForEach(day.rows(inPairs: !dynamicTypeSize.isAccessibilitySize)) { (row: FriendChapterPage.Row) in
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(row.photos) { (photo: FriendChapterPage.Photo) in block(photo, isAlone: row.photos.count == 1) }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, PhoneMetrics.screenInset)
+    }
+
+    private func heading(_ day: FriendChapterPage.Day) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: FriendWords.day(day))
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+            if day.count > 0 {
+                Text(verbatim: FriendWords.photos(day.count))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 20)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("friends.read.day")
+    }
+
+    private func block(_ photo: FriendChapterPage.Photo, isAlone: Bool) -> some View {
+        let caption: String = FriendWords.caption(photo)
+        return VStack(alignment: .leading, spacing: 8) {
+            tile(photo, isAlone: isAlone, caption: caption)
+            if !caption.isEmpty {
+                Text(verbatim: caption)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    // The photo itself says it to VoiceOver.
+                    .accessibilityHidden(true)
+            }
+            if !photo.words.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(photo.words) { (words: FriendChapterPage.Words) in wordsRow(words) }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func tile(_ photo: FriendChapterPage.Photo, isAlone: Bool, caption: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
+        let ratio: CGFloat = isAlone ? 358 / 230 : 174 / 120
+        if photo.look == .picture, let id = photo.photo {
+            Button {
+                isPhotoOpen = true
+                opened = FriendOpenedPhoto(id: photo.id)
+            } label: {
+                FriendReadingPicture(model: model, photo: id)
+                    .aspectRatio(ratio, contentMode: .fit)
+                    .clipShape(shape)
+                    .contentShape(shape)
+                    .matchedTransitionSource(id: photo.id, in: photoZoom) { source in
+                        source.clipShape(shape)
+                    }
+            }
+            .buttonStyle(ChapterCardButtonStyle())
+            .accessibilityLabel(Text(verbatim: caption.isEmpty ? String(localized: "Photo") : caption))
+            .accessibilityIdentifier("friends.read.photo")
+        } else {
+            FriendGapTile(look: photo.look, ratio: dynamicTypeSize.isAccessibilitySize ? nil : ratio, radius: PhoneRadius.photo)
+        }
+    }
+
+    private func wordsRow(_ words: FriendChapterPage.Words) -> some View {
+        FriendWordsRow(words: words, faceSide: 32, nameFont: .footnote)
+    }
+}

@@ -477,7 +477,9 @@ enum YearRecapLoader {
             } else {
                 let items = (try? bgContext.fetch(FetchDescriptor<MediaItem>())) ?? []
                 moments = items.compactMap { item in
-                    guard !item.isDeleted, !item.isScreenshot else { return nil }
+                    // `isDeleted` on a model is SwiftData's own flag; a photo in
+                    // Recently Deleted is one with a `deletedAt`.
+                    guard item.deletedAt == nil, !item.isScreenshot else { return nil }
                     let sortedMemories = item.memories
                         .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
                         .map { ($0.id, $0.text, $0.isOwn, $0.isSealedUntilBothWritten) }

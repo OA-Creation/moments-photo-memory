@@ -183,6 +183,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
+        private(set) var shareHistory: ShareHistoryGate?
         #if DEBUG
         var formats: SyncDeviceRegistry?
         #else
@@ -220,6 +221,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var recoveringCircle: Bool { space == .circle && state.isRebuildingEmptyLibrary }
         var fetchBroughtDeletions = false
         var zoneFetchFailed = false
+        /// A small group's zone is gone; this slot never sends again.
+        var circleEnded = false
         var engineReadTheZone = false
         var zoneSavedByEngine = false
         /// Set when a `phonePushOnly` non-partner `.own` slot observes `.zoneNotFound`
@@ -367,10 +370,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // A base can survive a missed share teardown. Require the verified
             // recipient receipt even for saves restored from an older build.
             inboxGate = registration.inboxGate
+            shareHistory = registration.shareHistory
             if kind == .partnerShared {
                 let phonePushOnly = registration.phonePushOnly
                 let gate = registration.inboxGate
+                let history = registration.shareHistory
+                if let history {
+                    coordinator.staysHere = { [weak store] key in store?.isHeld(key, by: history, forGood: true) == true }
+                }
                 coordinator.holdLocalSave = { [weak store] key in
+                    if let history, let store, store.isHeld(key, by: history) { return true }
                     let id: String
                     switch key.type {
                     case .dailyMoment:
@@ -979,6 +988,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.announcesArrivals = false
         slot.coordinator.zoneIsComplete = false
         slot.fetchedSinceStart = false
+        // The pages a running fetch had before this are lost to this slot:
+        // its end is not the whole zone, which is read directly after it.
+        if slot.recoveringCircle, engineFetching { slot.zoneFetchFailed = true }
 
         if let engine {
             if !slot.recoveringCircle, Self.shouldQueueZoneSave(
@@ -1668,19 +1680,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if isDailyCirclesEnabled {
                 for circleSlot in slots where !circleSlot.phonePushOnly {
                     guard case .circle(let circleID) = circleSlot.kind else { continue }
-                    if circleSlot.state.isCatchingUpAfterRestore {
-                        // Circle membership is local routing data. Require the
-                        // server metadata and a saved library before sending.
-                        guard circleSlot.coordinator.zoneIsComplete,
-                              circleSlot.state.hasBase(for: SyncRecordKey(.circleMeta, circleID)),
-                              circleSlot.coordinator.hasLocalCircle(id: circleID)
-                        else { continue }
-                        try saveLibrary()
-                        try circleSlot.coordinator.flush(force: true)
-                        try circleSlot.state.finishCatchingUpAfterRestore()
-                        circleSlot.status.catchingUp = false
-                        publish(slot: circleSlot)
-                    }
+                    guard try finishCircleCatchUp(circleSlot, circleID: circleID) else { continue }
                     let circleKeys = try circleKeys(for: circleID, records: records)
                     circleSlot.coordinator.releaseHolds(outside: circleKeys)
                     circleSlot.coordinator.updateSharedKeys(circleKeys)
@@ -1775,6 +1775,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             sharedSlot?.phoneWriter?.refreshRemovals(force: false)
             try saveLibrary()
             for slot in phoneSlots {
+                if case .circle(let circleID) = slot.kind { _ = try finishCircleCatchUp(slot, circleID: circleID) }
                 try slot.coordinator.flush()
                 slot.troubles.savedHere(applied: false)
             }
@@ -2152,12 +2153,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let coupleRituals = isCoupleRitualsEnabled
         let voiceMemories = isVoiceMemoriesEnabled
         if let sharingScope {
-            return SharingScopeResolver.includedKeys(
+            return slot.ownerKeys(
                 scope: sharingScope,
                 records: records,
                 sharedDailyMomentIDs: coupleDailyIDs,
                 coupleRitualsEnabled: coupleRituals,
-                voiceMemoriesEnabled: voiceMemories
+                voiceMemoriesEnabled: voiceMemories,
+                in: context
             )
         }
         let trips = Set(records.filter { $0.type == .trip && slot.coordinator.isInZone($0.key) }.map(\.id))
@@ -2537,7 +2539,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard self.engine === engine else {
                 for slot in slots { slot.status.isSyncing = false }
@@ -2792,7 +2794,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !recordChanges.isEmpty { engine.state.remove(pendingRecordZoneChanges: recordChanges) }
     }
 
-    private func clearSlotRuntimeAndState(_ slot: ZoneSlot) throws {
+    private func clearSlotRuntimeAndState(_ slot: ZoneSlot, zoneEnded: Bool = false) throws {
         if slot === sharedSlot { cancelOwnerExitRetry(resetBackoff: true) }
         if slot.space == .shared {
             cancelSharedPreviewStream()
@@ -2827,7 +2829,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID }
         slot.troubles.reset()
         slot.pendingArrivalNames.removeAll()
-        try slot.state.reset()
+        if zoneEnded { try slot.state.startReadingWholeZone() } else { try slot.state.reset() }
     }
 
     private func forget(slot: ZoneSlot) throws {
@@ -5983,13 +5985,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         completeDidFetchChanges()
     }
 
+    /// Test-only helper: a fetch that was running ends, having handed over
+    /// the rest of `zoneID` (`.didFetchRecordZoneChanges`, `.didFetchChanges`).
+    func testEndRunningFetch(ofZoneID zoneID: CKRecordZone.ID) {
+        slotsByZoneID[zoneID]?.noteSuccessfulEngineRead()
+        completeDidFetchChanges()
+    }
+
     private func syncNowWithFakeBackend(_ fakeBackend: any TestFakeCloudSyncBackend, readZone: Bool) async -> Bool {
         let generationAtStart = engineGeneration
         for slot in slots { slot.status.isSyncing = true }
         publishAll()
         beginOwnZonePass()
         defer { endOwnZonePass() }
-        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || waitsForShareHistory || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else {
                 for slot in slots { slot.status.isSyncing = false }
@@ -6166,12 +6175,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func circleZoneEnded(slot: ZoneSlot) {
         guard case .circle(let circleID) = slot.kind, !forgotten else { return }
+        slot.circleEnded = true
         if slot.recoveringCircle {
             // Keep the read-only marker until the controller unregisters
             // this slot. A crash before cleanup must never enable creation.
             removePendingZoneSaves(for: slot.zoneID)
         } else {
-            try? forget(slot: slot)
+            // Marked before anything is forgotten, for the same reason.
+            try? clearSlotRuntimeAndState(slot, zoneEnded: true)
+            publish(slot: slot)
         }
         MomentsLog.notice(.sharing, "circle-zone-ended")
         onCircleZoneEnded?(circleID, slot.zoneID)
@@ -6389,7 +6401,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func saveLibrary() throws {
+    func saveLibrary() throws {
         libraryOwesASave = true
         for slot in slots {
             try slot.coordinator.saveWhatTheZoneTookOut()

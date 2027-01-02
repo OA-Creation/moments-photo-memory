@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 /// that state, only together with `-MomentsUITesting`. It asks nobody and
 /// leaves `FriendChapterFlag` off, so CloudKit is never called.
 ///
+/// `-MomentsFriendReadDemo <state>` says how the chapter reads once its card
+/// is opened (`FriendReadingDemo`).
+///
 /// What a pasted link does is told by its last part: `demo-yes` may go in,
 /// `demo-gone` leads nowhere, `demo-offline` isn't reached, `demo-newer` is
 /// from a newer app, `demo-lost` gets no answer, any other one is asked.
@@ -26,7 +29,9 @@ enum FriendChaptersDemo {
     static func startIfAsked(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         guard arguments.contains("-MomentsUITesting"), let state = value(after: launchArgument, in: arguments).flatMap(State.init) else { return }
         let host = FriendChaptersHost.shared
-        host.model.use(Made(state).tools)
+        let made = Made(state)
+        let reading = FriendReadingDemo(value(after: FriendReadingDemo.launchArgument, in: arguments), zone: made.zone)
+        host.use(made.tools, reading: { (_: FriendChapterZone) -> FriendReadingTools in reading.tools })
         if let link = value(after: linkArgument, in: arguments).flatMap({ FriendChapterLink(pasted: $0) }) { host.open(link) }
     }
 
@@ -40,7 +45,7 @@ enum FriendChaptersDemo {
         private let state: State
         private var isIn: Bool
         private var requests: [FriendRequestNote] = []
-        private let zone = FriendChapterZone(
+        let zone = FriendChapterZone(
             zoneName: "moments-friends-v1-01234567-89AB-4CDE-8012-3456789ABCDE", zoneOwnerName: "_demo", database: .sharedDatabase
         )!
         private let cover: FriendPhotoID? = FriendPhotoID.newGroup(
@@ -112,22 +117,28 @@ enum FriendChaptersDemo {
         }
 
         private func say(_ chinese: String, _ other: String) -> String {
-            Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? chinese : other
+            FriendChaptersDemo.say(chinese, other)
         }
     }
 
-    /// Drawn hills, no photo.
-    private static func picture() -> URL? {
-        let file: URL = FileManager.default.temporaryDirectory.appending(path: "friend-demo-cover.jpg", directoryHint: .notDirectory)
+    static func say(_ chinese: String, _ other: String) -> String {
+        Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? chinese : other
+    }
+
+    /// Drawn hills, no photo: each number in other colours.
+    static func picture(_ number: Int = 0) -> URL? {
+        let file: URL = FileManager.default.temporaryDirectory.appending(path: "friend-demo-\(number).jpg", directoryHint: .notDirectory)
+        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let turn: CGFloat = CGFloat(number % 5) * 0.12
         guard let context = CGContext(
             data: nil, width: 900, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        context.setFillColor(red: 0.89, green: 0.73, blue: 0.55, alpha: 1)
+        context.setFillColor(red: 0.89 - turn, green: 0.73, blue: 0.55 + turn, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
         context.setFillColor(red: 0.97, green: 0.87, blue: 0.68, alpha: 1)
         context.fillEllipse(in: CGRect(x: 530, y: 330, width: 230, height: 230))
-        context.setFillColor(red: 0.78, green: 0.31, blue: 0.18, alpha: 1)
+        context.setFillColor(red: 0.78 - turn, green: 0.31 + turn / 2, blue: 0.18 + turn, alpha: 1)
         context.addLines(between: [
             CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 200), CGPoint(x: 240, y: 440), CGPoint(x: 450, y: 220),
             CGPoint(x: 600, y: 350), CGPoint(x: 900, y: 120), CGPoint(x: 900, y: 0),
