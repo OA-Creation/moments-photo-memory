@@ -102,7 +102,7 @@ enum PersonBindingStore {
               let encoded = LibraryDecisions.encode(payload) else { return }
         if let existing = rows.first {
             existing.value = encoded
-            existing.updatedAt = now
+            existing.updatedAt = .edited(after: existing.updatedAt, now: now)
             for extra in rows.dropFirst() { context.delete(extra) }
         } else {
             context.insert(LocalDecision(key: targetKey, value: encoded, updatedAt: now))

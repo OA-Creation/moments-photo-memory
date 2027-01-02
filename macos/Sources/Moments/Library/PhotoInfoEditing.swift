@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MomentsCore
 import SwiftData
 
 /// The edits the viewer's info column makes to one photo: its time, its
@@ -41,7 +42,7 @@ enum PhotoInfoEditing {
                 context.delete(current)
             } else {
                 current.nameOverride = nil
-                current.updatedAt = now
+                current.updatedAt = .edited(after: current.updatedAt, now: now)
                 current.updatedBy = MomentsAccount.localID
             }
             touch(item, now: now)
@@ -50,7 +51,7 @@ enum PhotoInfoEditing {
         guard value != current?.nameOverride else { return }
         if let current {
             current.nameOverride = value
-            current.updatedAt = now
+            current.updatedAt = .edited(after: current.updatedAt, now: now)
             current.updatedBy = MomentsAccount.localID
         } else {
             context.insert(PlaceOverride(mediaID: item.id, nameOverride: value, updatedAt: now, updatedBy: MomentsAccount.localID, mediaItem: item))
@@ -125,7 +126,7 @@ enum PhotoInfoEditing {
         }
         let before: [TripCorrectionSnapshot] = log.map { (builder: TripCorrectionSnapshotBuilder) -> [TripCorrectionSnapshot] in [builder.trip(trip)] } ?? []
         trip.overrideName = override
-        trip.updatedAt = now
+        trip.updatedAt = .edited(after: trip.updatedAt, now: now)
         trip.updatedBy = MomentsAccount.localID
         let after: [TripCorrectionSnapshot] = log.map { (builder: TripCorrectionSnapshotBuilder) -> [TripCorrectionSnapshot] in [builder.trip(trip)] } ?? []
         guard !before.isEmpty else { return true }
@@ -134,7 +135,7 @@ enum PhotoInfoEditing {
     }
 
     private static func touch(_ item: MediaItem, now: Date) {
-        item.updatedAt = now
+        item.updatedAt = .edited(after: item.updatedAt, now: now)
         item.updatedBy = MomentsAccount.localID
     }
 }

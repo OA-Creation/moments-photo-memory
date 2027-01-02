@@ -149,13 +149,13 @@ enum MacWishlistBridge {
 
     @MainActor @discardableResult
     static func markVisited(_ place: WishlistPlace, visitedAt: Date, tripID: String?, in context: ModelContext, now: Date = .now) -> Bool {
-        place.visitedAt = visitedAt; place.visitedTripID = tripID; place.updatedAt = now; place.updatedBy = MomentsAccount.localID
+        place.visitedAt = visitedAt; place.visitedTripID = tripID; place.updatedAt = .edited(after: place.updatedAt, now: now); place.updatedBy = MomentsAccount.localID
         return context.saveOrReport()
     }
 
     @MainActor @discardableResult
     static func reopen(_ place: WishlistPlace, in context: ModelContext, dismissalStore: any DecisionStore = LibraryDecisions.shared, now: Date = .now) -> Bool {
-        place.visitedAt = nil; place.visitedTripID = nil; place.updatedAt = now; place.updatedBy = MomentsAccount.localID
+        place.visitedAt = nil; place.visitedTripID = nil; place.updatedAt = .edited(after: place.updatedAt, now: now); place.updatedBy = MomentsAccount.localID
         _ = clearDismissal(wishID: place.id, in: dismissalStore); return context.saveOrReport()
     }
 

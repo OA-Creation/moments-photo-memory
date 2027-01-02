@@ -46,6 +46,18 @@ final class PhoneUnfinishedWordsTests: XCTestCase {
         UnfinishedWords.shared.holds(SyncRecordKey(.memory, memory.id))
     }
 
+    /// The words come from a device whose clock is ahead of this phone's.
+    func testWordsWrittenOverLaterOnesAreLaterStill() throws {
+        let own: Memory = try XCTUnwrap(memory(written))
+        let ahead = Date(timeIntervalSinceNow: 3_600)
+        own.updatedAt = ahead
+        try session.container.mainContext.save()
+        pause(with: "Written here", on: written)
+        XCTAssertTrue(session.actions.leaveWriting(for: written))
+        XCTAssertEqual(try memory(written)?.text, "Written here")
+        XCTAssertGreaterThan(try XCTUnwrap(memory(written)).updatedAt, ahead)
+    }
+
     func testAPauseKeepsTheWordsHereAndLeavingLetsThemGo() throws {
         for photoID in [blank, written] {
             pause(with: "Half a sen", on: photoID)

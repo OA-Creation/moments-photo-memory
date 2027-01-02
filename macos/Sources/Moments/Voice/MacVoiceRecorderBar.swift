@@ -213,7 +213,7 @@ final class MacVoiceSession {
     }
     func saveEditedTranscript(voice: VoiceMemory, text: String?, context: ModelContext) {
         let u = VoiceTranscriptState.applyUserEdit(text: text, currentLocale: voice.transcriptLocale)
-        voice.transcript = u.transcript; voice.transcriptLocale = u.locale; voice.transcriptStatus = u.state; voice.updatedAt = .now
+        voice.transcript = u.transcript; voice.transcriptLocale = u.locale; voice.transcriptStatus = u.state; voice.updatedAt = .edited(after: voice.updatedAt)
         failedTranscriptionIDs.remove(voice.id); osUnsupportedIDs.remove(voice.id); modelDownloadLocaleByID.removeValue(forKey: voice.id)
         _ = context.saveOrReport(); bumpDataRevision()
     }
@@ -247,7 +247,7 @@ final class MacVoiceSession {
     }
 
     private func applyTranscript(_ u: VoiceTranscriptState.Update, to voice: VoiceMemory, context: ModelContext) {
-        voice.transcript = u.transcript; voice.transcriptLocale = u.locale; voice.transcriptStatus = u.state; voice.updatedAt = .now; _ = context.saveOrReport(); bumpDataRevision()
+        voice.transcript = u.transcript; voice.transcriptLocale = u.locale; voice.transcriptStatus = u.state; voice.updatedAt = .touched(after: voice.updatedAt); _ = context.saveOrReport(); bumpDataRevision()
     }
     func deleteVoiceMemory(_ voice: VoiceMemory, context: ModelContext) {
         let id = voice.id

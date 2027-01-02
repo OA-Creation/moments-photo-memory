@@ -407,7 +407,7 @@ struct FolderImporter {
         for item in recovered {
             item.deletedAt = nil
             item.deletedBy = nil
-            item.updatedAt = .now
+            item.updatedAt = .edited(after: item.updatedAt)
         }
         // Up to here a file goes by its checksum; from here on it is this
         // person's photo. An ID some other photo has is never used again.
@@ -666,7 +666,7 @@ struct FolderImporter {
         if existing.importedAt == nil {
             existing.importedAt = .now
         }
-        if syncedChange { existing.updatedAt = .now }
+        if syncedChange { existing.updatedAt = .touched(after: existing.updatedAt) }
     }
 
     /// An import that found nothing to bring in.

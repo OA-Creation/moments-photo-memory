@@ -1409,7 +1409,7 @@ final class PhoneSession {
         if let encoded = LibraryDecisions.encode(relationMap) {
             let relKey = PeopleDecisionKeys.relations
             var d = FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == relKey }); d.fetchLimit = 1
-            if let existing = try context.fetch(d).first { existing.value = encoded; existing.updatedAt = .now }
+            if let existing = try context.fetch(d).first { existing.value = encoded; existing.updatedAt = .now } // stamp: demo
             else { context.insert(LocalDecision(key: relKey, value: encoded, updatedAt: .now)) }
         }
         if includeDailyBindings {
@@ -1485,7 +1485,7 @@ final class PhoneSession {
             mediaItem: item0
         )
         partnerMemory.createdAt = now
-        partnerMemory.updatedAt = now
+        partnerMemory.updatedAt = now // stamp: demo
         context.insert(partnerMemory)
 
         let partnerComment = Comment(
@@ -1495,7 +1495,7 @@ final class PhoneSession {
             authorAccountID: DemoSeeder.demoPartnerAccountID
         )
         partnerComment.createdAt = now.addingTimeInterval(30)
-        partnerComment.updatedAt = now.addingTimeInterval(30)
+        partnerComment.updatedAt = now.addingTimeInterval(30) // stamp: demo
         context.insert(partnerComment)
 
         let ownMemory = Memory(
@@ -1507,7 +1507,7 @@ final class PhoneSession {
             mediaItem: item0
         )
         ownMemory.createdAt = now.addingTimeInterval(-60)
-        ownMemory.updatedAt = now.addingTimeInterval(-60)
+        ownMemory.updatedAt = now.addingTimeInterval(-60) // stamp: demo
         context.insert(ownMemory)
 
         let tripMemory = CollectionMemory(

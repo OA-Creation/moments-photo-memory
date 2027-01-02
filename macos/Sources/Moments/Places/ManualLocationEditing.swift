@@ -128,7 +128,7 @@ enum ManualLocationEditing {
             let override = localOverride(of: item, context: context, now: now)
             override.latitude = point.latitude
             override.longitude = point.longitude
-            override.updatedAt = now
+            override.updatedAt = .edited(after: override.updatedAt, now: now)
             override.updatedBy = MomentsAccount.localID
             item.place = place
             touch(item, now: now)
@@ -168,7 +168,7 @@ enum ManualLocationEditing {
                 } else {
                     override.latitude = nil
                     override.longitude = nil
-                    override.updatedAt = now
+                    override.updatedAt = .edited(after: override.updatedAt, now: now)
                     override.updatedBy = MomentsAccount.localID
                 }
             }
@@ -220,7 +220,7 @@ enum ManualLocationEditing {
                 item.place = nil
             }
             // Photos made the change, not a person here.
-            item.updatedAt = now
+            item.updatedAt = .touched(after: item.updatedAt, now: now)
         }
         _ = pruneEmptyPlaces(previous, keeping: targets, movedItemIDs: Set(items.map(\.id)), context: context)
         return created.contains { id in
@@ -305,7 +305,7 @@ enum ManualLocationEditing {
                     if !name.isEmpty, found.id.hasPrefix(ManualLocationEditing.placeIDPrefix),
                        found.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         found.name = name
-                        found.updatedAt = .now
+                        found.updatedAt = .edited(after: found.updatedAt)
                         found.updatedBy = MomentsAccount.localID
                         named.append((found.id, name))
                     }
@@ -429,7 +429,7 @@ enum ManualLocationEditing {
             for entry in named {
                 guard let place = fetchPlace(entry.id, context: context), place.name == entry.name else { continue }
                 place.name = ""
-                place.updatedAt = .now
+                place.updatedAt = .edited(after: place.updatedAt)
                 place.updatedBy = MomentsAccount.localID
             }
             // Places the edit removed come back first, parents before
@@ -468,14 +468,14 @@ enum ManualLocationEditing {
                     override.mapLinkOverride = saved.mapLinkOverride
                     override.latitude = saved.latitude
                     override.longitude = saved.longitude
-                    override.updatedAt = saved.updatedAt
+                    override.updatedAt = .edited(after: override.updatedAt, now: saved.updatedAt)
                     override.updatedBy = saved.updatedBy
                 } else if let current {
                     context.delete(current)
                 }
                 // Back to the old values, but later than the edit, so sync
                 // and the Library both see the photo change again.
-                item.updatedAt = .now
+                item.updatedAt = .edited(after: item.updatedAt)
                 item.updatedBy = MomentsAccount.localID
             }
             // The places this edit made, newest (the spot) first, while
@@ -503,7 +503,7 @@ enum ManualLocationEditing {
     }
 
     private static func touch(_ item: MediaItem, now: Date) {
-        item.updatedAt = now
+        item.updatedAt = .edited(after: item.updatedAt, now: now)
         item.updatedBy = MomentsAccount.localID
     }
 }

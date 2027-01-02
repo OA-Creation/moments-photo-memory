@@ -105,7 +105,7 @@ final class LocalDecisionCoupleRitualsStore: PhoneCoupleRitualsStoring {
     func upsertTogetherStart(_ day: CalendarDay, now: Date = .now) {
         var items = loadMilestones(); let key = day.isoString
         if let i = items.firstIndex(where: { $0.id == PhoneMilestoneItem.togetherStartID || $0.kind == .togetherStart }) {
-            items[i].dayKey = key; items[i].kindRaw = MilestoneDate.Kind.togetherStart.rawValue; items[i].repeatsYearly = true; items[i].updatedAt = now; items[i].updatedBy = MomentsAccount.localID
+            items[i].dayKey = key; items[i].kindRaw = MilestoneDate.Kind.togetherStart.rawValue; items[i].repeatsYearly = true; items[i].updatedAt = .edited(after: items[i].updatedAt, now: now); items[i].updatedBy = MomentsAccount.localID
         } else {
             items.insert(.init(id: PhoneMilestoneItem.togetherStartID, title: "", kindRaw: MilestoneDate.Kind.togetherStart.rawValue, dayKey: key, repeatsYearly: true, note: nil, createdAt: now, updatedAt: now, updatedBy: MomentsAccount.localID), at: 0)
         }

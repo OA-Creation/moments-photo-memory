@@ -120,7 +120,7 @@ struct TripNameBackfill: Sendable {
             }
             let start = trip.startDate ?? trip.orderedItems.compactMap(\.captureDate).first
             trip.name = TripNaming.name(cities: cities.map(\.name), countries: countries, start: start, index: 1)
-            trip.updatedAt = .now
+            trip.updatedAt = .touched(after: trip.updatedAt)
             renamed += 1
         }
         if renamed > 0 { try context.save() }

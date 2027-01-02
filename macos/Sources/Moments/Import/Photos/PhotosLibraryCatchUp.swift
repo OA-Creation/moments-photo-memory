@@ -143,7 +143,7 @@ enum PhotosLibraryStore {
                 if item.deletedAt == nil, !protectedIDs.contains(item.id), let local = item.photosLocalIdentifier {
                     item.deletedAt = now
                     item.deletedBy = MomentsAccount.localID
-                    item.updatedAt = now
+                    item.updatedAt = .touched(after: item.updatedAt, now: now)
                     item.updatedBy = MomentsAccount.localID
                     trashed.append(local)
                     changed = true
@@ -199,7 +199,7 @@ enum PhotosLibraryStore {
         for item in back {
             item.deletedAt = nil
             item.deletedBy = nil
-            item.updatedAt = now
+            item.updatedAt = .touched(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
         }
         for item in items + back where item.photosAssetMissing != true { item.photosAssetMissing = true }
@@ -233,7 +233,7 @@ enum PhotosLibraryStore {
             if item.deletedAt != nil {
                 item.deletedAt = nil
                 item.deletedBy = nil
-                item.updatedAt = now
+                item.updatedAt = .touched(after: item.updatedAt, now: now)
                 item.updatedBy = MomentsAccount.localID
                 restored.append(local)
             } else if item.photosAssetMissing != true {

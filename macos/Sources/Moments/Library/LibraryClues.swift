@@ -1145,7 +1145,7 @@ struct LibraryScopeHeading: View {
 
     private func rename(_ person: Person, to value: String, keepSeparate: Bool) {
         person.name = value
-        person.updatedAt = .now
+        person.updatedAt = .edited(after: person.updatedAt)
         // Otherwise a later naming would offer to fold the two together again.
         if keepSeparate { PeopleStoreActions.setKeepSeparate(person.id, true) }
         modelContext.saveOrReport()

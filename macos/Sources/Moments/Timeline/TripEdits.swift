@@ -202,7 +202,7 @@ enum TripEdits {
             if undo.items[item.id] == nil { undo.items[item.id] = .some(item.trip?.id ?? item.tripID) }
             item.trip = trip
             item.tripID = trip?.id
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
             if lock, !TripAssignmentLocks.isLocked(item.id, defaults: defaults) {
                 TripAssignmentLocks.lock(item.id, defaults: defaults)
@@ -219,7 +219,7 @@ enum TripEdits {
             TripEdits.relink(items, to: trip)
             for item in items {
                 item.tripID = trip?.id
-                item.updatedAt = now
+                item.updatedAt = .edited(after: item.updatedAt, now: now)
                 item.updatedBy = MomentsAccount.localID
             }
             guard lock else { return }
@@ -246,7 +246,7 @@ enum TripEdits {
         func rekey(_ memory: CollectionMemory, to key: String) {
             if undo.memoryKeys[memory.id] == nil { undo.memoryKeys[memory.id] = memory.scopeKey }
             memory.scopeKey = key
-            memory.updatedAt = now
+            memory.updatedAt = .edited(after: memory.updatedAt, now: now)
         }
 
         /// Words typed about a day in `old` follow it into `new`, or leave the
@@ -263,11 +263,11 @@ enum TripEdits {
             guard let moved = SourceNotes.moved(memory.sourceNoteID, from: old, to: new) else { return }
             if undo.memorySources[memory.id] == nil { undo.memorySources[memory.id] = memory.sourceNoteID }
             memory.sourceNoteID = moved
-            memory.updatedAt = now
+            memory.updatedAt = .edited(after: memory.updatedAt, now: now)
         }
 
         func touch(_ trip: Trip) {
-            trip.updatedAt = now
+            trip.updatedAt = .edited(after: trip.updatedAt, now: now)
             trip.updatedBy = MomentsAccount.localID
         }
 
@@ -432,7 +432,7 @@ enum TripEdits {
                 trip.mergeOverrideID = state.mergeOverrideID
                 trip.splitOverrideDayKeys = state.splitOverrideDayKeys
                 trip.updatedBy = state.updatedBy
-                trip.updatedAt = now
+                trip.updatedAt = .edited(after: trip.updatedAt, now: now)
             }
         }
         let returning: [MediaItem] = TripEditTimings.step("undo: read photos") {
@@ -457,7 +457,7 @@ enum TripEdits {
                 }
                 back[trip?.id ?? "", default: []].append(item)
                 item.tripID = trip?.id
-                item.updatedAt = now
+                item.updatedAt = .edited(after: item.updatedAt, now: now)
             }
             for (id, items) in back { relink(items, to: id.isEmpty ? nil : tripByID[id]) }
         }
@@ -470,7 +470,7 @@ enum TripEdits {
                 // Words written since may be about the chapter that goes now,
                 // so they wait for that one too.
                 if let source { memory.sourceNoteID = SourceNotes.restored(source, over: memory.sourceNoteID) }
-                memory.updatedAt = now
+                memory.updatedAt = .edited(after: memory.updatedAt, now: now)
             }
         }
         // Chapters that are not trips, and their photos.
@@ -487,7 +487,7 @@ enum TripEdits {
             group.name = state.name
             group.kindRaw = state.kindRaw
             group.rulesData = state.rulesData
-            group.updatedAt = now
+            group.updatedAt = .edited(after: group.updatedAt, now: now)
         }
         if !undo.memberships.isEmpty {
             let memberships = Dictionary(
@@ -1001,7 +1001,7 @@ extension TripEdits {
             session.context.insert(membership)
             session.created(membership)
         }
-        group.updatedAt = session.now
+        group.updatedAt = .edited(after: group.updatedAt, now: session.now)
         session.save()
         session.noteCorrection(
             .changeDates,
@@ -1033,7 +1033,7 @@ extension TripEdits {
         }
         let keys = session.items(withIDs: wanted).compactMap { dayKey($0) }
         stretchChapter(group, toHold: keys, calendar: session.calendar)
-        group.updatedAt = session.now
+        group.updatedAt = .edited(after: group.updatedAt, now: session.now)
         session.save()
         session.noteCorrection(.addPhotos, before: before, after: [log.chapter(group)], movedPhotoIDs: wanted.sorted())
     }
@@ -1064,7 +1064,7 @@ extension TripEdits {
             }
         }
         group.chapterInfo = info
-        group.updatedAt = session.now
+        group.updatedAt = .edited(after: group.updatedAt, now: session.now)
         session.save()
         session.noteCorrection(.removeDay, before: before, after: [log.chapter(group)], movedPhotoIDs: leaving.map(\.mediaID).sorted(), note: key)
     }

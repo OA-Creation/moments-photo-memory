@@ -201,7 +201,7 @@ enum PeopleStoreActions {
                 if rejected.remove(personID) != nil {
                     face.rejectedPersonIDs = rejected.sorted().joined(separator: ",")
                 }
-                face.updatedAt = .now
+                face.updatedAt = .edited(after: face.updatedAt)
             }
             if !capturedFaces.isEmpty {
                 if previousTargetKeyFace == nil, let sourceKey = previousSourceKeyFace {
@@ -235,7 +235,7 @@ enum PeopleStoreActions {
                     rejectedPersonIDs: face.rejectedPersonIDs
                 ))
                 face.clusterID = targetClusterID
-                face.updatedAt = .now
+                face.updatedAt = .edited(after: face.updatedAt)
             }
             if !capturedFaces.isEmpty {
                 if previousTargetKeyFace == nil, let sourceKey = previousSourceKeyFace {
@@ -385,7 +385,7 @@ enum PeopleStoreActions {
             face.clusterID = nil
             face.confirmed = true
             face.assignmentSource = "user"
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
         guard let target, !target.hidden, target.id != person.id else {
             if keepSeparate { setKeepSeparate(person.id, true, defaults: defaults) }
@@ -421,7 +421,7 @@ enum PeopleStoreActions {
             face.clusterID = nil
             face.confirmed = true
             face.assignmentSource = "user"
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
         context.saveOrReport()
         return person
@@ -451,7 +451,7 @@ enum PeopleStoreActions {
             face.clusterID = "pending-\(face.id)"
             face.confirmed = false
             face.assignmentSource = "auto"
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
         let people: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
         if let person = people.first(where: { (person: Person) -> Bool in person.id == personID }) {
@@ -593,7 +593,7 @@ enum PeopleStoreActions {
             rejected.remove(targetID)
             if hadSource { rejected.insert(targetID) }
             face.rejectedPersonIDs = rejected.sorted().joined(separator: ",")
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
         for face in observations {
             var rejected = face.rejectedPersonIDSet
@@ -603,7 +603,7 @@ enum PeopleStoreActions {
                 rejected.insert(targetID)
             }
             face.rejectedPersonIDs = rejected.sorted().joined(separator: ",")
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
 
         var capturedGroups: [MergePeopleSnapshot.GroupRuleState] = []
@@ -617,7 +617,7 @@ enum PeopleStoreActions {
                 rules.rules[index].value = targetID
                 changed = true
             }
-            if changed { group.rules = rules; group.updatedAt = .now }
+            if changed { group.rules = rules; group.updatedAt = .edited(after: group.updatedAt) }
         }
         if previousLibraryFilter == sourceID {
             filters.set(targetID, forKey: filterKey)
@@ -692,7 +692,7 @@ enum PeopleStoreActions {
                 face.confirmed = saved.confirmed
                 face.assignmentSource = saved.assignmentSource
                 face.rejectedPersonIDs = saved.rejectedPersonIDs
-                face.updatedAt = .now
+                face.updatedAt = .edited(after: face.updatedAt)
             }
         }
         if !snapshot.groupRules.isEmpty {
@@ -701,7 +701,7 @@ enum PeopleStoreActions {
             for saved in snapshot.groupRules {
                 guard let group = byID[saved.groupID] else { continue }
                 group.rules = saved.rules
-                group.updatedAt = .now
+                group.updatedAt = .edited(after: group.updatedAt)
             }
         }
         let filters: UserDefaults = (defaults as? UserDefaults) ?? .standard
@@ -792,7 +792,7 @@ enum PeopleStoreActions {
         // join the right person on the next clustering pass.
         face.assignmentSource = "auto"
         face.clusterID = "pending-\(face.id)"
-        face.updatedAt = .now
+        face.updatedAt = .edited(after: face.updatedAt)
         // If this was the old person's last face, hide the now-empty person.
         if let oldPersonID, let context = face.modelContext {
             let faceID = face.id
@@ -801,13 +801,13 @@ enum PeopleStoreActions {
                let oldPerson = try? context.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.id == oldPersonID })).first,
                !oldPerson.hidden {
                 oldPerson.hidden = true
-                oldPerson.updatedAt = .now
+                oldPerson.updatedAt = .edited(after: oldPerson.updatedAt)
             }
         }
     }
 
     static func hide(person: Person) {
         person.hidden = true
-        person.updatedAt = .now
+        person.updatedAt = .edited(after: person.updatedAt)
     }
 }

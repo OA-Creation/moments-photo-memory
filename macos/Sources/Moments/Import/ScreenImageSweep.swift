@@ -266,7 +266,7 @@ enum ScreenImageSweep {
             for item in items {
                 guard ScreenImageJudge.shouldCheck(facts(of: item, handPlaced: handPlaced.contains(item.id), readingRelationships: true)) else { continue }
                 item.isScreenshot = true
-                item.updatedAt = now
+                item.updatedAt = .touched(after: item.updatedAt, now: now)
                 item.updatedBy = MomentsAccount.localID
                 hidden.append(item.id)
             }

@@ -4699,7 +4699,7 @@ struct MemoryEditor: View {
             earlierVersion = version
             if memory.text != baseline?.text { box.found(memory.text) }
             memory.text = newText
-            memory.updatedAt = .now
+            memory.updatedAt = .edited(after: memory.updatedAt)
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
@@ -4737,7 +4737,7 @@ struct MemoryEditor: View {
                 box.found(memory.text)
             }
             memory.text = newText
-            memory.updatedAt = .now
+            memory.updatedAt = .edited(after: memory.updatedAt)
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory

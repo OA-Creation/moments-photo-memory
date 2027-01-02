@@ -2045,7 +2045,7 @@ struct TripsScreen: View {
                     let log = TripCorrectionSnapshotBuilder(context: modelContext)
                     let before = [log.chapter(group)]
                     group.name = value
-                    group.updatedAt = .now
+                    group.updatedAt = .edited(after: group.updatedAt)
                     modelContext.saveOrReport()
                     TripCorrectionRecorder.record(.rename, before: before, after: [log.chapter(group)])
                 }

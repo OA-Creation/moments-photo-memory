@@ -787,7 +787,7 @@ final class PhoneActions {
         if let own = liveItem(id: photoID)?.ownMemory {
             let next: Bool? = sealed ? true : nil
             guard own.sealedUntilBothWritten != next else { pendingSealedPhotoIDs.remove(photoID); return }
-            own.sealedUntilBothWritten = next; own.updatedAt = .now; own.updatedBy = MomentsAccount.localID; own.revision += 1
+            own.sealedUntilBothWritten = next; own.updatedAt = .edited(after: own.updatedAt); own.updatedBy = MomentsAccount.localID; own.revision += 1
             pendingSealedPhotoIDs.remove(photoID)
             if saveNonMediaLocally() {
                 if let session = writingSessions[photoID], session.baseline == nil || session.baseline?.id == own.id {
@@ -1233,7 +1233,7 @@ final class PhoneActions {
                     memory.text = before.text
                     // Taking a remark back is a change too: with the old time, the
                     // Mac would take it for an older copy and keep the remark.
-                    memory.updatedAt = .now
+                    memory.updatedAt = .edited(after: memory.updatedAt)
                     memory.revision = before.revision
                     savedKeys.insert(SyncRecordKey(.memory, memory.id))
                 }
@@ -1646,7 +1646,7 @@ final class PhoneActions {
                     session.unsent.noteWritten(newText, in: memory.id, over: stored)
                     session.unsent.revisionIDs.append(revision.id)
                     memory.text = newText
-                    memory.updatedAt = .now
+                    memory.updatedAt = .edited(after: memory.updatedAt)
                     memory.updatedBy = MomentsAccount.localID
                     memory.revision += 1
                     savedMemory = memory
@@ -1716,7 +1716,7 @@ final class PhoneActions {
             }
             session.unsent.noteWritten(newText, in: memory.id, over: stored)
             memory.text = newText
-            memory.updatedAt = .now
+            memory.updatedAt = .edited(after: memory.updatedAt)
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
@@ -2046,7 +2046,7 @@ final class PhoneActions {
         let nextKind = MemoryStampRules.toggle(kind, by: .me, in: stampsByMemoryID()[memoryID] ?? [], at: now, policy: .default).first(where: { $0.author == .me })?.kind
         let recordID: String
         if let existing = try? MemoryStamp.lookup(memoryID: memoryID, accountID: MomentsAccount.localID, in: context) {
-            existing.stampKind = nextKind; existing.changedAt = now; recordID = existing.id
+            existing.stampKind = nextKind; existing.changedAt = .edited(after: existing.changedAt, now: now); recordID = existing.id
         } else if let nextKind {
             let row = MemoryStamp(memoryID: memoryID, accountID: MomentsAccount.localID, stampKindRaw: nextKind.rawValue, changedAt: now)
             context.insert(row); recordID = row.id
@@ -2856,7 +2856,7 @@ final class PhoneActions {
                 if existingTrimmed.isEmpty {
                     noteJoined(draftText, to: existing, over: existing.text, keeping: nil, photoID: item.id)
                     existing.text = draftText
-                    existing.updatedAt = .now
+                    existing.updatedAt = .edited(after: existing.updatedAt)
                     existing.updatedBy = MomentsAccount.localID
                     existing.revision += 1
                     savedKeys.insert(SyncRecordKey(.memory, existing.id))
@@ -2873,7 +2873,7 @@ final class PhoneActions {
                     let old: String = existing.text
                     existing.text = Self.joining(draftText, to: old)
                     noteJoined(draftText, to: existing, over: old, keeping: revision.id, photoID: item.id)
-                    existing.updatedAt = .now
+                    existing.updatedAt = .edited(after: existing.updatedAt)
                     existing.updatedBy = MomentsAccount.localID
                     existing.revision += 1
                     savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
@@ -2953,7 +2953,7 @@ final class PhoneActions {
         descriptor.fetchLimit = 1
         if let row = try? context.fetch(descriptor).first {
             row.value = encoded
-            row.updatedAt = .now
+            row.updatedAt = .edited(after: row.updatedAt)
         } else {
             context.insert(LocalDecision(key: key, value: encoded, updatedAt: .now))
         }
@@ -3115,7 +3115,7 @@ final class PhoneActions {
     func saveVoiceTranscript(_ text: String?, for voiceID: String) {
         guard isVoiceMemoriesEnabled, let row = fetchVoiceMemory(id: voiceID), AuthorNames.isLocal(row.authorAccountID) else { return }
         let u = VoiceTranscriptState.applyUserEdit(text: text, currentLocale: row.transcriptLocale)
-        row.transcript = u.transcript; row.transcriptLocale = u.locale; row.transcriptStatusRaw = u.state.rawValue; row.updatedAt = .now
+        row.transcript = u.transcript; row.transcriptLocale = u.locale; row.transcriptStatusRaw = u.state.rawValue; row.updatedAt = .edited(after: row.updatedAt)
         voiceTranscriptionFailedIDs.remove(voiceID); voiceModelDownloadByID.removeValue(forKey: voiceID)
         if saveNonMediaLocally() { onLocalSave([SyncRecordKey(.voiceMemory, row.id)], []); voiceRevision &+= 1 }
     }
@@ -3220,7 +3220,7 @@ final class PhoneActions {
             case .completed(let u):
                 let changed = row.transcript != u.transcript || row.transcriptLocale != u.locale
                 row.transcript = u.transcript; row.transcriptLocale = u.locale; row.transcriptStatusRaw = u.state.rawValue
-                if changed { row.updatedAt = .now }
+                if changed { row.updatedAt = .touched(after: row.updatedAt) }
                 if self.saveNonMediaLocally() { if changed { self.onLocalSave([SyncRecordKey(.voiceMemory, row.id)], []) }; self.voiceRevision &+= 1 }
             case .modelDownloadRequired(let localeID, let u):
                 row.transcriptStatusRaw = u.state.rawValue; self.voiceModelDownloadByID[voiceID] = (locale: localeID, progress: nil)
@@ -3328,7 +3328,7 @@ final class PhoneActions {
         descriptor.fetchLimit = 1
         if let existing = try? context.fetch(descriptor).first {
             existing.value = encoded
-            existing.updatedAt = .now
+            existing.updatedAt = .edited(after: existing.updatedAt)
         } else {
             context.insert(LocalDecision(key: key, value: encoded, updatedAt: .now))
         }
@@ -3360,7 +3360,7 @@ final class PhoneActions {
         if let primary = existingOwn.first {
             if primary.text != text {
                 primary.text = text
-                primary.updatedAt = .now
+                primary.updatedAt = .edited(after: primary.updatedAt)
                 savedKeys.insert(SyncRecordKey(.collectionMemory, primary.id))
             }
             for extra in existingOwn.dropFirst() {

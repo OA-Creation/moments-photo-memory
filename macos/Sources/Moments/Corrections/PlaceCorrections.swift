@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 
 extension Place {
@@ -266,9 +267,9 @@ enum PlaceNames {
                 guard name != value else { continue }
                 changes.append(OverrideChange(overrideID: override.id, previousName: override.nameOverride, created: false))
                 override.nameOverride = value
-                override.updatedAt = now
+                override.updatedAt = .edited(after: override.updatedAt, now: now)
                 override.updatedBy = MomentsAccount.localID
-                item.updatedAt = now
+                item.updatedAt = .edited(after: item.updatedAt, now: now)
                 continue
             }
             // The place in the photo's chain that carries the name.
@@ -302,7 +303,7 @@ enum PlaceNames {
             }
             if changed {
                 group.rules = rules
-                group.updatedAt = now
+                group.updatedAt = .edited(after: group.updatedAt, now: now)
             }
         }
         return changes
@@ -319,7 +320,7 @@ enum PlaceNames {
             changes.append(NoteChange(noteID: note.id, previousName: note.placeName, previousKey: note.placeKey))
             note.placeName = newName
             note.placeKey = newNoteKey
-            note.updatedAt = now
+            note.updatedAt = .edited(after: note.updatedAt, now: now)
         }
         return changes
     }
@@ -344,15 +345,15 @@ enum PlaceNames {
             guard existing.nameOverride != newOverride else { return nil }
             let change = OverrideChange(overrideID: existing.id, previousName: existing.nameOverride, created: false)
             existing.nameOverride = newOverride
-            existing.updatedAt = now
+            existing.updatedAt = .edited(after: existing.updatedAt, now: now)
             existing.updatedBy = MomentsAccount.localID
-            place.updatedAt = now
+            place.updatedAt = .edited(after: place.updatedAt, now: now)
             return change
         }
         guard let newOverride else { return nil }
         let override = PlaceOverride(placeID: place.id, nameOverride: newOverride, updatedAt: now, updatedBy: MomentsAccount.localID, place: place)
         context.insert(override)
-        place.updatedAt = now
+        place.updatedAt = .edited(after: place.updatedAt, now: now)
         return OverrideChange(overrideID: override.id, previousName: nil, created: true)
     }
 
@@ -364,14 +365,14 @@ enum PlaceNames {
             guard let index = rules.rules.firstIndex(where: { $0.id == change.ruleID }) else { continue }
             rules.rules[index].value = change.previousValue
             group.rules = rules
-            group.updatedAt = now
+            group.updatedAt = .edited(after: group.updatedAt, now: now)
         }
         let notes = (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
         for change in all.notes.reversed() {
             guard let note = notes.first(where: { $0.id == change.noteID }) else { continue }
             note.placeName = change.previousName
             note.placeKey = change.previousKey
-            note.updatedAt = now
+            note.updatedAt = .edited(after: note.updatedAt, now: now)
         }
         let changes = all.overrides
         let ids = Array(Set(changes.map(\.overrideID)))
@@ -381,14 +382,14 @@ enum PlaceNames {
         for change in changes.reversed() {
             guard let override = byID[change.overrideID] else { continue }
             if change.created {
-                override.place?.updatedAt = now
-                override.mediaItem?.updatedAt = now
+                override.place?.updatedAt = .edited(after: override.place?.updatedAt, now: now)
+                override.mediaItem?.updatedAt = .edited(after: override.mediaItem?.updatedAt, now: now)
                 context.delete(override)
             } else {
                 override.nameOverride = change.previousName
-                override.updatedAt = now
-                override.place?.updatedAt = now
-                override.mediaItem?.updatedAt = now
+                override.updatedAt = .edited(after: override.updatedAt, now: now)
+                override.place?.updatedAt = .edited(after: override.place?.updatedAt, now: now)
+                override.mediaItem?.updatedAt = .edited(after: override.mediaItem?.updatedAt, now: now)
             }
         }
     }

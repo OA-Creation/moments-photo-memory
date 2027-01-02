@@ -1,5 +1,6 @@
 // high-risk: the person's choices about their library, kept in the store and its backups
 import Foundation
+import MomentsCore
 import os
 import SwiftData
 
@@ -310,7 +311,7 @@ final class LibraryDecisions: DecisionStore, @unchecked Sendable {
         }
         if let existing {
             existing.value = data
-            existing.updatedAt = .now
+            existing.updatedAt = .edited(after: existing.updatedAt)
         } else {
             context.insert(LocalDecision(key: key, value: data))
         }

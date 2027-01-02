@@ -226,7 +226,7 @@ enum MacCoupleRitualsStore {
     static func upsertTogetherStart(_ day: CalendarDay, existing: MilestoneDate?, in context: ModelContext, now: Date = .now) {
         let key = formatDayKey(day)
         if let existing {
-            existing.dayKey = key; existing.kind = .togetherStart; existing.repeatsYearly = true; existing.updatedAt = now; existing.updatedBy = MomentsAccount.localID
+            existing.dayKey = key; existing.kind = .togetherStart; existing.repeatsYearly = true; existing.updatedAt = .edited(after: existing.updatedAt, now: now); existing.updatedBy = MomentsAccount.localID
         } else {
             context.insert(MilestoneDate(id: MilestoneDate.togetherStartID, title: "", kind: .togetherStart, dayKey: key, repeatsYearly: true, createdAt: now, updatedAt: now))
         }
@@ -256,11 +256,11 @@ enum MacCoupleRitualsStore {
         if let existing {
             guard capsuleState(for: existing, openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return nil }
             let before = (title: existing.title, text: existing.text, tripID: existing.tripID, day: existing.unlockDayKey, sealedAt: existing.sealedAt, updatedAt: existing.updatedAt)
-            existing.title = resolvedTitle; existing.text = cleanText; existing.tripID = tripID; existing.unlockDayKey = key; existing.sealedAt = now; existing.updatedAt = now
+            existing.title = resolvedTitle; existing.text = cleanText; existing.tripID = tripID; existing.unlockDayKey = key; existing.sealedAt = now; existing.updatedAt = .edited(after: existing.updatedAt, now: now)
             // Not on disk: as below. A changed letter has no draft, so its sheet must stay.
             guard context.saveOrReport() else {
                 existing.title = before.title; existing.text = before.text; existing.tripID = before.tripID
-                existing.unlockDayKey = before.day; existing.sealedAt = before.sealedAt; existing.updatedAt = before.updatedAt
+                existing.unlockDayKey = before.day; existing.sealedAt = before.sealedAt; existing.updatedAt = before.updatedAt // stamp: nothing was saved
                 return nil
             }
             return existing

@@ -85,7 +85,7 @@ final class InMemoryDecisionStore: DecisionStore {
     }
     private func update(id: String, now: Date, _ edit: (inout PhoneWishlistItem) -> Void) -> Bool {
         var items = loadPlaces(); guard let i = items.firstIndex(where: { $0.id == id }) else { return false }
-        edit(&items[i]); items[i].updatedAt = now; save(items); return true
+        edit(&items[i]); items[i].updatedAt = .edited(after: items[i].updatedAt, now: now); save(items); return true
     }
     @discardableResult func remove(id: String) -> Bool {
         var items = loadPlaces(); let before = items.count; items.removeAll { $0.id == id }

@@ -281,7 +281,7 @@ struct PlaceNameBackfill: Sendable {
             guard bounds.start != trip.startDate || bounds.end != trip.endDate else { continue }
             trip.startDate = bounds.start
             trip.endDate = bounds.end
-            trip.updatedAt = .now
+            trip.updatedAt = .touched(after: trip.updatedAt)
         }
     }
 

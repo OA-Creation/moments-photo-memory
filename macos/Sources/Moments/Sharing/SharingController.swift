@@ -4175,7 +4175,7 @@ final class SharingController {
                 context.delete(capsule)
             } else if let tripID = capsule.tripID, removedTripIDs.contains(tripID) {
                 capsule.tripID = nil
-                capsule.updatedAt = clearedAt
+                capsule.updatedAt = .touched(after: capsule.updatedAt, now: clearedAt)
             }
         }
 
@@ -4184,7 +4184,7 @@ final class SharingController {
                 context.delete(milestone)
             } else if let tripID = milestone.linkedTripID, removedTripIDs.contains(tripID) {
                 milestone.linkedTripID = nil
-                milestone.updatedAt = clearedAt
+                milestone.updatedAt = .touched(after: milestone.updatedAt, now: clearedAt)
                 milestone.updatedBy = MomentsAccount.localID
             }
         }
@@ -4194,7 +4194,7 @@ final class SharingController {
                 context.delete(place)
             } else if let tripID = place.visitedTripID, removedTripIDs.contains(tripID) {
                 place.visitedTripID = nil
-                place.updatedAt = clearedAt
+                place.updatedAt = .touched(after: place.updatedAt, now: clearedAt)
                 place.updatedBy = MomentsAccount.localID
             }
         }

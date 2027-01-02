@@ -573,7 +573,7 @@ final class PartnerAssetBindingStore: Sendable {
               let data = LibraryDecisions.encode(encoded) else { return }
         if let existing {
             existing.value = data
-            existing.updatedAt = merged.updatedAt
+            existing.updatedAt = .touched(after: existing.updatedAt, now: merged.updatedAt)
         } else {
             context.insert(LocalDecision(key: shardKey, value: data, updatedAt: merged.updatedAt))
         }
@@ -614,7 +614,7 @@ final class PartnerAssetBindingStore: Sendable {
             } else if let encoded = PartnerAssetBindingShardCodec.encode(map),
                       let data = LibraryDecisions.encode(encoded) {
                 existing.value = data
-                existing.updatedAt = .now
+                existing.updatedAt = .touched(after: existing.updatedAt)
             }
         }
     }
@@ -628,7 +628,7 @@ final class PartnerAssetBindingStore: Sendable {
             guard let data = LibraryDecisions.encode(cleaned) else { return }
             if let existing {
                 existing.value = data
-                existing.updatedAt = .now
+                existing.updatedAt = .touched(after: existing.updatedAt)
             } else {
                 context.insert(LocalDecision(key: key, value: data, updatedAt: .now))
             }

@@ -388,7 +388,7 @@ final class PhoneDailyStore {
         let reaction: DailyReaction
         if let existing = existingReaction {
             existing.isLiked.toggle()
-            existing.changedAt = now
+            existing.changedAt = .edited(after: existing.changedAt, now: now)
             reaction = existing
         } else {
             let created = DailyReaction(dailyMomentID: momentID, accountID: MomentsAccount.localID, isLiked: true, changedAt: now)

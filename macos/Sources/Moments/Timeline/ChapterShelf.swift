@@ -952,7 +952,7 @@ final class ChapterShelf {
             return true
         }
         trip.overrideName = nextOverride
-        trip.updatedAt = now
+        trip.updatedAt = .edited(after: trip.updatedAt, now: now)
         trip.updatedBy = MomentsAccount.localID
         guard context.saveOrReport() else { return false }
         SharingController.current?.notePhoneSave(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])

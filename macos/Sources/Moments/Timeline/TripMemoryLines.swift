@@ -265,7 +265,7 @@ private struct DeletedCollectionMemory {
             createdAt: createdAt,
             sourceNoteID: sourceNoteID
         )
-        memory.updatedAt = updatedAt
+        memory.updatedAt = updatedAt // stamp: the deleted row comes back as it was
         return memory
     }
 }

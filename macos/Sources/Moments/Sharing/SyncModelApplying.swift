@@ -1417,7 +1417,7 @@ struct SyncModelApplier {
         guard let data = LibraryDecisions.encode(value) else { return }
         if let existing {
             existing.value = data
-            existing.updatedAt = updatedAt
+            existing.updatedAt = updatedAt // stamp: the received version's
         } else {
             context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
         }
@@ -1600,7 +1600,7 @@ enum ConflictRevisionStore {
         )
         memory.text = revision.text
         memory.sourceNoteID = SourceNotes.including(SyncMerger.source(ofRevisionReason: revision.reason), in: memory.sourceNoteID)
-        memory.updatedAt = now
+        memory.updatedAt = .edited(after: memory.updatedAt, now: now)
         return backup
     }
 
@@ -1626,7 +1626,7 @@ enum ConflictRevisionStore {
             now: now
         )
         note.text = revision.text
-        note.updatedAt = now
+        note.updatedAt = .edited(after: note.updatedAt, now: now)
         return backup
     }
 
@@ -1654,7 +1654,7 @@ enum ConflictRevisionStore {
         )
         note.text = revision.text
         note.sourceNoteID = SourceNotes.including(SyncMerger.source(ofRevisionReason: revision.reason), in: note.sourceNoteID)
-        note.updatedAt = now
+        note.updatedAt = .edited(after: note.updatedAt, now: now)
         return backup
     }
 
@@ -1681,7 +1681,7 @@ enum ConflictRevisionStore {
         )
         memory.text = revision.text
         memory.revision += 1
-        memory.updatedAt = now
+        memory.updatedAt = .edited(after: memory.updatedAt, now: now)
         memory.updatedBy = MomentsAccount.localID
         return backup
     }
