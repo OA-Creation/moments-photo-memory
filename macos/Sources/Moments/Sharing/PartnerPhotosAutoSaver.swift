@@ -130,10 +130,12 @@ final class PartnerPhotosWriteGuard: Sendable {
 
     private struct State {
         var writtenLocalIdentifiers: Set<String> = []
+        /// In memory, not on disk yet.
+        var unsaved: Set<String> = []
     }
 
     private let lock: OSAllocatedUnfairLock<State>
-    private let storageURL: URL?
+    private let file: GrowingListFile<[String], String>?
 
     nonisolated static var defaultStorageURL: URL? {
         #if DEBUG
@@ -149,42 +151,57 @@ final class PartnerPhotosWriteGuard: Sendable {
     }
 
     init(storageURL: URL? = nil) {
-        self.storageURL = storageURL
+        file = storageURL.map { GrowingListFile(listURL: $0, prepare: { SharedPreviewFiles.excludeFromBackup($0) }) }
         var initial = Set<String>()
-        if let storageURL,
-           let data = try? Data(contentsOf: storageURL),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            initial = Set(decoded.filter { !$0.isEmpty })
+        if let loaded = file?.load() {
+            initial = Set(((loaded.list ?? []) + loaded.changes).filter { !$0.isEmpty })
         }
         self.lock = OSAllocatedUnfairLock(initialState: State(writtenLocalIdentifiers: initial))
     }
 
-    /// Synchronously records a newly created `PHObjectPlaceholder.localIdentifier`
-    /// before `performChanges` completes.
+    /// Records newly created `PHObjectPlaceholder.localIdentifier`s. They are
+    /// on disk when this returns, so call it before `performChanges` completes.
     func register(_ localIdentifier: String) {
-        let trimmed = localIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let snapshot: [String]? = lock.withLock { state in
-            guard state.writtenLocalIdentifiers.insert(trimmed).inserted else { return nil }
-            return Array(state.writtenLocalIdentifiers).sorted()
-        }
-        if let snapshot { persist(snapshot) }
+        register(CollectionOfOne(localIdentifier))
     }
 
     func register(_ localIdentifiers: some Sequence<String>) {
-        let snapshot: [String]? = lock.withLock { state in
-            var changed = false
-            for raw in localIdentifiers {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                if state.writtenLocalIdentifiers.insert(trimmed).inserted {
-                    changed = true
-                }
+        let cleaned: [String] = localIdentifiers
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        lock.withLock { state in
+            for identifier in cleaned where state.writtenLocalIdentifiers.insert(identifier).inserted {
+                state.unsaved.insert(identifier)
             }
-            return changed ? Array(state.writtenLocalIdentifiers).sorted() : nil
         }
-        if let snapshot { persist(snapshot) }
+        saveChanges()
     }
+
+    /// Writes what is not on disk yet. False when the disk refused; the next
+    /// call tries again.
+    @discardableResult
+    func saveChanges() -> Bool {
+        guard let file else { return true }
+        do {
+            try file.save(
+                take: {
+                    lock.withLock { state -> [String] in
+                        defer { state.unsaved.removeAll() }
+                        return state.unsaved.sorted()
+                    }
+                },
+                putBack: { rows in lock.withLock { $0.unsaved.formUnion(rows) } },
+                whole: { lock.withLock { $0.writtenLocalIdentifiers.sorted() } }
+            )
+            return true
+        } catch {
+            MomentsLog.error(.sharing, "partner-write-guard-save-failed", error: error)
+            return false
+        }
+    }
+
+    /// Bytes written to disk by this instance, for tests that measure it.
+    var bytesWritten: Int { file?.bytesWritten ?? 0 }
 
     func contains(_ localIdentifier: String) -> Bool {
         guard !localIdentifier.isEmpty else { return false }
@@ -212,25 +229,8 @@ final class PartnerPhotosWriteGuard: Sendable {
 
     /// Test-only helper to clear entries in isolated instances.
     func clearForTesting() {
-        lock.withLock { $0.writtenLocalIdentifiers.removeAll() }
-        if let storageURL {
-            try? FileManager.default.removeItem(at: storageURL)
-        }
-    }
-
-    private func persist(_ sortedIdentifiers: [String]) {
-        guard let storageURL else { return }
-        let encoder = JSONEncoder()
-        guard let data = try? encoder.encode(sortedIdentifiers) else { return }
-        do {
-            let folder = storageURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            SharedPreviewFiles.excludeFromBackup(folder)
-            try data.write(to: storageURL, options: .atomic)
-            SharedPreviewFiles.excludeFromBackup(storageURL)
-        } catch {
-            MomentsLog.error(.sharing, "partner-write-guard-save-failed", error: error)
-        }
+        lock.withLock { $0 = State() }
+        file?.removeFiles()
     }
 }
 
@@ -256,6 +256,16 @@ final class PartnerAssetBindingStore: Sendable {
         var albumLocalIdentifier: String?
     }
 
+    /// Everything this device knows about one photo now, or, without a
+    /// `mediaID`, the album. What is missing is no longer known.
+    private struct LocalRow: Codable {
+        var mediaID: String?
+        var localID: String?
+        var pendingLocalID: String?
+        var awaitingSince: Date?
+        var albumLocalIdentifier: String?
+    }
+
     private struct State {
         var bindingsByMediaID: [String: PartnerAssetBinding] = [:]
         var cloudIDToMediaID: [String: String] = [:]
@@ -265,10 +275,13 @@ final class PartnerAssetBindingStore: Sendable {
         var awaitingICloudPhotosSince: [String: Date] = [:]
         var albumLocalIdentifier: String?
         var albumCloudIdentifier: String?
+        /// Photos whose row changed and is not on disk yet.
+        var unsavedMediaIDs: Set<String> = []
+        var albumIsUnsaved = false
     }
 
     private let lock: OSAllocatedUnfairLock<State>
-    private let localCacheURL: URL?
+    private let file: GrowingListFile<LocalDeviceCachePayload, LocalRow>?
 
     nonisolated static var defaultLocalCacheURL: URL? {
         #if DEBUG
@@ -284,11 +297,19 @@ final class PartnerAssetBindingStore: Sendable {
     }
 
     init(localCacheURL: URL? = nil) {
-        self.localCacheURL = localCacheURL
+        file = localCacheURL.map { GrowingListFile(listURL: $0, prepare: { SharedPreviewFiles.excludeFromBackup($0) }) }
         var state = State()
-        if let localCacheURL,
-           let data = try? Data(contentsOf: localCacheURL),
-           let payload = try? JSONDecoder().decode(LocalDeviceCachePayload.self, from: data) {
+        if let loaded = file?.load() {
+            var payload = loaded.list ?? LocalDeviceCachePayload()
+            for row in loaded.changes {
+                if let mediaID = row.mediaID {
+                    payload.localIDByMediaID[mediaID] = row.localID
+                    payload.pendingCloudIDPromotion[mediaID] = row.pendingLocalID
+                    payload.awaitingICloudPhotosSince[mediaID] = row.awaitingSince
+                } else {
+                    payload.albumLocalIdentifier = row.albumLocalIdentifier
+                }
+            }
             state.localIDByMediaID = payload.localIDByMediaID
             for (mediaID, localID) in payload.localIDByMediaID where !localID.isEmpty {
                 state.mediaIDByLocalID[localID] = mediaID
@@ -299,6 +320,64 @@ final class PartnerAssetBindingStore: Sendable {
         }
         self.lock = OSAllocatedUnfairLock(initialState: state)
     }
+
+    /// Writes the rows that are not on disk yet. False when the disk refused;
+    /// the next call tries again. The methods below that take `save: false`
+    /// leave this to their caller, who changes many photos at once.
+    @discardableResult
+    func saveChanges() -> Bool {
+        guard let file else { return true }
+        do {
+            try file.save(
+                take: {
+                    lock.withLock { state -> [LocalRow] in
+                        var rows: [LocalRow] = state.unsavedMediaIDs.map { mediaID in
+                            LocalRow(
+                                mediaID: mediaID,
+                                localID: state.localIDByMediaID[mediaID],
+                                pendingLocalID: state.pendingCloudIDPromotion[mediaID],
+                                awaitingSince: state.awaitingICloudPhotosSince[mediaID]
+                            )
+                        }
+                        if state.albumIsUnsaved {
+                            rows.append(LocalRow(albumLocalIdentifier: state.albumLocalIdentifier))
+                        }
+                        state.unsavedMediaIDs.removeAll()
+                        state.albumIsUnsaved = false
+                        return rows
+                    }
+                },
+                putBack: { rows in
+                    lock.withLock { state in
+                        for row in rows {
+                            if let mediaID = row.mediaID {
+                                state.unsavedMediaIDs.insert(mediaID)
+                            } else {
+                                state.albumIsUnsaved = true
+                            }
+                        }
+                    }
+                },
+                whole: {
+                    lock.withLock { state in
+                        LocalDeviceCachePayload(
+                            localIDByMediaID: state.localIDByMediaID,
+                            pendingCloudIDPromotion: state.pendingCloudIDPromotion,
+                            awaitingICloudPhotosSince: state.awaitingICloudPhotosSince,
+                            albumLocalIdentifier: state.albumLocalIdentifier
+                        )
+                    }
+                }
+            )
+            return true
+        } catch {
+            MomentsLog.error(.sharing, "partner-binding-local-cache-save-failed", error: error)
+            return false
+        }
+    }
+
+    /// Bytes written to disk by this instance, for tests that measure it.
+    var bytesWritten: Int { file?.bytesWritten ?? 0 }
 
     // MARK: O(1) Lookups
 
@@ -360,11 +439,13 @@ final class PartnerAssetBindingStore: Sendable {
     }
 
     func setAlbumLocalIdentifier(_ localID: String?) {
-        let payload = lock.withLock { state -> LocalDeviceCachePayload in
-            state.albumLocalIdentifier = localID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return Self.snapshotPayload(state)
+        let cleaned = localID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.withLock { state in
+            guard state.albumLocalIdentifier != cleaned else { return }
+            state.albumLocalIdentifier = cleaned
+            state.albumIsUnsaved = true
         }
-        persistLocalCache(payload)
+        saveChanges()
     }
 
     func albumCloudIdentifier() -> String? {
@@ -387,22 +468,21 @@ final class PartnerAssetBindingStore: Sendable {
         }
     }
 
-    func markAwaitingICloudPhotos(mediaID: String, at date: Date = .now) {
-        let payload = lock.withLock { state -> LocalDeviceCachePayload in
-            if state.awaitingICloudPhotosSince[mediaID] == nil {
-                state.awaitingICloudPhotosSince[mediaID] = date
-            }
-            return Self.snapshotPayload(state)
+    func markAwaitingICloudPhotos(mediaID: String, at date: Date = .now, save: Bool = true) {
+        lock.withLock { state in
+            guard state.awaitingICloudPhotosSince[mediaID] == nil else { return }
+            state.awaitingICloudPhotosSince[mediaID] = date
+            state.unsavedMediaIDs.insert(mediaID)
         }
-        persistLocalCache(payload)
+        if save { saveChanges() }
     }
 
     func clearAwaitingICloudPhotos(mediaID: String) {
-        let payload = lock.withLock { state -> LocalDeviceCachePayload? in
-            guard state.awaitingICloudPhotosSince.removeValue(forKey: mediaID) != nil else { return nil }
-            return Self.snapshotPayload(state)
+        lock.withLock { state in
+            guard state.awaitingICloudPhotosSince.removeValue(forKey: mediaID) != nil else { return }
+            state.unsavedMediaIDs.insert(mediaID)
         }
-        if let payload { persistLocalCache(payload) }
+        saveChanges()
     }
 
     func awaitingICloudMediaIDs(now: Date = .now) -> [String] {
@@ -417,30 +497,31 @@ final class PartnerAssetBindingStore: Sendable {
         lock.withLock { $0.pendingCloudIDPromotion }
     }
 
-    func markPendingCloudIDPromotion(mediaID: String, localIdentifier: String) {
-        let payload = lock.withLock { state -> LocalDeviceCachePayload in
+    func markPendingCloudIDPromotion(mediaID: String, localIdentifier: String, save: Bool = true) {
+        lock.withLock { state in
+            guard state.pendingCloudIDPromotion[mediaID] != localIdentifier else { return }
             state.pendingCloudIDPromotion[mediaID] = localIdentifier
-            return Self.snapshotPayload(state)
+            state.unsavedMediaIDs.insert(mediaID)
         }
-        persistLocalCache(payload)
+        if save { saveChanges() }
     }
 
-    func clearPendingCloudIDPromotion(mediaID: String) {
-        let payload = lock.withLock { state -> LocalDeviceCachePayload? in
-            guard state.pendingCloudIDPromotion.removeValue(forKey: mediaID) != nil else { return nil }
-            return Self.snapshotPayload(state)
+    func clearPendingCloudIDPromotion(mediaID: String, save: Bool = true) {
+        lock.withLock { state in
+            guard state.pendingCloudIDPromotion.removeValue(forKey: mediaID) != nil else { return }
+            state.unsavedMediaIDs.insert(mediaID)
         }
-        if let payload { persistLocalCache(payload) }
+        if save { saveChanges() }
     }
 
     // MARK: Local & Synced Binding Updates
 
-    func setLocalIdentifier(_ localID: String?, forMediaID mediaID: String) {
+    func setLocalIdentifier(_ localID: String?, forMediaID mediaID: String, save: Bool = true) {
         let cleaned = localID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = lock.withLock { state -> LocalDeviceCachePayload in
-            if let old = state.localIDByMediaID[mediaID] {
-                state.mediaIDByLocalID.removeValue(forKey: old)
-            }
+        lock.withLock { state in
+            let old = state.localIDByMediaID[mediaID]
+            let wasAwaiting = state.awaitingICloudPhotosSince[mediaID] != nil
+            if let old { state.mediaIDByLocalID.removeValue(forKey: old) }
             if let cleaned, !cleaned.isEmpty {
                 state.localIDByMediaID[mediaID] = cleaned
                 state.mediaIDByLocalID[cleaned] = mediaID
@@ -448,9 +529,11 @@ final class PartnerAssetBindingStore: Sendable {
             } else {
                 state.localIDByMediaID.removeValue(forKey: mediaID)
             }
-            return Self.snapshotPayload(state)
+            guard state.localIDByMediaID[mediaID] != old
+                || wasAwaiting != (state.awaitingICloudPhotosSince[mediaID] != nil) else { return }
+            state.unsavedMediaIDs.insert(mediaID)
         }
-        persistLocalCache(payload)
+        if save { saveChanges() }
     }
 
     /// Merges synced `.own` shard entries into the in-memory index.
@@ -502,54 +585,55 @@ final class PartnerAssetBindingStore: Sendable {
         _ binding: PartnerAssetBinding,
         localIdentifier: String?,
         writeGuard: PartnerPhotosWriteGuard = .shared,
-        in context: ModelContext? = nil
+        in context: ModelContext? = nil,
+        save: Bool = true
     ) throws {
+        defer { if save { saveChanges() } }
         if binding.origin == .savedByMoments, let localIdentifier, !localIdentifier.isEmpty {
             writeGuard.register(localIdentifier)
         }
         ingestSyncedBindings([binding.mediaID: binding])
         if let localIdentifier, !localIdentifier.isEmpty {
-            setLocalIdentifier(localIdentifier, forMediaID: binding.mediaID)
+            setLocalIdentifier(localIdentifier, forMediaID: binding.mediaID, save: false)
         }
         if !binding.cloudIdentifier.isEmpty {
-            clearPendingCloudIDPromotion(mediaID: binding.mediaID)
+            clearPendingCloudIDPromotion(mediaID: binding.mediaID, save: false)
             if let context {
                 try Self.upsertSyncedBinding(binding, in: context)
             } else {
                 Self.upsertSyncedBindingInLibraryDecisions(binding)
             }
         } else if let localIdentifier, !localIdentifier.isEmpty {
-            markPendingCloudIDPromotion(mediaID: binding.mediaID, localIdentifier: localIdentifier)
+            markPendingCloudIDPromotion(mediaID: binding.mediaID, localIdentifier: localIdentifier, save: false)
         }
     }
 
     func evictInMemory(mediaIDs: Set<String>) {
         guard !mediaIDs.isEmpty else { return }
-        let payload = lock.withLock { state -> LocalDeviceCachePayload in
+        lock.withLock { state in
             for mediaID in mediaIDs {
                 if let existing = state.bindingsByMediaID.removeValue(forKey: mediaID),
                    !existing.cloudIdentifier.isEmpty,
                    state.cloudIDToMediaID[existing.cloudIdentifier] == mediaID {
                     state.cloudIDToMediaID.removeValue(forKey: existing.cloudIdentifier)
                 }
-                if let localID = state.localIDByMediaID.removeValue(forKey: mediaID) {
-                    state.mediaIDByLocalID.removeValue(forKey: localID)
+                let localID = state.localIDByMediaID.removeValue(forKey: mediaID)
+                if let localID { state.mediaIDByLocalID.removeValue(forKey: localID) }
+                let pending = state.pendingCloudIDPromotion.removeValue(forKey: mediaID)
+                let awaiting = state.awaitingICloudPhotosSince.removeValue(forKey: mediaID)
+                if localID != nil || pending != nil || awaiting != nil {
+                    state.unsavedMediaIDs.insert(mediaID)
                 }
-                state.pendingCloudIDPromotion.removeValue(forKey: mediaID)
-                state.awaitingICloudPhotosSince.removeValue(forKey: mediaID)
             }
-            return Self.snapshotPayload(state)
         }
-        persistLocalCache(payload)
+        saveChanges()
     }
 
     func clearForTesting() {
         lock.withLock { state in
             state = State()
         }
-        if let localCacheURL {
-            try? FileManager.default.removeItem(at: localCacheURL)
-        }
+        file?.removeFiles()
     }
 
     // MARK: SwiftData LocalDecision Shard Helpers
@@ -634,29 +718,6 @@ final class PartnerAssetBindingStore: Sendable {
             }
         } else {
             LibraryDecisions.shared.set(cleaned, forKey: key)
-        }
-    }
-
-    private static func snapshotPayload(_ state: State) -> LocalDeviceCachePayload {
-        LocalDeviceCachePayload(
-            localIDByMediaID: state.localIDByMediaID,
-            pendingCloudIDPromotion: state.pendingCloudIDPromotion,
-            awaitingICloudPhotosSince: state.awaitingICloudPhotosSince,
-            albumLocalIdentifier: state.albumLocalIdentifier
-        )
-    }
-
-    private func persistLocalCache(_ payload: LocalDeviceCachePayload) {
-        guard let localCacheURL else { return }
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        do {
-            let folder = localCacheURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            SharedPreviewFiles.excludeFromBackup(folder)
-            try data.write(to: localCacheURL, options: .atomic)
-            SharedPreviewFiles.excludeFromBackup(localCacheURL)
-        } catch {
-            MomentsLog.error(.sharing, "partner-binding-local-cache-save-failed", error: error)
         }
     }
 }
@@ -1599,15 +1660,16 @@ struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
                 }
                 if let placeholder = request.placeholderForCreatedAsset {
                     let localID = placeholder.localIdentifier
-                    // Synchronously register BEFORE performChanges returns so
-                    // PHPhotoLibraryChangeObserver never echo-reimports it.
-                    writeGuard.register(localID)
                     written.withLock { $0[payload.mediaID] = localID }
                     placeholders.append(placeholder)
                 }
             }
             if !placeholders.isEmpty {
                 albumRequest?.addAssets(placeholders as NSArray)
+                // On disk BEFORE the change block ends, and so before Photos
+                // has the pictures: the observer never echo-reimports them,
+                // not even after a crash.
+                writeGuard.register(placeholders.map(\.localIdentifier))
             }
         }
         return written.withLock { $0 }
@@ -1945,21 +2007,22 @@ actor PartnerPhotosAutoSaver {
         var newlyBoundMediaIDs: Set<String> = []
         if !cloudIDLookup.isEmpty {
             let resolvedMap = await libraryClient.localIdentifiers(forCloudIdentifiers: Array(cloudIDLookup.values))
+            writeGuard.register(cloudIDLookup.compactMap { mediaID, cloudID -> String? in
+                bindingStore.binding(for: mediaID)?.origin == .savedByMoments ? resolvedMap[cloudID] : nil
+            })
             for (mediaID, cloudID) in cloudIDLookup {
                 if let localID = resolvedMap[cloudID], !localID.isEmpty {
-                    bindingStore.setLocalIdentifier(localID, forMediaID: mediaID)
-                    if let synced = bindingStore.binding(for: mediaID), synced.origin == .savedByMoments {
-                        writeGuard.register(localID)
-                    }
+                    bindingStore.setLocalIdentifier(localID, forMediaID: mediaID, save: false)
                     newlyBoundMediaIDs.insert(mediaID)
                     summary.claimedFromCloudID += 1
                 } else {
                     // Enter / maintain awaitingICloudPhotos grace window —
                     // never duplicate-write while iCloud Photos catches up!
-                    bindingStore.markAwaitingICloudPhotos(mediaID: mediaID, at: now())
+                    bindingStore.markAwaitingICloudPhotos(mediaID: mediaID, at: now(), save: false)
                     summary.awaitingICloudPhotos += 1
                 }
             }
+            bindingStore.saveChanges()
         }
 
         // Filter out items that have no saveable payload yet (e.g. a video with
@@ -2032,6 +2095,12 @@ actor PartnerPhotosAutoSaver {
         for batchStart in stride(from: 0, to: actionable.count, by: Self.historicalBatchSize) {
             if Task.isCancelled {
                 summary.wasCancelled = true
+                break
+            }
+            // While the disk refuses the lists, a crash would forget which
+            // photos are in Apple Photos already: save no more until it works.
+            guard writeGuard.saveChanges(), bindingStore.saveChanges() else {
+                summary.hadWriteFailure = true
                 break
             }
             if isHistoricalBackfill && !forceImmediate && batchStart > 0 {
@@ -2160,6 +2229,13 @@ actor PartnerPhotosAutoSaver {
                         albumLocalIdentifier: albumID,
                         writeGuard: writeGuard
                     )
+                    // Before anything else is asked of Photos: after a crash
+                    // from here on, these photos are known to be saved.
+                    for (mediaID, localID) in writtenMap where !localID.isEmpty {
+                        bindingStore.setLocalIdentifier(localID, forMediaID: mediaID, save: false)
+                        bindingStore.markPendingCloudIDPromotion(mediaID: mediaID, localIdentifier: localID, save: false)
+                    }
+                    bindingStore.saveChanges()
                     let localIDs = Array(writtenMap.values)
                     let cloudIDs = await libraryClient.cloudIdentifiers(forLocalIdentifiers: localIDs)
                     for payload in toWrite {
@@ -2173,10 +2249,13 @@ actor PartnerPhotosAutoSaver {
                             assetRevision: payload.assetRevision,
                             updatedAt: now()
                         )
-                        try? bindingStore.recordBinding(binding, localIdentifier: localID, writeGuard: writeGuard, in: context)
+                        try? bindingStore.recordBinding(
+                            binding, localIdentifier: localID, writeGuard: writeGuard, in: context, save: false
+                        )
                         newlyBoundMediaIDs.insert(payload.mediaID)
                         summary.savedNew += 1
                     }
+                    bindingStore.saveChanges()
                 } catch {
                     summary.hadWriteFailure = true
                     MomentsLog.error(.sharing, "partner-photos-write-batch-failed", error: error)
@@ -2242,8 +2321,9 @@ actor PartnerPhotosAutoSaver {
                 assetRevision: existing?.assetRevision ?? 1,
                 updatedAt: now()
             )
-            try? bindingStore.recordBinding(promoted, localIdentifier: localID, writeGuard: writeGuard, in: context)
+            try? bindingStore.recordBinding(promoted, localIdentifier: localID, writeGuard: writeGuard, in: context, save: false)
         }
+        bindingStore.saveChanges()
     }
 
     /// Processes either only `pendingFreshMediaIDs` (incremental fast path) or
