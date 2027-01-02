@@ -718,8 +718,11 @@ final class PhotoNoteService {
             Task { @MainActor [weak self] in self?.setupWorks() }
         })
         // By hand, by Photos, by an import: every way back is a save.
-        observers.append(NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.sendWordsPutBack() }
+        // A save in the background never waits for the main thread here.
+        let photo = String(describing: MediaItem.self)
+        observers.append(SyncSaveFilter.observeSaves { [weak self] (changes: SyncLocalChanges, _: ObjectIdentifier?) in
+            guard !changes.isKnown || changes.saved.contains(where: { $0.entityName == photo }) else { return }
+            self?.sendWordsPutBack()
         })
         if watchingNetwork { watchNetwork() }
         if let seconds {

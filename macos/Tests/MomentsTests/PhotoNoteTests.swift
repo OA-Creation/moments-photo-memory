@@ -1480,6 +1480,25 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(note.status, .nothingFound)
     }
 
+    /// The notes hear of every save, and a save in the background (an import,
+    /// a sync) must not wait for the main thread because of that.
+    func testABackgroundSaveEndsWhileTheMainThreadIsHeld() throws {
+        let context = try makeContext()
+        let service = try startedService(ScriptedOrganizer(.success(NoteOrganizerResult())), context: context)
+        let container: ModelContainer = context.container
+        let saved = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let background = ModelContext(container)
+            background.insert(MediaItem(id: "elsewhere", captureDate: Date(timeIntervalSince1970: 1_700_000_000)))
+            try? background.save()
+            saved.signal()
+        }
+        withExtendedLifetime(service) {
+            XCTAssertEqual(saved.wait(timeout: .now() + 10), .success, "a background save waited for the main thread")
+        }
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "elsewhere" })), 1)
+    }
+
     /// Kept notes don't go by themselves on a personal plan; words held back
     /// only because the photo was deleted do, once it is put back.
     func testWordsHeldBackOnAPersonalPlanGoOnceThePhotoIsPutBack() async throws {
