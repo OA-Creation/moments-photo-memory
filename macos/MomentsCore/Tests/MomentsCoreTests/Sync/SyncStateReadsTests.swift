@@ -109,6 +109,27 @@ final class SyncStateReadsTests: XCTestCase {
         XCTAssertEqual(Set(state.bases(missingFrom: present).map(\.key)), [readable.key, damaged.key])
     }
 
+    /// What a file held that couldn't be read while the index was built is
+    /// reported too once it can be read.
+    func testAListingFindsWhatTheIndexLacks() throws {
+        for scaleEnabled in [true, false] {
+            let folder: URL = SyncFixtures.temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let (records, _) = try library(in: folder)
+            let file: URL = shardFile(records[2].key, in: folder)
+            let intact: Data = try Data(contentsOf: file)
+            try Data("damaged".utf8).write(to: file)
+            let state = try SyncStateStore(folder: folder, scaleEnabled: scaleEnabled, maxResidentShards: 16)
+            XCTAssertNotNil(state.baseComparableDigest(for: records[0].key))
+            XCTAssertNil(state.baseComparableDigest(for: records[2].key))
+            try intact.write(to: file)
+            let gone: Set<SyncRecordKey> = [records[2].key]
+            let present: Set<String> = Set(records.map(name)).subtracting([name(records[2])])
+            XCTAssertEqual(Set(state.bases(missingFrom: present).map(\.key)), gone, "scale \(scaleEnabled)")
+            XCTAssertEqual(state.bases(missingFrom: []).count, records.count, "each once")
+        }
+    }
+
     /// A file that couldn't be read while the index was built, and can be now.
     func testCatchingUpSendsNothingUnchangedAfterAFileWasUnreadableOnce() throws {
         let folder: URL = SyncFixtures.temporaryFolder()

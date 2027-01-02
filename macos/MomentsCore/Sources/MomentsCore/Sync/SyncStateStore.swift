@@ -986,7 +986,13 @@ public final class SyncStateStore {
     /// Only the missing ones are read. One that can't be read is left out:
     /// without it nothing tells whose words would go.
     public func bases(missingFrom present: Set<String>) -> [(key: SyncRecordKey, recordName: String)] {
-        let missing: [SyncRecordKey] = ensureBaseIndex().compactMap { present.contains($1.recordName) ? nil : $0 }
+        let index: [SyncRecordKey: BaseMeta] = ensureBaseIndex()
+        var missing: [SyncRecordKey] = index.compactMap { present.contains($1.recordName) ? nil : $0 }
+        for number in shardsNotIndexed {
+            for entry in shard(number).values where index[entry.record.key] == nil && !present.contains(entry.recordName) {
+                missing.append(entry.record.key)
+            }
+        }
         return Self.bucketedByShard(missing, key: { $0 }).compactMap { key in
             baseEntry(for: key).map { (key: key, recordName: $0.recordName) }
         }
