@@ -2718,7 +2718,9 @@ public final class SyncCoordinator {
             // At worst something deleted here comes back. Counted as taken
             // from the zone, or it would leave the zone as deleted here.
             let deleted = deletedHereSinceRestore()
-            takenOutByTheZone = Set(state.allBaseKeys().filter { local.record(for: $0) == nil && !deleted.contains($0) })
+            // What the zone took out may have no server version left.
+            let known = Set(state.allBaseKeys()).union(restoredKeys ?? state.loadRestoredKeys() ?? [])
+            takenOutByTheZone = known.filter { local.record(for: $0) == nil && !deleted.contains($0) }
         }
         return takenOutByTheZone ?? loaded
     }

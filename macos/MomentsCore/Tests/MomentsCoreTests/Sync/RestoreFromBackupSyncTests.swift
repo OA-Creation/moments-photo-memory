@@ -2756,9 +2756,11 @@ final class RestoreFromBackupSyncTests: XCTestCase {
     /// Nor does it leave the zone when his Mac cannot read what it noted.
     func testATagSheTakesOffAndPutsBackStaysWhenTheListCannotBeRead() throws {
         try tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: true)
+        setUp()
+        try tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: true, allSaved: true)
     }
 
-    private func tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: Bool) throws {
+    private func tagStaysWhenHisMacQuitsBeforeTheRestIsSaved(damaged: Bool, allSaved: Bool = false) throws {
         let key = SyncRecordKey(.mediaTag, "m1:tg")
         let (owner, partner) = try shareThenBackUp(ownerRecords: [
             SyncFixtures.tag("tg", name: "Synthetic tag"),
@@ -2777,9 +2779,10 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try partnerSyncs(partner.device)
         fetch(mac, until: { mac.local.record(for: key) == nil })
         try mac.coordinator.saveWhatTheZoneTookOut()
+        if allSaved { try mac.coordinator.flush() }
         if damaged { try Data("{".utf8).write(to: mac.folder.appendingPathComponent("taken-out.json")) }
         let again: SimulatedDevice = try relaunched(mac, records: Array(mac.local.records.values))
-        XCTAssertNotNil(again.coordinator.state.baseEntry(for: key), "the server versions were not saved")
+        XCTAssertEqual(again.coordinator.state.hasBase(for: key), !allSaved, "whether the server versions were saved")
 
         partner.device.edit(stamped(SyncFixtures.mediaTag(media: "m1", tag: "tg"), at: 1_200))
         try partnerSyncs(partner.device)
