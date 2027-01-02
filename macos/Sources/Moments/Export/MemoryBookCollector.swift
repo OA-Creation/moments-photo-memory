@@ -405,15 +405,91 @@ enum MemoryBookCollector {
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .map { MemoryBookPlaceNote(placeName: $0.placeName, text: $0.text, isOwn: AuthorNames.isLocal($0.authorAccountID)) }
 
-        return MemoryArchive.Input(
+        var input = MemoryArchive.Input(
             chapters: Array(chapters.values),
             photos: photos.values.sorted { MemoryArchive.photoComesFirst($0.photo, $1.photo) },
             dayMemories: dayMemories.map { MemoryArchive.DayMemories(dayKey: $0.key, date: date(fromKey: $0.key), memories: $0.value) },
             placeNotes: placeNotes
         )
+        try addOwnWordsWithoutPhoto(to: &input, context: context, voiceMemoriesEnabled: voiceMemoriesEnabled)
+        return input
+    }
+
+    /// This person's own words whose photo or chapter is no longer in the
+    /// library, so that no page shows them, for "Save Memories as Text" on
+    /// both devices. They are in no chapter and have no date. Words already in
+    /// the file are not repeated, and the other person's are left out. A photo
+    /// in Recently Deleted is not gone: its words stay out like the photo.
+    static func addOwnWordsWithoutPhoto(
+        to input: inout MemoryArchive.Input,
+        context: ModelContext,
+        voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
+    ) throws {
+        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let unlinked: [Memory] = memories.filter { $0.mediaItem == nil }
+        let notes: [PhotoNote] = try context.fetch(FetchDescriptor<PhotoNote>())
+        let voices: [VoiceMemory] = voiceMemoriesEnabled ? try context.fetch(FetchDescriptor<VoiceMemory>()) : []
+        var mediaIDs = Set<String>(unlinked.compactMap(\.mediaID))
+        mediaIDs.formUnion(notes.map(\.mediaID))
+        mediaIDs.formUnion(voices.map(\.mediaID))
+        let here: Set<String> = try mediaIDsInLibrary(Array(mediaIDs), context: context)
+
+        // It takes only own words, and puts replies under their memory.
+        var words = WordsKeptOnLeaving(photos: [], trips: [], names: PrivateChapterNameLedger())
+        var shownMemoryIDs = Set<String>(memories.map(\.id))
+        for memory in unlinked {
+            guard let mediaID = memory.mediaID, !here.contains(mediaID) else { continue }
+            words.add(memory)
+            shownMemoryIDs.remove(memory.id)
+        }
+        for comment in try context.fetch(FetchDescriptor<Comment>()) where !shownMemoryIDs.contains(comment.memoryID) {
+            words.add(comment)
+        }
+        for note in notes where !here.contains(note.mediaID) { words.add(note) }
+        for voice in voices where !here.contains(voice.mediaID) { words.add(voice, sound: nil) }
+
+        func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let found: [MemoryArchive.Photo] = words.archive.photos.sorted { MemoryArchive.photoComesFirst($0.photo, $1.photo) }
+        let inFile: [MemoryBookMemory] = input.photos.flatMap(\.photo.memories).filter(\.isOwn)
+        // One with replies always stays, so that they keep what they answer.
+        let answered: [MemoryBookMemory] = found.flatMap(\.photo.memories).filter { !$0.comments.isEmpty }
+        let linesInFile: [MemoryBookNote] = (input.chapters.flatMap(\.memories) + input.dayMemories.flatMap(\.memories)).filter(\.isOwn)
+        var written = Set<String>((inFile + answered).map { trimmed($0.text) })
+        written.formUnion(linesInFile.map { trimmed($0.text) })
+        for var entry in found {
+            entry.photo.memories = entry.photo.memories.filter { (memory: MemoryBookMemory) -> Bool in
+                !memory.comments.isEmpty || written.insert(trimmed(memory.text)).inserted
+            }
+            if !entry.photo.memories.isEmpty { input.photos.append(entry) }
+        }
+
+        // A line about a chapter that is gone, or that the file doesn't have as
+        // it has no photos left (iPhone). Lines about a photo are drafts that
+        // the iPhone's Recent page still shows.
+        let chapterIDs = Set<String>(input.chapters.map(\.id))
+        let lines: [MemoryBookNote] = try context.fetch(FetchDescriptor<CollectionMemory>())
+            .filter { $0.scope == .trip && !chapterIDs.contains($0.scopeKey) && AuthorNames.isLocal($0.authorAccountID) }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+            .filter { !trimmed($0.text).isEmpty && written.insert(trimmed($0.text)).inserted }
+            .map { MemoryBookNote(text: $0.text, isOwn: true) }
+        if !lines.isEmpty {
+            input.dayMemories.append(MemoryArchive.DayMemories(dayKey: MemoryArchive.DayMemories.noDay, memories: lines))
+        }
     }
 
     // MARK: Pieces
+
+    /// Which of `ids` have a photo here, one in Recently Deleted included.
+    private static func mediaIDsInLibrary(_ ids: [String], context: ModelContext) throws -> Set<String> {
+        var result = Set<String>()
+        for start in stride(from: 0, to: ids.count, by: 400) {
+            let chunk = Array(ids[start..<min(ids.count, start + 400)])
+            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
+            descriptor.propertiesToFetch = [\.id]
+            result.formUnion(try context.fetch(descriptor).map(\.id))
+        }
+        return result
+    }
 
     static func source(for item: MediaItem) -> MemoryBookImages.Source {
         let ratio = item.width > 0 && item.height > 0 ? Double(item.width) / Double(item.height) : nil

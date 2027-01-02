@@ -202,6 +202,44 @@ final class PhoneSettings2C1Tests: XCTestCase {
         XCTAssertTrue(markdown.contains("Bo"))
     }
 
+    /// As on the Mac; here with no photo left at all.
+    func testMemoryArchiveHasOwnWordsWhosePhotoIsGone() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let store = LibraryStore()
+        store.start(context: context)
+        let me: String = MomentsAccount.localID
+        let partner = "partner-account"
+        let rows: [any PersistentModel] = [
+            Memory(id: "m-gone", text: "Own early words", authorAccountID: me, mediaID: "p-gone"),
+            Comment(id: "c-gone", memoryID: "m-gone", text: "Own early reply", authorAccountID: me),
+            Comment(id: "c-left", memoryID: "m-left", text: "Own reply to what left", authorAccountID: me),
+            Comment(id: "c-theirs", memoryID: "m-gone", text: "SECRET reply", authorAccountID: partner),
+            Memory(id: "m-theirs", text: "SECRET words", author: .partner, authorAccountID: partner, mediaID: "p-gone-2"),
+            CollectionMemory(id: "cm-gone", scope: .trip, scopeKey: "t-gone", text: "Own early chapter line", authorAccountID: me),
+            // Its photos are gone for good, so no page has this chapter.
+            Trip(id: "t-empty", name: "Empty"),
+            CollectionMemory(id: "cm-empty", scope: .trip, scopeKey: "t-empty", text: "Own early line of an empty chapter", authorAccountID: me),
+            // Still on the Recent page.
+            CollectionMemory(id: "cm-draft", scope: .photo, scopeKey: CrossDeviceSyncKeys.recentDraftPrefix + "cloud-1", text: "SECRET draft", authorAccountID: me)
+        ]
+        rows.forEach { context.insert($0) }
+        try context.save()
+
+        let markdown = PhoneMemoryArchiveBuilder.renderMarkdown(
+            shelf: ChapterShelf(store: store),
+            actions: PhoneActions(store: store, context: context, notes: PhotoNoteService(makeOrganizers: { [] })),
+            people: nil,
+            myName: "Ada",
+            partnerName: "Bo"
+        )
+        for words in ["words", "reply", "chapter line", "line of an empty chapter"] {
+            XCTAssertEqual(markdown.components(separatedBy: "Own early " + words).count, 2, "\(words) is not there once in:\n\(markdown)")
+        }
+        XCTAssertTrue(markdown.contains("Own reply to what left"), markdown)
+        XCTAssertFalse(markdown.contains("SECRET"), markdown)
+    }
+
     func testSettingsAndPushedSubpagesHostCleanly() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let store = LibraryStore()

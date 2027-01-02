@@ -353,6 +353,23 @@ final class MemoryBookTests: XCTestCase {
         XCTAssertTrue(days.allSatisfy { $0.number == nil }, "the archive names days by date")
     }
 
+    func testNotesWithoutADayStandWithTheUndatedPhotos() {
+        var input = archiveInput()
+        input.dayMemories.append(MemoryArchive.DayMemories(dayKey: "", memories: [MemoryBookNote(text: "Of a chapter that is gone.", isOwn: true)]))
+        for order in MemoryArchive.Order.allCases {
+            let days = MemoryArchive.sections(input, order: order).last?.days ?? []
+            XCTAssertEqual(days.filter { $0.date == nil }.count, 1)
+            XCTAssertNil(days.last?.dayKey)
+            XCTAssertEqual(days.last?.memories.map(\.text), ["Of a chapter that is gone."])
+            XCTAssertEqual(days.last?.photos.map(\.id), ["d"])
+        }
+        // Also with no undated photo beside it.
+        let alone = MemoryArchive.Input(dayMemories: Array(input.dayMemories.suffix(1)))
+        for order in MemoryArchive.Order.allCases {
+            XCTAssertEqual(MemoryArchive.sections(alone, order: order).first?.days.map(\.dayKey), [nil])
+        }
+    }
+
     func testArchiveMarkdownReadsInOrder() {
         let strings = MemoryArchive.Strings(book: Self.strings, title: "Our memories", subtitle: "Ada and Bo · exported", notInAChapter: "Memories not in a chapter", placeNotes: "Place notes")
         let text = MemoryArchive.markdown(archiveInput(), order: .byChapter, strings: strings)
