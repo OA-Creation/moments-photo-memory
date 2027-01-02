@@ -131,6 +131,39 @@ final class WordsKeptOnLeavingTests: XCTestCase {
         XCTAssertTrue(try photoIDs().isEmpty)
     }
 
+    func testOwnWordsInASmallGroupAreInTheFileBeforeTheGroupGoes() throws {
+        let context: ModelContext = container.mainContext
+        let draft: Data = try XCTUnwrap(LibraryDecisions.encode("Own half reply"))
+        let rows: [any PersistentModel] = [
+            DailyCircle(id: "g1", name: "Hiking friends"),
+            DailyMoment(id: "d1", circleID: "g1", createdAt: t0, remarkText: "Own post"),
+            DailyMoment(id: "d2", circleID: "g1", authorAccountID: partner, createdAt: t0, remarkText: "SECRET post"),
+            DailyMoment(id: "d3", circleID: "g2", createdAt: t0, remarkText: "SECRET other group"),
+            DailyReply(id: "r1", dailyMomentID: "d2", text: "Own reply", createdAt: t0),
+            DailyReply(id: "r2", dailyMomentID: "d1", authorAccountID: partner, text: "SECRET reply", createdAt: t0),
+            LocalDecision(key: DailyReplyDraftKeeper.key(momentID: "d2"), value: draft)
+        ]
+        rows.forEach { context.insert($0) }
+        try context.save()
+
+        // Without the file nothing goes.
+        try Data().write(to: kept)
+        XCTAssertThrowsError(try CircleSharingManager.purgeLocalCircleData(circleID: "g1", in: container, previews: nil, keptWordsFolder: kept))
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<DailyMoment>()), 3)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<DailyCircle>()), 1)
+        try FileManager.default.removeItem(at: kept)
+
+        for left in [2, 0] {
+            XCTAssertEqual(try CircleSharingManager.purgeLocalCircleData(circleID: "g1", in: container, previews: nil, keptWordsFolder: kept), left)
+        }
+        let text: String = try onlyFile()
+        for words in ["Hiking friends", "Own post", "Own reply", "Own half reply"] {
+            XCTAssertTrue(text.contains(words), "\(words) is missing in:\n\(text)")
+        }
+        XCTAssertFalse(text.contains("SECRET"), text)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).map(\.id), ["d3"])
+    }
+
     func testEndingTwiceAndJoiningAgainNeverTouchTheFirstFile() throws {
         try addReceivedPhoto(words: "First words")
         try remove()

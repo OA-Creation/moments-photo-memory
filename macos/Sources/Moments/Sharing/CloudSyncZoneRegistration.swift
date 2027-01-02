@@ -61,6 +61,26 @@ enum ZoneSlotKind: Hashable, Sendable {
 }
 
 extension CloudSyncEngine {
+    /// Whether a small group's zone may be sent to. One that is read from the
+    /// start (``SyncStateStore/isRebuildingEmptyLibrary``) has to be here in
+    /// full first, with the group itself. Only the group's owner may go on
+    /// without the group's record in the zone: it is still to be sent then.
+    func finishCircleCatchUp(_ slot: ZoneSlot, circleID: String) throws -> Bool {
+        // What was read before the zone went away says nothing about now.
+        guard !slot.circleEnded else { return false }
+        guard slot.state.isCatchingUpAfterRestore else { return true }
+        guard slot.coordinator.zoneIsComplete, slot.coordinator.hasLocalCircle(id: circleID),
+              scope == .privateDatabase || slot.state.hasBase(for: SyncRecordKey(.circleMeta, circleID))
+        else { return false }
+        try saveLibrary()
+        try slot.coordinator.flush(force: true)
+        try slot.state.finishCatchingUpAfterRestore()
+        slot.status.catchingUp = false
+        slot.announcesArrivals = true
+        publish(slot: slot)
+        return true
+    }
+
     struct ZoneRegistration: Sendable {
         let space: SyncSpace
         let explicitKind: ZoneSlotKind?

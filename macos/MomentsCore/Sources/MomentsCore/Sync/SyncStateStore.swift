@@ -377,6 +377,18 @@ public final class SyncStateStore {
         }
     }
 
+    /// For an engine whose zone holds what this device's library does not,
+    /// such as a small group found in iCloud on a new device: it reads the
+    /// whole zone before it sends anything (``isRebuildingEmptyLibrary``),
+    /// and never creates the zone. Progress left in `folder` is forgotten.
+    public static func readWholeZoneFirst(
+        in folder: URL, now: Date = Date(), fileManager: FileManager = .default
+    ) throws {
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try writeMark(RestoreMark(restoredAt: now, forgotten: false, rebuildingEmptyLibrary: true), in: folder)
+        try finishForgetting(in: folder, fileManager: fileManager)
+    }
+
     private static let progressFiles: Set<String> = [
         "bases", "names", "names.json", "pending.json", "devices.json", "orphans.json",
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
@@ -1256,6 +1268,24 @@ public final class SyncStateStore {
     /// Forget everything this account synced. Local photos and memories are
     /// not touched; they live in the app's own store.
     public func reset() throws {
+        forgetWhatIsInMemory()
+        restoreStage = RestoreStage.none
+        if fileManager.fileExists(atPath: folder.path) {
+            try fileManager.removeItem(at: folder)
+        }
+        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
+    }
+
+    /// ``readWholeZoneFirst(in:now:fileManager:)`` for a store in use. If the
+    /// mark can't be written, everything stays as it was.
+    public func startReadingWholeZone() throws {
+        try Self.writeMark(RestoreMark(restoredAt: Date(), forgotten: false, rebuildingEmptyLibrary: true), in: folder)
+        forgetWhatIsInMemory()
+        restoreStage = nil
+        try Self.finishForgetting(in: folder, fileManager: fileManager)
+    }
+
+    private func forgetWhatIsInMemory() {
         droppedOnDisk = Dropped()
         baseLRU.removeAll()
         onBaseChanged?(nil, nil)
@@ -1270,12 +1300,7 @@ public final class SyncStateStore {
         deferredNameUpdates.removeAll()
         legacyNamesFallback = nil
         legacyNamesChecked = false
-        restoreStage = RestoreStage.none
         restoredAtValue = nil
-        if fileManager.fileExists(atPath: folder.path) {
-            try fileManager.removeItem(at: folder)
-        }
-        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
     public static func shardIndex(_ key: SyncRecordKey) -> Int {

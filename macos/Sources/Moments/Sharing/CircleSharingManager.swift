@@ -211,6 +211,42 @@ final class CircleSharingManager {
         return CreatedCircleResult(circleID: validID, zoneID: zoneID, share: shareRecord.share)
     }
 
+    /// Small groups that are in iCloud and not on this device, as on a new
+    /// iPhone or this person's other Mac: their zones are read from the start,
+    /// which brings each group and its posts. A group known here, one that
+    /// clashes with a group of another account, and everything else stays as
+    /// it is.
+    func takeUpCircles(_ found: [CircleZoneDiscovery.DiscoveredCircle]) async {
+        guard isDailyCirclesEnabled(), let folder = contextProvider()?.accountFolder else { return }
+        var taken = 0
+        for circle in found {
+            // The account may have changed while the last group was registered.
+            guard let context = contextProvider(), context.accountFolder == folder else { return }
+            let isShared: Bool = circle.role == .participant
+            let owner: String = isShared ? circle.zoneOwnerName : CKCurrentUserDefaultName
+            do {
+                let id = try Self.validateCircleID(circle.circleID)
+                guard CircleAccountIndex.load(accountFolder: folder).entries[id] == nil else { continue }
+                if let local = try Self.fetchCircle(id: id, in: ModelContext(context.modelContainer)) {
+                    let localOwner: String = local.zoneOwnerName.isEmpty ? CKCurrentUserDefaultName : local.zoneOwnerName
+                    guard local.isSharedDatabase == isShared, localOwner == owner else { continue }
+                }
+                // The mark first: whatever stops this partway, nothing is sent
+                // before the zone was read, and the next launch goes on.
+                let zoneID = CKRecordZone.ID(zoneName: circle.zoneName, ownerName: owner)
+                let registration = Self.registration(circleID: id, zoneID: zoneID, context: context)
+                try SyncStateStore.readWholeZoneFirst(in: registration.stateFolder)
+                try Self.recordAccountIndex(circleID: id, isSharedDatabase: isShared, zoneOwnerName: owner, accountFolder: folder)
+                taken += 1
+                _ = try await context.registerSlot(registration, isShared)
+                context.scheduleSync(true)
+            } catch {
+                MomentsLog.error(.sharing, "circle-not-taken-up", error: error)
+            }
+        }
+        if taken > 0 { MomentsLog.notice(.sharing, "circles-taken-up", count: taken) }
+    }
+
     func prepareInvitation(forCircleID circleID: String, dailyCirclesEnabled: Bool? = nil) async throws -> CircleInvitation {
         try requireEnabled(dailyCirclesEnabled, refusedEvent: "circle-invite-refused-flag-off")
         let validID = try Self.validateCircleID(circleID), context = try requireContext()
@@ -296,6 +332,7 @@ final class CircleSharingManager {
             .matches(circleID: validID, isSharedDatabase: true, zoneOwnerName: circle.zoneOwnerName) else {
             throw CircleSharingError.circleNotFound
         }
+        try Self.requireWholeCircle(validID, context: context)
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: circle.zoneOwnerName)
         await context.setCircleArrivalsSuppressed?(true, zoneID, true)
         do {
@@ -313,6 +350,7 @@ final class CircleSharingManager {
         let validID = try Self.validateCircleID(circleID)
         let context = try requireContext()
         let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context)
+        try Self.requireWholeCircle(validID, context: context)
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: CKCurrentUserDefaultName)
 
         try? await context.setZonePendingDeletion(true, zoneID)
@@ -359,16 +397,31 @@ final class CircleSharingManager {
         guard let context = contextProvider() else { throw CircleSharingError.notReady }
         return context
     }
+    /// Words of this person that are still on their way from iCloud can't be
+    /// saved in the file. So a group is left or dissolved only once all of it
+    /// is here; until then the action fails, and the rest is fetched.
+    private static func requireWholeCircle(_ circleID: String, context: CircleSharingContext) throws {
+        let folder: URL = SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)
+        guard try SyncStateStore(folder: folder).isRebuildingEmptyLibrary else { return }
+        context.scheduleSync(true)
+        throw CircleSharingError.notReady
+    }
     private static func registration(circleID: String, zoneID: CKRecordZone.ID, context: CircleSharingContext) -> CloudSyncEngine.ZoneRegistration {
         CloudSyncEngine.ZoneRegistration(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID), phonePushOnly: context.phonePushOnly)
     }
     private func cleanupCircleLocalState(circleID: String, zoneID: CKRecordZone.ID, isSharedDatabase: Bool, context: CircleSharingContext) async throws -> Int {
-        _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, true)
-        try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)).reset()
-        Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
+        // The group stays known until its rows are gone. If its words could
+        // not be saved, it is read again, found ended, and cleared then. What
+        // the engine kept goes only once the mark is on the disk: without
+        // either, the next launch would take the zone for one still to create.
+        _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, false)
+        let stateFolder: URL = SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)
+        try? SyncStateStore.readWholeZoneFirst(in: stateFolder)
         let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
             .values.values.contains { $0.target == .circle(circleID) }
         let purged = try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
+        try? SyncStateStore(folder: stateFolder).reset()
+        Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
         if hadCircleBindings {
             if context.phonePushOnly {
                 let updatedBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
@@ -383,23 +436,49 @@ final class CircleSharingManager {
         }
         return purged
     }
+    /// This person's own words in the group are saved in a file first, sent
+    /// or not (``WordsKeptOnLeaving``); if that fails, nothing is removed.
     @discardableResult
     static func purgeLocalCircleData(
         circleID: String, in container: ModelContainer,
-        previews: SharedPreviewFiles? = SharedPreviewFiles.standard
+        previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        keptWordsFolder: URL? = nil
     ) throws -> Int {
-        let validID = try validateCircleID(circleID), context = ModelContext(container)
+        let validID = try validateCircleID(circleID)
+        // Words typed a moment ago may not be in the store yet.
+        if container.mainContext.hasChanges { try container.mainContext.save() }
+        let context = ModelContext(container)
         let moments = try context.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == validID }))
         let momentIDs = Set(moments.map(\.id))
+        let deletedCircles = try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID }))
+        var keptWords = WordsKeptOnLeaving(photos: [], trips: [], names: PrivateChapterNameLedger())
         if !momentIDs.isEmpty {
-            for reply in try context.fetch(FetchDescriptor<DailyReply>()) where momentIDs.contains(reply.dailyMomentID) { context.delete(reply) }
+            let replies = try context.fetch(FetchDescriptor<DailyReply>()).filter { momentIDs.contains($0.dailyMomentID) }
+            let repliesByMoment: [String: [DailyReply]] = Dictionary(grouping: replies, by: \.dailyMomentID)
+            let decisions = try context.fetch(FetchDescriptor<LocalDecision>())
+            let drafts: [String: LocalDecision] = Dictionary(decisions.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            for moment in moments {
+                let draft: LocalDecision? = drafts[DailyReplyDraftKeeper.key(momentID: moment.id)]
+                keptWords.add(
+                    moment, replies: repliesByMoment[moment.id] ?? [],
+                    draft: draft.flatMap { LibraryDecisions.decode($0.value) as? String },
+                    circleID: validID, circleName: deletedCircles.first?.name ?? ""
+                )
+            }
+            for reply in replies { context.delete(reply) }
             for reaction in try context.fetch(FetchDescriptor<DailyReaction>()) where momentIDs.contains(reaction.dailyMomentID) { context.delete(reaction) }
             for moment in moments { context.delete(moment) }
         }
-        let deletedCircles = try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID }))
         for circle in deletedCircles { context.delete(circle) }
         let (updatedBindings, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
-        try context.save()
+        let keptFile: URL? = try keptWords.save(in: keptWordsFolder ?? WordsKeptOnLeaving.folder(for: container))
+        do {
+            try context.save()
+        } catch {
+            // The words are all still in the library; the next try writes them anew.
+            if let keptFile { try? FileManager.default.removeItem(at: keptFile) }
+            throw error
+        }
         removePreviews(ofPurged: momentIDs, in: container, from: previews)
         if bindingsChanged {
             PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: container)
