@@ -117,8 +117,7 @@ enum RecentUpdateTranslationSupport {
 
     static func context(for item: RecentUpdateRow.Single) -> TranslationContext {
         TranslationContext(
-            authorRoleDescription: item.kind == .memory ? "partner memory" : (item.kind == .voiceMemory ? "partner voice memory" : "partner reply"),
-            coarsePlaceName: item.chapterName.isEmpty ? nil : item.chapterName
+            authorRoleDescription: item.kind == .memory ? "partner memory" : (item.kind == .voiceMemory ? "partner voice memory" : "partner reply")
         )
     }
 }
@@ -295,10 +294,7 @@ struct RecentUpdateRowView: View {
                     foregroundStyle: Paper.muted,
                     lineSpacing: 0,
                     translationContext: {
-                        TranslationContext(
-                            authorRoleDescription: "partner chapter title",
-                            coarsePlaceName: summary.chapterName.isEmpty ? nil : summary.chapterName
-                        )
+                        ChapterReadTranslationSupport.titleContext
                     }
                 )
                 .multilineTextAlignment(.leading)

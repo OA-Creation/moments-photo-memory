@@ -677,7 +677,24 @@ final class TranslationEnginePhoneTests: XCTestCase {
         )
         let context = RecentUpdateTranslationSupport.context(for: item)
         XCTAssertEqual(context.authorRoleDescription, "partner reply")
-        XCTAssertEqual(context.coarsePlaceName, "Kyoto")
+        XCTAssertNil(context.coarsePlaceName, "a chapter's name is not a place")
+    }
+
+    /// Refining sends a rough place along. A chapter's name never stands in
+    /// for one: somebody may have typed it, or it may hold a spot.
+    func testAChaptersNameNeverGoesAlongAsAPlace() {
+        XCTAssertNil(ChapterReadTranslationSupport.titleContext.coarsePlaceName)
+        let date = Date(timeIntervalSince1970: 1_772_000_000)
+        func chapter(cities: [String]) -> TimelineTrip {
+            let places: [TimelinePlace] = cities.map { (city: String) -> TimelinePlace in
+                TimelinePlace(id: "place-\(city)", date: date, name: "Spot in \(city)", cityName: city, items: [])
+            }
+            let events: [TimelineEvent] = places.map { (place: TimelinePlace) -> TimelineEvent in .place(place) }
+            let day = TimelineDay(id: "day-1", date: date, events: events)
+            return TimelineTrip(id: "trip-named", name: "NAME-SECRET", days: [day], startDate: date)
+        }
+        XCTAssertNil(ChapterReadTranslationSupport.place(of: chapter(cities: [])))
+        XCTAssertEqual(ChapterReadTranslationSupport.place(of: chapter(cities: ["Munich"])), "Munich")
     }
 
     func testPhoneTranslationGlossaryProtectsPeopleNamesAndFiltersFallbackLabels() {
