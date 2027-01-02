@@ -513,6 +513,11 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
         var remade: [String: Date] = [:]
         relaunched.photosLooksChanged = { _, ifSavedBefore in remade = ifSavedBefore }
+        var copies: [SharedPreviewLooks.Edit] = []
+        relaunched.sharedCopiesEdited = { edits in
+            copies = edits
+            return true
+        }
         await relaunched.catchUpAtLaunch()
         try await wait(relaunched) { $0.editRounds == 1 }
 
@@ -521,6 +526,9 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         let looked = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-edit-look" })
         XCTAssertEqual(timed.captureDate, date.addingTimeInterval(3 * 86_400))
         XCTAssertEqual(remade, [looked.id: source.modifiedAt], "only the edited one; Photos also updates assets for its own work")
+        let copy = try XCTUnwrap(copies.first { $0.mediaID == looked.id })
+        XCTAssertTrue(copy.hasAdjustments)
+        XCTAssertFalse(copy.isNewPicture, "Photos does not say what changed")
         XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
         XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty)
     }

@@ -156,6 +156,8 @@ actor OwnPreviewTransport {
     private var zoneEnsured = false
     private var isSyncing = false
     private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
+    /// The checksum of each copy on its way, by record name.
+    private var sentChecksums: [String: (mediaID: String, sha256: String)] = [:]
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
     private var storageHold = SyncStorageHold()
     private var retryNotBefore: Date = .distantPast
@@ -395,8 +397,12 @@ actor OwnPreviewTransport {
         if now() < retryNotBefore {
             return
         }
+        // The zone is asked only which copies are there, so the new copy of a
+        // photo edited in Apple Photos is sent although one is there.
+        let edited = SharedPreviewLooks.owedToOwnZone(desiredMediaIDs, in: previews)
         if knownServerRecordNames != nil,
            sources.isEmpty,
+           edited.isEmpty,
            lastCleanDesiredMediaIDs == desiredMediaIDs,
            (!pruneStrays || lastCleanPrunedStrays) {
             return
@@ -436,7 +442,7 @@ actor OwnPreviewTransport {
             recordNameByMediaID = recordNameByMediaID.filter { desiredMediaIDs.contains($0.key) }
         }
 
-        var namesToUpload = desiredByRecordName.keys.filter { !serverNames.contains($0) }.sorted()
+        var namesToUpload = desiredByRecordName.filter { !serverNames.contains($0.key) || edited.contains($0.value) }.map(\.key).sorted()
         let strayNames = serverNames.filter {
             desiredByRecordName[$0] == nil && !OnDemandCloudMediaKey.isOnDemandOwnRecordName($0)
         }.sorted()
@@ -452,7 +458,7 @@ actor OwnPreviewTransport {
         let degradedServerSources = sources.filter { source in
             let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
             guard desiredByRecordName[name] != nil, serverNames.contains(name) else { return false }
-            return SharedPreviewProducer.isDegradedPreviewFile(
+            return SharedPreviewLooks.isOwed(mediaID: source.mediaID, in: previews) || SharedPreviewProducer.isDegradedPreviewFile(
                 at: previews.url(mediaID: source.mediaID),
                 originalWidth: source.pixelWidth,
                 originalHeight: source.pixelHeight
@@ -461,12 +467,7 @@ actor OwnPreviewTransport {
         if !degradedServerSources.isEmpty {
             _ = await SharedPreviewProducer.produce(degradedServerSources, into: previews)
             for source in degradedServerSources {
-                let url = previews.url(mediaID: source.mediaID)
-                if !SharedPreviewProducer.isDegradedPreviewFile(
-                    at: url,
-                    originalWidth: source.pixelWidth,
-                    originalHeight: source.pixelHeight
-                ) {
+                if isReadyPreviewFile(at: previews.url(mediaID: source.mediaID), source: source) {
                     let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
                     namesToUpload.append(name)
                 }
@@ -579,8 +580,10 @@ actor OwnPreviewTransport {
 
     private func buildUploadRecord(name: String, mediaID: String) -> CKRecord? {
         let fileURL = previews.url(mediaID: mediaID)
+        if knownServerRecordNames?.contains(name) == true, SharedPreviewLooks.isOwed(mediaID: mediaID, in: previews) { return nil }
         guard SharedPreviewFiles.isNonEmptyFile(at: fileURL), let data = try? Data(contentsOf: fileURL) else { return nil }
         let asset = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+        sentChecksums[name] = (mediaID, asset.sha256)
         var syncRecord = SharedPreview.record(mediaID: mediaID, asset: asset, updatedAt: Date(timeIntervalSince1970: 0))
         syncRecord.fields[SyncSchema.idField] = .string(syncRecord.id)
         let stamped = SyncFormat.stamped(syncRecord, format: SyncFormat.current)
@@ -690,7 +693,7 @@ actor OwnPreviewTransport {
             let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
             if desiredByRecordName[name] != nil,
                serverNames.contains(name),
-               SharedPreviewProducer.isDegradedPreviewFile(
+               SharedPreviewLooks.isOwed(mediaID: source.mediaID, in: previews) || SharedPreviewProducer.isDegradedPreviewFile(
                 at: previews.url(mediaID: source.mediaID),
                 originalWidth: source.pixelWidth,
                 originalHeight: source.pixelHeight
@@ -783,6 +786,7 @@ actor OwnPreviewTransport {
     }
 
     private func uploadBatch(_ records: [CKRecord]) async -> UploadBatchOutcome {
+        defer { for record in records { sentChecksums[record.recordID.recordName] = nil } }
         if isStopped { return UploadBatchOutcome(shouldContinue: false, hadErrors: true, savedNames: []) }
         do {
             let result = try await backend.modifyRecordsDetailed(saving: records, deleting: [])
@@ -791,6 +795,9 @@ actor OwnPreviewTransport {
             for id in result.saved {
                 knownServerRecordNames?.insert(id.recordName)
                 savedNames.insert(id.recordName)
+                if let sent = sentChecksums[id.recordName] {
+                    SharedPreviewLooks.ownZoneHas(sent.sha256, mediaID: sent.mediaID, in: previews)
+                }
             }
             for id in result.saveErrors.keys {
                 knownServerRecordNames?.remove(id.recordName)

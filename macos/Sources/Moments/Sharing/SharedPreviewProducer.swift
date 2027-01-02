@@ -74,18 +74,32 @@ enum SharedPreviewProducer {
                !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
                 continue
             }
-            guard let image = await loadImage(source),
-                  isUsablePreview(
-                    pixelWidth: image.width,
-                    pixelHeight: image.height,
-                    originalWidth: source.pixelWidth,
-                    originalHeight: source.pixelHeight
-                  ),
-                  let rendered = SharedPreview.render(image),
-                  (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else { continue }
+            guard await makeCopy(source, into: files, load: { await loadPicture($0) }) else { continue }
             made += 1
         }
         return made
+    }
+
+    private static func makeCopy(
+        _ source: Source, into files: SharedPreviewFiles, load: @Sendable (Source) async -> SharedPreviewLooks.Picture?
+    ) async -> Bool {
+        // Again at once when the photo was edited while it was read.
+        for _ in 0..<3 {
+            let edits = SharedPreviewLooks.editCount(mediaID: source.mediaID, in: files)
+            guard let picture = await load(source),
+                  !Task.isCancelled,
+                  isUsablePreview(
+                    pixelWidth: picture.image.width,
+                    pixelHeight: picture.image.height,
+                    originalWidth: source.pixelWidth,
+                    originalHeight: source.pixelHeight
+                  ),
+                  let rendered = SharedPreview.render(picture.image),
+                  !Task.isCancelled else { return false }
+            if SharedPreviewLooks.store(rendered, of: picture, mediaID: source.mediaID, in: files, editCount: edits) { return true }
+            guard SharedPreviewLooks.editCount(mediaID: source.mediaID, in: files) != edits else { return false }
+        }
+        return false
     }
 
     /// Process-wide concurrency gate shared across `CloudSyncEngine` and
@@ -175,7 +189,7 @@ enum SharedPreviewProducer {
             maxConcurrency: maxConcurrency,
             batchSize: batchSize,
             reportExistingValid: reportExistingValid,
-            imageLoader: { await loadImage($0) },
+            imageLoader: { await loadPicture($0) },
             onBatch: onBatch
         )
     }
@@ -196,7 +210,7 @@ enum SharedPreviewProducer {
             maxConcurrency: maxConcurrency,
             batchSize: batchSize,
             reportExistingValid: reportExistingValid,
-            imageLoader: loadImage,
+            imageLoader: { source in await loadImage(source).map { ($0, true) } },
             onBatch: onBatch
         )
     }
@@ -208,7 +222,7 @@ enum SharedPreviewProducer {
         maxConcurrency: Int,
         batchSize: Int,
         reportExistingValid: Bool,
-        imageLoader: @escaping @Sendable (Source) async -> CGImage?,
+        imageLoader: @escaping @Sendable (Source) async -> SharedPreviewLooks.Picture?,
         onBatch: @escaping @Sendable ([String]) async -> Bool
     ) async -> Int {
         let limit = max(1, maxConcurrency)
@@ -274,7 +288,7 @@ enum SharedPreviewProducer {
     private static func produceOne(
         _ source: Source,
         into files: SharedPreviewFiles,
-        imageLoader: @Sendable (Source) async -> CGImage?
+        imageLoader: @Sendable (Source) async -> SharedPreviewLooks.Picture?
     ) async -> ProduceOneOutcome {
         guard !Task.isCancelled else { return .failed }
         guard await sharedStreamingGate.acquire() else { return .failed }
@@ -286,23 +300,12 @@ enum SharedPreviewProducer {
            !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
             return .alreadyValid(source.mediaID)
         }
-        guard let image = await imageLoader(source),
-              !Task.isCancelled,
-              isUsablePreview(
-                pixelWidth: image.width,
-                pixelHeight: image.height,
-                originalWidth: source.pixelWidth,
-                originalHeight: source.pixelHeight
-              ),
-              let rendered = SharedPreview.render(image),
-              !Task.isCancelled,
-              (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else {
-            return .failed
-        }
-        return .produced(source.mediaID)
+        return await makeCopy(source, into: files, load: imageLoader) ? .produced(source.mediaID) : .failed
     }
 
     /// Result of inspecting an on-disk preview JPEG in a single stat pass.
+    /// A copy from before an edit in Apple Photos counts as degraded too:
+    /// kept until a new one is made, and never sent as a new preview.
     enum PreviewFileStatus: Equatable, Sendable {
         case missing
         case valid
@@ -359,6 +362,8 @@ enum SharedPreviewProducer {
         guard let byteSize = (attributes[.size] as? NSNumber)?.intValue, byteSize > 0 else {
             return .degraded
         }
+        // Not remembered below: an edit may be noted at any moment.
+        if SharedPreviewLooks.isOld(at: url, path: path) { return .degraded }
         let modified = attributes[.modificationDate] as? Date
         let isLargeFile = byteSize >= fastValidByteThreshold
 
@@ -448,16 +453,20 @@ enum SharedPreviewProducer {
         return trailerRead == 2 && trailer.0 == 0xFF && trailer.1 == 0xD9
     }
 
-    private static func loadImage(_ source: Source) async -> CGImage? {
+    static func picture(inPhotos identifier: String) async -> SharedPreviewLooks.Picture? {
         let size = SharedPreview.maxPixelSize
-        if let identifier = source.photosLocalIdentifier,
-           let image = await PhotoKitAssetSource.shared.thumbnailImage(
-            forLocalIdentifier: identifier,
-            targetSize: CGSize(width: size, height: size),
-            networkAccessAllowed: false
-           ) {
-            return image
-        }
+        return await PhotoKitAssetSource.shared.localPicture(
+            forLocalIdentifier: identifier, targetSize: CGSize(width: size, height: size)
+        )
+    }
+
+    private static func loadPicture(_ source: Source) async -> SharedPreviewLooks.Picture? {
+        if let identifier = source.photosLocalIdentifier, let found = await picture(inPhotos: identifier) { return found }
+        return await loadFile(source).map { ($0, true) }
+    }
+
+    private static func loadFile(_ source: Source) async -> CGImage? {
+        let size = SharedPreview.maxPixelSize
         guard let bookmark = source.bookmark, let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return nil }
         let scoped = resolved.url.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }

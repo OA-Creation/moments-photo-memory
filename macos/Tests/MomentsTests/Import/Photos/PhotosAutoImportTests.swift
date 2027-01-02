@@ -746,6 +746,47 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertEqual(remadeIfOlder, [[:]], "a favorite is no new picture")
     }
 
+    /// The small copies others get follow the edit too, and an edit that
+    /// could not be noted stays waiting, also for a photo in Recently Deleted.
+    func testANewLookInPhotosIsNotedForTheSharedCopies() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-copy-look"), asset("synthetic-copy-deleted", offset: 60)])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        var noted: [[SharedPreviewLooks.Edit]] = []
+        var canNote = false
+        controller.photosLooksChanged = { _, _ in }
+        controller.sharedCopiesEdited = { edits in
+            noted.append(edits)
+            return canNote
+        }
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        let context = container.mainContext
+        let looked = try XCTUnwrap(item("synthetic-copy-look", in: context))
+        let deleted = try XCTUnwrap(item("synthetic-copy-deleted", in: context))
+        deleted.deletedAt = date
+        try context.save()
+
+        source.adjusted = ["synthetic-copy-look"]
+        let event = PhotosChangeEvent(
+            changedLocalIdentifiers: ["synthetic-copy-look", "synthetic-copy-deleted"],
+            contentChangedLocalIdentifiers: ["synthetic-copy-look", "synthetic-copy-deleted"]
+        )
+        source.emit(event)
+        try await wait(controller) { $0.editRounds == 1 }
+        let first = try XCTUnwrap(noted.first)
+        XCTAssertEqual(Set(first.map(\.mediaID)), [looked.id, deleted.id])
+        XCTAssertEqual(first.first { $0.mediaID == looked.id }?.hasAdjustments, true)
+        XCTAssertEqual(first.first { $0.mediaID == deleted.id }?.hasAdjustments, false)
+        XCTAssertTrue(first.allSatisfy(\.isNewPicture))
+
+        canNote = true
+        source.emit(PhotosChangeEvent(changedLocalIdentifiers: ["synthetic-copy-look"]))
+        try await wait(controller) { $0.editRounds == 2 }
+        XCTAssertEqual(noted.last.map { Set($0.map(\.mediaID)) }, [looked.id, deleted.id], "the first edits were still waiting")
+    }
+
     func testACropInPhotosUpdatesTheSize() async throws {
         let defaults = try makeDefaults()
         let source = AutoPhotosSource(assets: [asset("synthetic-edit-crop")])
