@@ -19,9 +19,13 @@ extension CloudSyncEngine.ZoneSlot {
     /// Whether the next direct read lists the zone instead of going on from
     /// its token. After an incremental read that began with drops another
     /// read had left unsettled: its token may lie past the rest of them.
+    /// Also while the queue could not be read.
     var readsTheWholeZone: Bool {
-        (listsForDrops && coordinator.hasUnsettledDrops) || (formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false)
+        state.isQueueUnread || (listsForDrops && coordinator.hasUnsettledDrops) || (formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false)
     }
+
+    /// Whether a pass reads this zone itself before it sends.
+    var asksForARead: Bool { recoveringCircle || state.isQueueUnread }
 
     /// Whether a listing that lacks `missing` known records is not trusted to
     /// say they were deleted.
@@ -34,6 +38,14 @@ extension CloudSyncEngine.ZoneSlot {
 }
 
 extension CloudSyncEngine {
+    nonisolated static func directReadLibraryMissingCount(
+        present: Set<String>,
+        listedRecordNames: Set<String>,
+        failedRecordNames: Set<String>
+    ) -> Int {
+        present.subtracting(listedRecordNames).union(failedRecordNames).count
+    }
+
     /// Where this person's photo is, their own zone says: the shared zone's
     /// changes to it wait for that answer. Where one engine runs both
     /// zones they ask each other; on the invited person's devices each has an

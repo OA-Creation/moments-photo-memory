@@ -328,6 +328,12 @@ public final class InMemorySyncDriver {
                 formats.deviceListFetched()
             }
         }
+        if coordinator.state.isQueueUnread {
+            guard let all = server.changes(since: 0) else { return merges }
+            coordinator.forgetWhatIsGoneFromHere()
+            merges += apply(all.changes.filter { if case .saved = $0 { return true } else { return false } })
+            coordinator.noteZoneListed()
+        }
         let fromStart: Bool = token == 0
         guard let result = server.changes(since: token, limit: limit) else { return merges }
         if let formats {

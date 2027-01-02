@@ -1010,9 +1010,10 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// He takes a photo out of the share and puts it back: what she wrote on
     /// it is only on his Mac now. Restoring a backup, twice, keeps it, whether
-    /// it was made before or after.
+    /// it was made before or after, and also when the list of such words
+    /// cannot be read.
     func testARestoreKeepsHerWordsThatStayedWhenThePhotoLeft() throws {
-        for backUpFirst in [true, false] {
+        for (backUpFirst, damaged) in [(true, false), (false, false), (true, true)] {
             let (owner, partner) = try shareThenBackUp()
             partner.device.local.deletesAlongAsTheAppDoes = true
             try shareMade(at: 5, root: owner.root)
@@ -1030,6 +1031,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
             XCTAssertEqual(owner.device.text(of: "her-late"), "her words")
             if !backUpFirst { backup = owner.device.local.records }
             var mac = owner.device
+            if damaged { try Data("{".utf8).write(to: mac.folder.appendingPathComponent("kept-words.json")) }
             for _ in 0..<2 {
                 mac = try restored(mac, root: owner.root, backup: backup, role: .owner)
                 try ownerSyncs(mac)
