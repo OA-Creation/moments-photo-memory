@@ -887,7 +887,23 @@ extension Notification.Name {
 @MainActor
 @Observable
 final class MainWindowCommands {
-    var isMainWindowActive = false
+    /// True while one of the main windows has the keyboard and nothing over it.
+    private(set) var isMainWindowActive = false
+    /// All main windows share this object, so each answers only for itself:
+    /// a window in the background never switches off the one in front.
+    @ObservationIgnored private var activeWindows: Set<ObjectIdentifier> = []
+
+    /// Changes what views and menus read, so never call it while a view
+    /// updates or a window lays out (see `MainWindowFocusObserver`).
+    func setActive(_ active: Bool, for observer: MainWindowFocusObserver) {
+        if active {
+            activeWindows.insert(ObjectIdentifier(observer))
+        } else {
+            activeWindows.remove(ObjectIdentifier(observer))
+        }
+        let anyActive: Bool = !activeWindows.isEmpty
+        if isMainWindowActive != anyActive { isMainWindowActive = anyActive }
+    }
 }
 
 private struct MainWindowCommandsKey: FocusedValueKey {
@@ -1114,6 +1130,14 @@ private struct MainWindowFocusTracker: NSViewRepresentable {
 }
 
 /// Observes a main `NSWindow`'s key, sheet, and modal state for `MainWindowCommands`.
+///
+/// SwiftUI attaches and detaches it while it updates views, often inside a
+/// window's layout, and AppKit may report a sheet or key change from there too.
+/// Changing observed state there asks for another layout pass, which came back
+/// here: on Command-N two windows with different answers kept that going until
+/// AppKit's limit of passes ended the app. So every signal only asks for a
+/// refresh, which runs on the next turn of the run loop and reads the windows
+/// as they are by then.
 @MainActor
 final class MainWindowFocusObserver {
     private let commands: MainWindowCommands
@@ -1121,6 +1145,7 @@ final class MainWindowFocusObserver {
     private var tokens: [NSObjectProtocol] = []
     private var attachedSheetObservation: NSKeyValueObservation?
     private var isSheetBeginning = false
+    private var isRefreshScheduled = false
 
     init(commands: MainWindowCommands) {
         self.commands = commands
@@ -1128,49 +1153,46 @@ final class MainWindowFocusObserver {
 
     func attach(to window: NSWindow?) {
         if observedWindow === window {
-            refresh()
+            scheduleRefresh()
             return
         }
         detach()
         observedWindow = window
-        guard let window else {
-            commands.isMainWindowActive = false
-            return
-        }
+        guard let window else { return }
         let center = NotificationCenter.default
         tokens = [
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             },
             center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             },
             center.addObserver(forName: NSWindow.willBeginSheetNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.isSheetBeginning = true
-                    self?.refresh()
+                    self?.scheduleRefresh()
                 }
             },
             center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.isSheetBeginning = false
-                    self?.refresh()
+                    self?.scheduleRefresh()
                 }
             },
             center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.detach() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             },
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             },
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             }
         ]
         attachedSheetObservation = window.observe(\.attachedSheet, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.scheduleRefresh() }
         }
-        refresh()
+        scheduleRefresh()
     }
 
     func detach() {
@@ -1182,11 +1204,26 @@ final class MainWindowFocusObserver {
         attachedSheetObservation = nil
         observedWindow = nil
         isSheetBeginning = false
-        if commands.isMainWindowActive {
-            commands.isMainWindowActive = false
-        }
+        scheduleRefresh()
     }
 
+    /// Through the run loop, not the main queue: a modal panel opened from a
+    /// main-queue block would hold the queue until it closes.
+    private func scheduleRefresh() {
+        guard !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        // Keeps the observer until then, so a window that goes away is always
+        // taken out of `commands`.
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                self.isRefreshScheduled = false
+                self.refresh()
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// Only from the run loop, never while a view updates or a window lays out.
     func refresh(keyWindow: NSWindow? = NSApp.keyWindow, modalWindow: NSWindow? = NSApp.modalWindow) {
         let active = MainWindowMenuAvailability.isMainWindowActive(
             mainWindow: observedWindow,
@@ -1194,9 +1231,7 @@ final class MainWindowFocusObserver {
             modalWindow: modalWindow,
             isSheetPresented: isSheetBeginning
         )
-        if commands.isMainWindowActive != active {
-            commands.isMainWindowActive = active
-        }
+        commands.setActive(active, for: self)
     }
 }
 

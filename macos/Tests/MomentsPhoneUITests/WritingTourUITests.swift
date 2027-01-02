@@ -46,7 +46,7 @@ final class WritingTourUITests: PhoneTourCase {
             missing("06", "以前的版本", "没找到以前的版本入口按钮")
         }
 
-        // Reuse one -MomentsDailyCircles YES launch for the three S5a quick-send sheets.
+        // One -MomentsDailyCircles YES launch for the recipient picker and the system share sheet.
         relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
         if let prompt = find("writing.prompt") {
             prompt.tap()
@@ -55,34 +55,31 @@ final class WritingTourUITests: PhoneTourCase {
             pill.tap()
             shot("07", "收件人多选面板", when: "recipient.picker.sheet", else: "点收件人胶囊后没弹出收件人面板")
 
-            if let newCircle = find("recipient.picker.newCircle") {
-                newCircle.tap()
-                shot("08", "新建日常小群面板", when: "circle.manage.sheet", else: "点新建小群后没弹出建群面板")
-                find("circle.manage.close")?.tap()
-            } else {
-                missing("08", "新建日常小群面板", "没找到新建小群入口")
-            }
-
-            if let pillAgain = find("writing.recipient.pill") {
-                pillAgain.tap()
-                if let systemShare = find("recipient.picker.action.systemShare") {
-                    systemShare.tap()
-                    let shareSheet = app.otherElements["ActivityListView"]
-                    if shareSheet.waitForExistence(timeout: 8) || app.buttons["Close"].waitForExistence(timeout: 4) {
-                        shot("09", "系统分享卡片面板")
-                    } else {
-                        missing("09", "系统分享卡片面板", "点分享给其他朋友后没弹出系统分享面板")
-                    }
+            if let systemShare = find("recipient.picker.action.systemShare") {
+                systemShare.tap()
+                let shareSheet = app.otherElements["ActivityListView"]
+                if shareSheet.waitForExistence(timeout: 8) || app.buttons["Close"].waitForExistence(timeout: 4) {
+                    shot("09", "系统分享卡片面板")
                 } else {
-                    missing("09", "系统分享卡片面板", "没找到分享给其他朋友入口")
+                    missing("09", "系统分享卡片面板", "点分享给其他朋友后没弹出系统分享面板")
                 }
             } else {
-                missing("09", "系统分享卡片面板", "关闭建群面板后没找到收件人胶囊")
+                missing("09", "系统分享卡片面板", "没找到分享给其他朋友入口")
             }
         } else {
             missing("07", "收件人多选面板", "没找到右上角收件人胶囊")
-            missing("08", "新建日常小群面板", "因为没打开收件人面板，无法进入新建小群")
             missing("09", "系统分享卡片面板", "因为没打开收件人面板，无法拉起系统分享")
+        }
+
+        // Making a circle is not offered for now, so this stop asks for it (`NewCircleFlag`).
+        relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES", "-MomentsNewCircle", "YES"])
+        find("writing.prompt")?.tap()
+        find("writing.recipient.pill")?.tap()
+        if let newCircle = find("recipient.picker.newCircle") {
+            newCircle.tap()
+            shot("08", "新建日常小群面板", when: "circle.manage.sheet", else: "点新建小群后没弹出建群面板")
+        } else {
+            missing("08", "新建日常小群面板", "没找到新建小群入口")
         }
 
         // Batch 5 SC2: full-screen bottom filmstrip in reading mode and clean unwritten browse mode.
