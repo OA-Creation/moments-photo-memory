@@ -1495,10 +1495,11 @@ public final class SyncStateStore {
                     } else {
                         merged = [:]
                     }
-                    if let pending = deferredNameUpdates[index] {
-                        for (k, v) in pending { merged[k] = v }
+                    // Only what changed is settled here. The others stay, so
+                    // that nothing overlooked about their records costs them.
+                    for (name, key) in deferredNameUpdates[index] ?? [:] {
+                        merged[name] = key.flatMap { isLiveNameMapping(nameKey: name, recordKey: $0) ? $0 : nil }
                     }
-                    merged = merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
                     let data = try Self.encoder.encode(merged)
                     try writeAtomically(data, to: url)
                     bytesWrittenToNames += data.count
@@ -1614,11 +1615,15 @@ public final class SyncStateStore {
         var index: [SyncRecordKey: BaseMeta] = [:]
         var nonLocalCount = 0
         let basesDir = folder.appendingPathComponent("bases", isDirectory: true)
-        let existing = Set((try? fileManager.contentsOfDirectory(atPath: basesDir.path)) ?? [])
+        // Without the list, every shard is looked for.
+        let existing: Set<String>? = try? { () throws -> Set<String> in
+            try beforeReadFile?(basesDir)
+            return Set(try fileManager.contentsOfDirectory(atPath: basesDir.path))
+        }()
         for i in 0..<Self.shardCount {
             let entries: [String: BaseEntry]
             if let resident = baseLRU.entries[i] { entries = resident }
-            else if existing.contains(Self.shardFileName(i)) || journal.holds(shard: i) { entries = readBaseShardFromDisk(i) }
+            else if existing?.contains(Self.shardFileName(i)) != false || journal.holds(shard: i) { entries = readBaseShardFromDisk(i) }
             else { continue }
             for entry in entries.values {
                 let nonLocal = Self.isNonLocalMediaRecord(entry.record)

@@ -170,7 +170,7 @@ final class SyncBaseJournalTests: XCTestCase {
                 let key = SyncRecordKey(.trip, "next")
                 set(key, "next", next)
                 // The journal stays, so that what was added to it is read again.
-                next.beforeRemoveFile = { _ in throw CocoaError(.fileWriteUnknown) }
+                next.beforeWriteFile = { [name = journal(folder).lastPathComponent] (url: URL) throws -> Void in if url.lastPathComponent != name { throw CocoaError(.fileWriteOutOfSpace) } }
                 try next.flushBases()
                 XCTAssertTrue(try Data(contentsOf: journal(folder)).last == 0x0A)
                 let again = try SyncStateStore(folder: folder, scaleEnabled: true)
@@ -329,7 +329,7 @@ final class SyncBaseJournalTests: XCTestCase {
         let shard: String = String(format: "%02x.json", SyncStateStore.shardIndex(a))
         // Names in `names/` and the journal, then scaling off; the old
         // `names.json`, then scaling on; a damaged name shard.
-        for way in 0..<4 {
+        for (way, missing) in (0..<4).map({ ($0, shard) }) + [(2, "bases"), (3, "bases")] {
             let folder: URL = makeFolder()
             let first = try SyncStateStore(folder: folder, scaleEnabled: way != 2, journalLimit: 0)
             set(a, "v", first)
@@ -345,7 +345,7 @@ final class SyncBaseJournalTests: XCTestCase {
             let state = try SyncStateStore(folder: folder, scaleEnabled: way > 1)
             var failures = 1
             state.beforeReadFile = { (url: URL) throws -> Void in
-                guard url.lastPathComponent == shard, failures > 0 else { return }
+                guard url.lastPathComponent == missing, failures > 0 else { return }
                 failures -= 1
                 throw CocoaError(.fileReadUnknown)
             }
