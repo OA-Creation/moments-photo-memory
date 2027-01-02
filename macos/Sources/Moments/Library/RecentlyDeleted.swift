@@ -96,9 +96,7 @@ enum RecentlyDeleted {
         }
         // Brought back by hand: Photos no longer decides about it.
         PhotosDeletedWithPhotos.remove(back.compactMap(\.photosLocalIdentifier))
-        if !back.isEmpty, context.saveOrReport() {
-            NotificationCenter.default.post(name: .photosPutBack, object: nil)
-        }
+        if !back.isEmpty { context.saveOrReport() }
         return back.map(\.id)
     }
 

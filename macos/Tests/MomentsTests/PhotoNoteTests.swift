@@ -1488,18 +1488,26 @@ final class PhotoNoteTests: XCTestCase {
         binned.deletedAt = Date()
         try context.save()
         let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
-        let service = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
+        var service: PhotoNoteService! = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
         service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
         let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
         await waitUntilDone(note, service)
         XCTAssertEqual(organizer.asked, [])
 
-        RecentlyDeleted.recover([binned], context: context)
+        // The app starts again; the photo comes back another way (Photos, a
+        // sync), beside a second row still in Recently Deleted.
+        service = nil
+        let relaunched = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try makeDefaults(), requiresManualTrigger: { true })
+        relaunched.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        insertItem("a", in: context).deletedAt = Date()
+        binned.deletedAt = nil
+        try context.save()
         for _ in 0..<2000 where note.status != .nothingFound {
             await Task.yield()
-            await service.roundFinished()
+            await relaunched.roundFinished()
         }
         XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+        XCTAssertEqual(note.status, .nothingFound)
     }
 
     func testRetryOnADeletedPhotoSendsNothingAndKeepsItsLine() async throws {

@@ -9,8 +9,6 @@ extension Notification.Name {
     /// an answer, or the on-device model is ready after a change there.
     /// Words kept from failed tries go now.
     static let aiSetupWorks = Notification.Name("moments.ai.setupWorks")
-    /// Photos came back from Recently Deleted by hand (`RecentlyDeleted.recover`).
-    static let photosPutBack = Notification.Name("moments.recentlyDeleted.putBack")
     /// Settings › AI saved a key: whatever shows which model is in use reads
     /// it again.
     static let aiKeySaved = Notification.Name("moments.ai.keySaved")
@@ -693,6 +691,11 @@ final class PhotoNoteService {
                Self.isShown(note.mediaID, context: context), lastFailures[note.mediaID] == nil {
                 lastFailures[note.mediaID] = storedFailure
             }
+            // Nothing says why it waits, and its photo is in Recently Deleted.
+            if note.status != .failed, note.failure == nil, !note.staysOnDevice,
+               !Self.isShown(note.mediaID, context: context) {
+                heldBack.insert(note.id)
+            }
             guard note.status != .waiting else { continue }
             let failure = note.failure ?? AIFailure(.other)
             // The newest note still in the library says why, once for each
@@ -714,8 +717,9 @@ final class PhotoNoteService {
         observers.append(NotificationCenter.default.addObserver(forName: .aiSetupWorks, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.setupWorks() }
         })
-        observers.append(NotificationCenter.default.addObserver(forName: .photosPutBack, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.photosPutBack() }
+        // By hand, by Photos, by an import: every way back is a save.
+        observers.append(NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.sendWordsPutBack() }
         })
         if watchingNetwork { watchNetwork() }
         if let seconds {
@@ -750,10 +754,14 @@ final class PhotoNoteService {
         reopen(resetting: true, includingDeclined: true)
     }
 
-    /// Photos came back from Recently Deleted: their words go now, or when
-    /// the gate opens again.
-    func photosPutBack() {
-        guard gate == .open else { return }
+    /// Once a photo whose words were held back is in the library again, they
+    /// go now, or when the gate opens.
+    private func sendWordsPutBack() {
+        guard !heldBack.isEmpty, gate == .open, let context else { return }
+        let ids: [String] = Array(heldBack)
+        let notes = (try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        heldBack.formIntersection(notes.map(\.id))
+        guard notes.contains(where: { running[$0.id] == nil && Self.isShown($0.mediaID, context: context) }) else { return }
         tryKeptNotes()
     }
 
@@ -952,7 +960,9 @@ final class PhotoNoteService {
             }
         for note in candidates {
             let mediaID = note.mediaID
-            guard let item = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })).first else {
+            // An id may have two rows: the one in the library counts.
+            let rows = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID }))) ?? []
+            guard let item = rows.first(where: { $0.deletedAt == nil }) ?? rows.first else {
                 // The other person's photo that left the share: the memory is
                 // still here, and the note waits with it. Dropped, it would
                 // go from the zone and every other device as if by hand.
