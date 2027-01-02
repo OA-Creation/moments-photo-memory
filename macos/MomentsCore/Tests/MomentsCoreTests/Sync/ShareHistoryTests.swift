@@ -156,11 +156,14 @@ struct ShareHistoryTests {
             .init(.start, partner: "a", at: Date(timeIntervalSince1970: 1_700_000_000.1234)), .init(.end, partner: "a", at: day(2))
         ]
         try store.saveShareHistory(entries)
+        #expect(store.loadShareHosts() == nil)
+        try store.saveShareHosts(["a", "b"])
         try store.saveSettings(.init())
         for empty in [false, true] {
             try SyncStateStore.forgetProgressAfterRestore(root: folder, restoredAt: day(3), rebuildingEmptyLibrary: empty)
         }
         #expect(try SyncStateStore(folder: account).loadShareHistory() == entries)
+        #expect(try SyncStateStore(folder: account).loadShareHosts() == ["a", "b"])
     }
 
     @Test("Only what a couple has whatever chapters are chosen counts, by when it was made")
