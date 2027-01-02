@@ -219,6 +219,131 @@ final class YearRecapViewPolicyTests: XCTestCase {
         XCTAssertEqual(page.dayOrders["2026-10-14"], [pEarlyNoDayKey.id, pLater.id])
     }
 
+    // MARK: - Recently Deleted
+
+    /// One photo kept in Kyoto (October 2026), and two in Recently Deleted that
+    /// would change every number: a cover with words in Porto (May 2026), and
+    /// the only photo of 2024.
+    @MainActor
+    private func makeLibraryWithDeletedPhotos() throws -> (container: ModelContainer, kept: MediaItem, deleted: [MediaItem]) {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let kyoto = Place(id: "city-kyoto", name: "Kyoto", kind: .city)
+        let porto = Place(id: "city-porto", name: "Porto", kind: .city)
+        let kept = MediaItem(
+            id: "recap-kept", captureDate: fixedDate(2026, 10, 14), kind: .photo,
+            width: 1200, height: 900, title: "Kept", place: kyoto, localDayKey: "2026-10-14"
+        )
+        let deletedCover = MediaItem(
+            id: "recap-deleted-cover", captureDate: fixedDate(2026, 5, 2), kind: .photo,
+            width: 1200, height: 900, title: "Deleted", place: porto, localDayKey: "2026-05-02"
+        )
+        let deletedOldYear = MediaItem(
+            id: "recap-deleted-2024", captureDate: fixedDate(2024, 3, 9), kind: .photo,
+            width: 1200, height: 900, title: "Deleted", localDayKey: "2024-03-09"
+        )
+        let words = Memory(
+            id: "mem-deleted", text: "Words on a deleted photo.", author: .me,
+            createdAt: fixedDate(2026, 5, 2, hour: 20), mediaItem: deletedCover
+        )
+        deletedCover.deletedAt = fixedDate(2026, 11, 1)
+        deletedOldYear.deletedAt = fixedDate(2026, 11, 1)
+        context.insert(kyoto)
+        context.insert(porto)
+        for item in [kept, deletedCover, deletedOldYear] { context.insert(item) }
+        context.insert(words)
+        try context.save()
+        return (container, kept, [deletedCover, deletedOldYear])
+    }
+
+    private func assertOnlyKeptPhoto(_ recap: YearRecap, line: UInt = #line) {
+        XCTAssertEqual(recap.summary.photoCount, 1, line: line)
+        XCTAssertEqual(recap.summary.cities, ["Kyoto"], line: line)
+        XCTAssertEqual(recap.summary.memoryCount, 0, line: line)
+        XCTAssertEqual(recap.months.map(\.month), [10], line: line)
+        XCTAssertEqual(recap.coverPhotoID, "recap-kept", line: line)
+    }
+
+    @MainActor
+    func testYearReviewBeforeTheLibraryCopyIsReadyIgnoresRecentlyDeletedPhotos() async throws {
+        let library = try makeLibraryWithDeletedPhotos()
+        defer { YearRecapLoader.resetCache() }
+        YearRecapLoader.resetCache()
+        // Never started, so its copy of the library is not ready.
+        let store = LibraryStore()
+        XCTAssertFalse(store.photoReplica.isReady)
+
+        // The review on screen.
+        let loaded = await YearRecapLoader.loadPage(
+            refreshKey: 1, requestedYear: 2026, store: store, container: library.container,
+            coverIDs: ["recap-deleted-cover"], calendar: fixedCalendar
+        )
+        XCTAssertEqual(loaded.availableYears, [2026])
+        XCTAssertEqual(Set(loaded.momentByID.keys), ["recap-kept"])
+        let page = try XCTUnwrap(loaded.page)
+        assertOnlyKeptPhoto(page.recap)
+        XCTAssertEqual(page.yearOrder, ["recap-kept"])
+
+        // The iPhone's export hands this snapshot to the collector.
+        YearRecapLoader.resetCache()
+        let snapshot = await YearRecapLoader.loadSnapshot(
+            store: store, container: library.container, coverIDs: ["recap-deleted-cover"], calendar: fixedCalendar
+        )
+        XCTAssertEqual(snapshot.moments.map(\.id), ["recap-kept"])
+        let exported = await MemoryBookCollector.collectYearRecapData(
+            year: 2026, container: library.container, coverIDs: ["recap-deleted-cover"],
+            calendar: fixedCalendar, snapshot: snapshot
+        )
+        assertOnlyKeptPhoto(try XCTUnwrap(exported).recap)
+    }
+
+    @MainActor
+    func testYearPDFIgnoresRecentlyDeletedPhotosUntilTheyAreRestored() async throws {
+        let library = try makeLibraryWithDeletedPhotos()
+        let covers: Set<String> = ["recap-deleted-cover"]
+
+        let collected = await YearRecapPDFModel.collectYearData(
+            year: 2026, container: library.container, coverIDs: covers, calendar: fixedCalendar
+        )
+        let data = try XCTUnwrap(collected)
+        assertOnlyKeptPhoto(data.recap)
+        XCTAssertEqual(data.moments.map(\.id), ["recap-kept"])
+        // Every photo of 2024 is deleted, so there is no such year.
+        let emptyYear = await YearRecapPDFModel.collectYearData(
+            year: 2024, container: library.container, calendar: fixedCalendar
+        )
+        XCTAssertNil(emptyYear)
+
+        // Restored photos count again.
+        for item in library.deleted { item.deletedAt = nil }
+        try library.container.mainContext.save()
+        let restored = await YearRecapPDFModel.collectYearData(
+            year: 2026, container: library.container, coverIDs: covers, calendar: fixedCalendar
+        )
+        let restoredRecap = try XCTUnwrap(restored).recap
+        XCTAssertEqual(restoredRecap.summary.photoCount, 2)
+        XCTAssertEqual(Set(restoredRecap.summary.cities), ["Kyoto", "Porto"])
+        XCTAssertEqual(restoredRecap.summary.memoryCount, 1)
+        XCTAssertEqual(restoredRecap.coverPhotoID, "recap-deleted-cover")
+
+        // With every photo deleted the library has no year to show.
+        for item in library.deleted + [library.kept] { item.deletedAt = fixedDate(2026, 12, 1) }
+        try library.container.mainContext.save()
+        let none = await YearRecapLoader.loadPageFromContainer(container: library.container, calendar: fixedCalendar)
+        XCTAssertEqual(none.availableYears, [])
+        XCTAssertNil(none.page)
+    }
+
+    @MainActor
+    func testYearReviewOfAnEmptyLibraryHasNoYear() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let loaded = await YearRecapLoader.loadPageFromContainer(container: container, calendar: fixedCalendar)
+        XCTAssertEqual(loaded.availableYears, [])
+        XCTAssertNil(loaded.page)
+        let data = await YearRecapPDFModel.collectYearData(year: 2026, container: container, calendar: fixedCalendar)
+        XCTAssertNil(data)
+    }
+
     func testBuildPageResolvesLocalDayKeyNilFromCaptureDate() throws {
         let mNoKey = RecapMomentInput(
             id: "m-capture-only",

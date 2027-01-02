@@ -24,19 +24,24 @@ final class DailyTourUITests: PhoneTourCase {
             missing("02", "收件人多选面板", "没找到收件人胶囊")
         }
 
-        if let newCircle = find("recipient.picker.newCircle") {
-            newCircle.tap()
-            shot("03", "新建日常小群面板", when: "circle.manage.sheet", else: "点新建小群后没弹出建群面板")
-            find("circle.manage.close")?.tap()
-        } else {
-            missing("03", "新建日常小群面板", "没找到新建小群入口")
-        }
+        find("recipient.picker.close")?.tap()
 
         if let sendButton = find("writing.recipient.send") {
             sendButton.tap()
             shot("04", "发出后 5 秒真撤回条", when: "daily.undo.banner", else: "点发送后没出现 5 秒撤回条")
         } else {
             missing("04", "发出后 5 秒真撤回条", "没找到发送圆钮")
+        }
+        // Making a circle is not offered for now, so this stop asks for it (`NewCircleFlag`).
+        relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES", "-MomentsNewCircle", "YES"])
+        find("writing.prompt")?.tap()
+        find("writing.recipient.pill")?.tap()
+        if let newCircle = find("recipient.picker.newCircle") {
+            newCircle.tap()
+            shot("03", "新建日常小群面板", when: "circle.manage.sheet", else: "点新建小群后没弹出建群面板")
+            find("circle.manage.close")?.tap()
+        } else {
+            missing("03", "新建日常小群面板", "没找到新建小群入口")
         }
         finish()
     }

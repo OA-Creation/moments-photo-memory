@@ -15,6 +15,7 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///
 /// - `settings.json`: the ``SharingScope``, which side of the share this
 ///   account is on, and the partner's account.
+/// - `share-history.json`: the ``ShareHistory`` as this device saw it.
 /// - `<role>/` (``engineFolder(accountFolder:role:)``): the sync engine's own
 ///   store, with
 ///   - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
@@ -271,6 +272,8 @@ public final class SyncStateStore {
     }
 
     private static let settingsFileName = "settings.json"
+    private static let shareHistoryFileName = "share-history.json"
+    private static let shareHostsFileName = "share-hosts.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
     private static let restoredKeysFileName = "restored-keys.json"
@@ -330,7 +333,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName]
+            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName, shareHostsFileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)
@@ -375,6 +378,18 @@ public final class SyncStateStore {
             }
             for engine in engines { try finishForgetting(in: engine, fileManager: fileManager) }
         }
+    }
+
+    /// For an engine whose zone holds what this device's library does not,
+    /// such as a small group found in iCloud on a new device: it reads the
+    /// whole zone before it sends anything (``isRebuildingEmptyLibrary``),
+    /// and never creates the zone. Progress left in `folder` is forgotten.
+    public static func readWholeZoneFirst(
+        in folder: URL, now: Date = Date(), fileManager: FileManager = .default
+    ) throws {
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try writeMark(RestoreMark(restoredAt: now, forgotten: false, rebuildingEmptyLibrary: true), in: folder)
+        try finishForgetting(in: folder, fileManager: fileManager)
     }
 
     private static let progressFiles: Set<String> = [
@@ -604,6 +619,67 @@ public final class SyncStateStore {
         }
     }
 
+    /// ``ShareHistory/formerPartner(among:hadShare:)`` for this account's
+    /// folder. `others`: the accounts other than this one that the library
+    /// names. With several accounts on this device nothing says under which of
+    /// them something was shared, or which are the same person's: then any
+    /// trace of a share means that it isn't known with whom.
+    public func formerPartner(among others: Set<String>, fileManager: FileManager = .default) -> String? {
+        let root: URL = folder.deletingLastPathComponent()
+        let own: String = folder.lastPathComponent
+        guard let names = try? fileManager.contentsOfDirectory(atPath: root.path) else { return ShareHistory.unknownPartner }
+        let earlier: [URL] = names.filter { $0.hasPrefix("account-") && $0 != own }.map { root.appendingPathComponent($0, isDirectory: true) }
+        // Whoever joined somebody's share has this folder. An owner's is also
+        // there when nobody came.
+        let joinedOne: Bool = ([folder] + earlier).contains {
+            fileManager.fileExists(atPath: Self.engineFolder(accountFolder: $0, role: .participant).path)
+        }
+        if earlier.isEmpty { return ShareHistory.formerPartner(among: others, hadShare: joinedOne) }
+        let sharedOne: Bool = earlier.contains { (account: URL) -> Bool in
+            let file: URL = account.appendingPathComponent(Self.settingsFileName)
+            guard fileManager.fileExists(atPath: file.path) else { return false }
+            guard let data = try? Data(contentsOf: file), let settings = try? Self.decoder.decode(Settings.self, from: data) else { return true }
+            return settings.role != nil || settings.partnerAccountID != nil || settings.joinedParticipantIDs?.isEmpty == false
+        }
+        let somebodyElse: Bool = others.contains {
+            !fileManager.fileExists(atPath: Self.accountFolder(root: root, accountID: $0).path)
+        }
+        return joinedOne || sharedOne || somebodyElse ? ShareHistory.unknownPartner : nil
+    }
+
+    /// Forgets how far the engines of one account got, as on a device where
+    /// that account never synced. The engines' own state goes first, so that
+    /// none goes on from there after a stop in the middle. Which share it is
+    /// in now is read from iCloud again; what an earlier one brought goes, as
+    /// after any share that is over (``Settings/receivedStays``).
+    static func forgetProgress(accountFolder: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: accountFolder.path) else { return }
+        if !isInNoShare(accountFolder: accountFolder) {
+            let store = try SyncStateStore(folder: accountFolder)
+            let received: Bool = store.loadSettings().role != .owner
+            try store.saveSettings(Settings(receivedStays: received ? true : nil))
+        }
+        let engines: [URL] = [Role.owner, .participant].map { engineFolder(accountFolder: accountFolder, role: $0) }
+            + [SyncSpace.shared, .own, .ownPreviews].map { engineFolder(accountFolder: accountFolder, space: $0) }
+        for folder in [accountFolder] + engines where files.fileExists(atPath: folder.path) {
+            let items: [String] = try files.contentsOfDirectory(atPath: folder.path)
+                .filter { progressFiles.contains($0) || $0 == restoredFileName }.sorted()
+            for item in items.filter({ $0.hasPrefix("engine-") }) + items.filter({ !$0.hasPrefix("engine-") }) {
+                try files.removeItem(at: folder.appendingPathComponent(item))
+            }
+        }
+    }
+
+    /// Whether the account with this folder is in no share, by its settings;
+    /// false when they can't be read.
+    static func isInNoShare(accountFolder: URL) -> Bool {
+        let file: URL = accountFolder.appendingPathComponent(settingsFileName)
+        guard FileManager.default.fileExists(atPath: file.path) else { return true }
+        guard let data = try? Data(contentsOf: file), let settings = try? decoder.decode(Settings.self, from: data) else { return false }
+        return settings.role == nil && settings.receivedStays != true
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {
@@ -818,6 +894,29 @@ public final class SyncStateStore {
 
     public func saveSettings(_ settings: Settings) throws {
         try save(settings, to: "settings.json")
+    }
+
+    /// With whom this account shared and when, as far as this device saw it
+    /// itself. Beside the settings, which start anew when a share ends, and
+    /// kept when the library is restored. Nil: never written. A damaged file
+    /// counts as never written.
+    public func loadShareHistory() -> Set<ShareHistory.Entry>? {
+        load([ShareHistory.Entry].self, from: Self.shareHistoryFileName).map(Set.init)
+    }
+
+    public func saveShareHistory(_ entries: Set<ShareHistory.Entry>) throws {
+        try save(entries.sorted { $0.key < $1.key }, to: Self.shareHistoryFileName)
+    }
+
+    /// The people whose share this account was a guest in on this device, as
+    /// opaque digests like in ``ShareHistory``. Nil: never written down. It
+    /// outlives the share, and a restore, which brings their things back.
+    public func loadShareHosts() -> Set<String>? {
+        load([String].self, from: Self.shareHostsFileName).map(Set.init)
+    }
+
+    public func saveShareHosts(_ hosts: Set<String>) throws {
+        try save(hosts.sorted(), to: Self.shareHostsFileName)
     }
 
     // MARK: Server versions (merge bases)
@@ -1256,6 +1355,24 @@ public final class SyncStateStore {
     /// Forget everything this account synced. Local photos and memories are
     /// not touched; they live in the app's own store.
     public func reset() throws {
+        forgetWhatIsInMemory()
+        restoreStage = RestoreStage.none
+        if fileManager.fileExists(atPath: folder.path) {
+            try fileManager.removeItem(at: folder)
+        }
+        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
+    }
+
+    /// ``readWholeZoneFirst(in:now:fileManager:)`` for a store in use. If the
+    /// mark can't be written, everything stays as it was.
+    public func startReadingWholeZone() throws {
+        try Self.writeMark(RestoreMark(restoredAt: Date(), forgotten: false, rebuildingEmptyLibrary: true), in: folder)
+        forgetWhatIsInMemory()
+        restoreStage = nil
+        try Self.finishForgetting(in: folder, fileManager: fileManager)
+    }
+
+    private func forgetWhatIsInMemory() {
         droppedOnDisk = Dropped()
         baseLRU.removeAll()
         onBaseChanged?(nil, nil)
@@ -1270,12 +1387,7 @@ public final class SyncStateStore {
         deferredNameUpdates.removeAll()
         legacyNamesFallback = nil
         legacyNamesChecked = false
-        restoreStage = RestoreStage.none
         restoredAtValue = nil
-        if fileManager.fileExists(atPath: folder.path) {
-            try fileManager.removeItem(at: folder)
-        }
-        try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
     public static func shardIndex(_ key: SyncRecordKey) -> Int {

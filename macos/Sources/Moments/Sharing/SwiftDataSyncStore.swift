@@ -426,6 +426,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             }
         }
         hasUnflushedSyncWrites = false
+        ShareHistoryMarks.noteSaved()
         try orphans.save()
     }
 

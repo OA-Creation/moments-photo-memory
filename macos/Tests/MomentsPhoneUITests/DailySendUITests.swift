@@ -30,6 +30,9 @@ final class DailySendUITests: PhoneUITestCase {
         XCTAssertLessThanOrEqual(mediumConfirm.frame.maxY, app.frame.maxY, "RecipientPickerSheet CTA must not clip below .medium detent")
         _ = expect("recipient.picker.option.couple", "Default Us option missing in recipient picker")
         _ = expect("recipient.picker.action.systemShare", "External system share option missing")
+        // Making a new circle is not offered for now (`NewCircleFlag`).
+        XCTAssertNil(find("recipient.picker.newCircle", timeout: 1), "The New Circle tile must be hidden")
+        XCTAssertNil(find("recipient.picker.action.createCircle", timeout: 1), "The New Circle row must be hidden")
         let onlyMe = expect("recipient.picker.action.onlyMe", "Save for Only Me option missing")
         // This photo is in a shared chapter: its words reach the other person, so the page must not say "Only me".
         XCTAssertTrue(onlyMe.label.contains("Keep with the photo"), "Picker row must not promise privacy; got: \(onlyMe.label)")
@@ -167,7 +170,7 @@ final class DailySendUITests: PhoneUITestCase {
     }
 
     func testCreateNewCircleFromRecipientPickerAndMultiSelect() {
-        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES", "-MomentsNewCircle", "YES"])
 
         if let prompt = find("writing.prompt", timeout: 8) {
             prompt.tap()

@@ -273,6 +273,7 @@ private struct MacDailyReplyField: View {
     let onSubmit: (String) -> Bool
     @State private var draft: String
     @State private var keeper: DailyReplyDraftKeeper
+    @State private var shown = FieldWords(.line)
     @FocusState private var isFocused: Bool
 
     init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSubmit: @escaping (String) -> Bool) {
@@ -287,26 +288,31 @@ private struct MacDailyReplyField: View {
             TextField(String(localized: "Write a reply…", table: "Recent"), text: $draft)
                 .textFieldStyle(.plain).font(.callout).foregroundStyle(Paper.ink)
                 .focused($isFocused)
+                .read(by: shown, in: $draft, isFocused: isFocused)
                 .onSubmit(submit)
                 .accessibilityIdentifier("recent.daily.replyField.\(momentID)")
-            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(action: submit) {
-                    Text("Send").font(.caption.weight(.medium)).foregroundStyle(Paper.accent)
-                }.buttonStyle(.plain).accessibilityIdentifier("recent.daily.replySend.\(momentID)")
+            FieldWordsReader {
+                if !shown.words(draft).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(action: submit) {
+                        Text("Send").font(.caption.weight(.medium)).foregroundStyle(Paper.accent)
+                    }.buttonStyle(.plain).accessibilityIdentifier("recent.daily.replySend.\(momentID)")
+                }
             }
         }
-        .keepingDailyReply(draft, with: keeper)
+        .keepingDailyReply(draft, with: keeper) { shown.words(draft) }
         // Kept on leaving the field, so quitting only has to ask the field being typed in.
         .onChange(of: isFocused) { _, isFocused in
-            if !isFocused { keeper.keep(draft) }
+            if !isFocused { keeper.keep(shown.now(draft)) }
         }
-        .savesBeforeQuit(when: isFocused) { keeper.keep(draft) }
+        .savesBeforeQuit(when: isFocused) { keeper.keep(shown.words(draft)) }
     }
 
     private func submit() {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = shown.now(draft)
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, onSubmit(trimmed) else { return }
-        keeper.finish(sent: draft)
+        keeper.finish(sent: words)
+        shown.clear()
         draft = ""
     }
 }

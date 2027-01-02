@@ -261,4 +261,31 @@ final class FriendWaysOutAppTests: XCTestCase {
             controller.friendAccountSettled = nil
         }
     }
+
+    /// On the Mac the library stays with its account: whoever else signs in
+    /// has no friends' chapters here, and the earlier account's pictures go.
+    func testAnotherAccountOnTheMacIsNobodyForFriends() async throws {
+        let library: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        container = library
+        library.mainContext.insert(Memory(text: "Mine", mediaID: "photo"))
+        try library.mainContext.save()
+        let root: URL = folder.appending(path: "sync", directoryHint: .isDirectory)
+        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "account-A"))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: library, accountID: "account-A", settingsStore: store)
+        controller.testOnRebuildEngines = { (_: URL) in }
+        controller.testRoleDiscoverySnapshot = { (account: String) in ShareRoleDiscovery.Snapshot(currentAccountID: account) }
+        var told: [String?] = []
+        controller.friendAccountSettled = { (id: String?) in
+            told.append(id)
+            let now: String? = controller.testCurrentAccountID
+            XCTAssertTrue(now == nil || now == id, "It is over for the account before")
+        }
+        await controller.testApplyAccountAnswer(.signedOut, root: root)
+        await controller.testApplyAccountAnswer(.signedIn("account-A"), root: root)
+        await controller.testApplyAccountAnswer(.signedIn("account-B"), root: root)
+        XCTAssertNotNil(controller.libraryOfAnother)
+        XCTAssertEqual(told, [nil, "account-A", nil])
+        controller.friendAccountSettled = nil
+    }
 }
