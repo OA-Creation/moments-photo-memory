@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- No other scripts, no statistics, nothing loaded: this page can read the invitation after #. The hashes change with the style and the script. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-99WIAWZp28OAXln0Yyqf/RqnEd/OtAFdbqThALJPu/A='; script-src 'sha256-Db+sU4TDjSJrf6SkEZDqYqNxynvY8QqT5HQjmZEn2fs='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Moments</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#FFFDF9;color:#2B211C;font:17px/1.6 "PingFang SC",system-ui,sans-serif}
+.pic{height:42vh;background:#C6DDE7}svg{display:block;width:100%;max-width:600px;height:100%;margin:auto}
+main{max-width:480px;margin:auto;padding:24px;display:flex;flex-direction:column;gap:12px}h1{font-size:30px;line-height:1.2;margin:0}p{margin:0}
+a{display:block;min-height:50px;border-radius:25px;font-weight:700;text-align:center;padding:11px;text-decoration:none;border:1.5px solid #A93A22;color:#A93A22}
+#open{background:#A93A22;color:#fff}small{font-size:14px;color:#5E5048}#tip{background:#2B211C;color:#fff;padding:12px 16px;font-weight:700;text-align:right}[hidden]{display:none!important}</style></head>
+<body><div id="tip" hidden></div><div class="pic"><svg aria-hidden="true" viewBox="60 100 240 170" preserveAspectRatio="xMidYMid slice"><ellipse cx="180" cy="236" rx="78" ry="62" fill="#E2873B"></ellipse>
+<path d="M112 176l6-58 42 30zM248 176l-6-58-42 30z" fill="#E2873B"></path><path d="M121 158l3-26 20 15zM239 158l-3-26-20 15z" fill="#F4C3A5"></path>
+<ellipse cx="180" cy="184" rx="72" ry="54" fill="#E2873B"></ellipse>
+<path d="M180 132v20M164 134l3 15M196 134l-3 15" stroke="#B95F20" stroke-width="6" stroke-linecap="round"></path>
+<path d="M112 184h16M114 197l14-3M248 184h-16M246 197l-14-3" stroke="#B95F20" stroke-width="5" stroke-linecap="round"></path>
+<ellipse cx="180" cy="203" rx="28" ry="19" fill="#FBE9D8"></ellipse>
+<path d="M140 184q10 9 20 0M200 184q10 9 20 0" fill="none" stroke="#2B211C" stroke-width="4" stroke-linecap="round"></path>
+<path d="M174 194h12l-6 7z" fill="#B0452F"></path><path d="M180 201v4q-6 7-12 2M180 205q6 7 12 2" fill="none" stroke="#2B211C" stroke-width="2.6" stroke-linecap="round"></path><path d="M84 238L52 272 74 288 96 250zM276 238l32 34-22 16-22-38z" fill="#C89A66"></path>
+<rect x="84" y="238" width="192" height="172" fill="#DDB27E"></rect><rect x="84" y="238" width="192" height="10" fill="#B98A55"></rect><rect x="116" y="226" width="34" height="32" rx="16" fill="#E2873B"></rect><rect x="210" y="226" width="34" height="32" rx="16" fill="#E2873B"></rect><path d="M127 247v8M138 247v8M221 247v8M232 247v8" stroke="#B95F20" stroke-width="2.5" stroke-linecap="round"></path></svg></div>
+<main><h1 id="title"></h1><p id="say"></p><a id="open" hidden></a><a id="install" hidden></a><small id="back" hidden></small></main>
+<script>
+// The public TestFlight address. While empty the install button is not shown.
+const install = '';
+const words = {
+  zh: {title: '有空来逛逛', tip: '点右上角 •••，选「在浏览器打开」', chat: '微信里不能直接打开 Moments，换到浏览器就行。', look: '照片都在 Moments 里，看看就好。', open: '打开 Moments', install: '还没装？先装 Moments', back: '装好以后回到这一页，点「打开 Moments」。', broken: '这个链接不完整，请对方再发一次。'},
+  de: {title: 'Schau mal rein', tip: 'Tippe oben rechts auf ••• und öffne die Seite im Browser', chat: 'In WeChat lässt sich Moments nicht direkt öffnen. Im Browser klappt es.', look: 'Die Fotos sind in Moments. Einfach gucken.', open: 'Moments öffnen', install: 'Noch nicht da? Moments installieren', back: 'Danach hierher zurück und auf „Moments öffnen“ tippen.', broken: 'Der Link ist unvollständig. Lass ihn dir noch einmal schicken.'},
+  en: {title: 'Drop by anytime', tip: 'Tap ••• at the top right, then open in your browser', chat: 'WeChat can’t open Moments directly. Your browser can.', look: 'The photos are in Moments. Just look.', open: 'Open Moments', install: 'Don’t have it? Get Moments first', back: 'Then come back to this page and tap “Open Moments”.', broken: 'This link is incomplete. Ask for it to be sent again.'},
+};
+const lang = ['zh', 'de'].find(l => navigator.language.toLowerCase().startsWith(l)) || 'en';
+const $ = id => document.getElementById(id);
+function show() {
+  // Only the token travels after #, so the button can lead nowhere but to an iCloud share.
+  const token = /^#([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+  const chat = /MicroMessenger/i.test(navigator.userAgent);
+  const ready = Boolean(token) && !chat;
+  for (const id of ['title', 'tip', 'open', 'install', 'back']) $(id).textContent = words[lang][id];
+  $('say').textContent = words[lang][!token ? 'broken' : chat ? 'chat' : 'look'];
+  $('tip').hidden = !token || !chat;
+  $('open').hidden = !ready;
+  $('install').hidden = $('back').hidden = !ready || !install;
+  if (ready) $('open').href = 'https://www.icloud.com/share/' + token; else $('open').removeAttribute('href');
+  if (install) $('install').href = install;
+}
+document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : lang;
+addEventListener('hashchange', show);
+show();
+</script></body></html>

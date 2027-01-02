@@ -412,7 +412,8 @@ screens from here together with the shared app files listed in
 | `docs` | This map, design rules, the sharing lab and release notes (`docs/release-notes/`); `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
-| `tests` | Tests of the scripts |
+| `tests` | Tests of the scripts and of `web` |
+| `web` | The page an invitation card's code opens, served by GitHub Pages (`.github/workflows/invitation-page.yml`) |
 <!-- end directories -->
 
 ## Adding user-visible text
@@ -632,6 +633,9 @@ The rules are in `AGENTS.md` (CI, Pull requests and merging), `.claude/rules/ci.
   Before a tag, check both stored profiles: the iPhone's in the `verify_signing` run, the Mac's with `release-mac.yml` and `verify_profile`, about a minute on Linux. A tag starts both releases, and the iPhone's does not wait for the Mac's.
 - The invitation can go out as a picture whose code holds the one-time link (`InvitationCard`), drawn as one of six fixed cards the person chooses from (`InvitationCardStyle`). It names nobody, stays in memory only, and goes out only if its code reads back as exactly that link; otherwise the plain link is sent.
   Once `InvitationPage.address` names a web page, the code holds that page with only the link's token after `#`, which a browser never sends to the page's host, and the card's words change with it. It stays nil until the page is online and its button, the iCloud link itself, is tested on both devices.
+  The page is `web/index.html` on this repository's GitHub Pages. It loads and sends nothing (`tests/test_invitation_page.py`); GitHub sees the visitor's IP address, never the invitation.
+  Cards already sent will hold the address, `https://oa-creation.github.io/moments-photo-memory/`, and GitHub redirects no Pages address: never rename or move the repository or its organization.
+  `invitation-page.yml` publishes it, by hand from `main` only, and stops while Pages still serves a branch or the page has no public TestFlight link.
 - `release-mac.yml` with `verify_signing` rehearses a release by hand on any branch: the steps of a real one up to the stapled DMG, in a job whose token only reads. It makes no Release and no `appcast.xml`, and keeps no artifact, since anyone can download those of a public repository.
   With `notarize` on (the default) it sends the DMG to Apple, which needs the owner's go-ahead like any notarization; with it off it only signs. It does not try the Sparkle key.
 - Both release workflows check with `scripts/release_symbols.py` that the archive holds the debug symbols of exactly this build, and keep them as an artifact of their own (`…-symbols-<attempt>`), before anything is published.
