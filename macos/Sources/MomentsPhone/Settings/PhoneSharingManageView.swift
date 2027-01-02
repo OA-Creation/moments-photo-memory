@@ -324,7 +324,10 @@ struct PhoneSharingManageView: View {
 
     private func startInvitation(tripIDs: Set<String>) {
         guard !isInviting, !isExitBusy else { return }
-        Task { await status.startShareInvitation(tripIDs: tripIDs) }
+        Task {
+            await status.startShareInvitation(tripIDs: tripIDs)
+            if status.mustStopBeforeInviting { confirmStop = true }
+        }
     }
 
     private func seedPreselection() {

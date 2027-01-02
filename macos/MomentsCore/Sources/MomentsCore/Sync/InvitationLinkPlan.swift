@@ -18,6 +18,17 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         case sentBefore(participantID: String)
         /// Nobody waits with a one-time link: add a participant with one.
         case new
+        /// Somebody was in this share and nobody is now: it lets nobody in
+        /// any more. It ends first, and the next one has a zone of its own.
+        case needsNewShare
+
+        /// Somebody who is not in the share yet can join with it.
+        public var letsSomebodyIn: Bool {
+            switch self {
+            case .sentBefore, .new: true
+            case .share, .needsNewShare: false
+            }
+        }
     }
 
     public var link: Link
@@ -50,13 +61,19 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         }
     }
 
-    public init(for participants: [Participant]) {
+    /// `somebodyWasIn`: what the owner's devices remember of this share. Once
+    /// the place of whoever left has ended, iCloud no longer shows it.
+    public init(for participants: [Participant], somebodyWasIn: Bool) {
         let guests = participants.filter { !$0.isOwner }
         let out = guests.filter { !$0.hasAccepted }
         if guests.contains(where: \.hasAccepted) {
             link = .share
             ended = out.map(\.id)
-        } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink && !$0.wasTaken }) {
+        } else if somebodyWasIn || out.contains(where: { $0.hasOneTimeLink && $0.wasTaken }) {
+            link = .needsNewShare
+            // Without a clear answer they may still be in: nobody is put out.
+            ended = out.filter(\.isWaiting).map(\.id)
+        } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
             link = .sentBefore(participantID: sent.id)
             ended = out.map(\.id).filter { $0 != sent.id }
         } else {

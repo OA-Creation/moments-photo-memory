@@ -960,7 +960,10 @@ private struct SharingLibrarySections: View {
             Task {
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let link = await sharing.invitationLink(tripIDs: trips), sharing.phase == .invited else { return }
+                let made: URL? = await sharing.invitationLink(tripIDs: trips)
+                // The partner left: the next person gets a share of their own.
+                if made == nil, sharing.mustStopBeforeInviting { confirmStop = true }
+                guard let link = made, sharing.phase == .invited else { return }
                 if let card = InvitationCard.picture(for: link) {
                     invitation = InvitationToSend(link: link, card: card)
                     return

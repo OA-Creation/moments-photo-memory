@@ -512,6 +512,90 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(store.loadSettings(), settings)
     }
 
+    private typealias Place = InvitationLinkPlan.Participant
+
+    /// One share is for one person. Whatever says that somebody was in is
+    /// enough, and nothing else changes: the person decides about stopping.
+    func testAfterSomebodyLeftSendingAgainGivesNoLink() async throws {
+        let left = Place(id: guest, isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true, wasTaken: true)
+        let open = Place(id: "open", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)
+        let end = ShareHistory.Entry(.end, partner: "a", at: t0.addingTimeInterval(60))
+        let cases: [(name: String, places: [Place], partner: String?, joined: [String]?, history: [ShareHistory.Entry], saves: Int)] = [
+            ("their place", [left], nil, nil, [], 1),
+            ("their name", [], "acct-partner", [], [], 0),
+            ("joined before", [], nil, [guest], [], 0),
+            ("another device's word", [], nil, nil, [end], 0),
+            ("a link made since", [open], "acct-partner", nil, [], 1)
+        ]
+        for item in cases {
+            let (controller, store) = try inviting(role: .owner, name: "after-\(item.name)")
+            let container = try XCTUnwrap(containers.last)
+            var settings = controller.testSettingsSnapshot
+            settings.partnerAccountID = item.partner
+            settings.joinedParticipantIDs = item.joined
+            try store.saveSettings(settings)
+            _ = try ShareHistoryMarks.add(Set(item.history), to: container)
+            controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+            controller.testOnRebuildEngines = { _ in }
+            controller.testFetchOwnerShareOverride = { _ in self.ownShare() }
+            controller.testPlanParticipantsOverride = { _ in item.places }
+            var saves = 0
+            controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+                saves += 1
+                return share
+            }
+
+            let link = await controller.invitationLink(tripIDs: ["trip-paris"])
+
+            XCTAssertNil(link, item.name)
+            XCTAssertTrue(controller.mustStopBeforeInviting, item.name)
+            XCTAssertNil(controller.lastError, item.name)
+            XCTAssertEqual(saves, item.saves, item.name)
+            XCTAssertEqual(store.loadSettings(), settings, item.name)
+            XCTAssertEqual(controller.sharedTripIDs, ["trip-paris"], item.name)
+            XCTAssertFalse(controller.isInviting, item.name)
+        }
+    }
+
+    /// No real one-time link can be made here (`guest`), so the try ends in an
+    /// error: what counts is that it was made.
+    func testAnInvitationNobodyTookIsSentAgain() async throws {
+        let (controller, _) = try inviting(role: .owner, name: "nobody-yet")
+        let earlier = ShareHistory.Entry(.end, partner: "a", at: t0.addingTimeInterval(-60))
+        _ = try ShareHistoryMarks.add([earlier], to: XCTUnwrap(containers.last))
+        controller.testOnRebuildEngines = { _ in }
+        controller.testFetchOwnerShareOverride = { _ in self.ownShare() }
+        controller.testSaveShareOverride = { _ in XCTFail("put somebody out"); throw CKError(.internalError) }
+        controller.testPlanParticipantsOverride = { _ in
+            [Place(id: "open", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)]
+        }
+        _ = await controller.invitationLink(tripIDs: ["trip-paris"])
+        XCTAssertFalse(controller.mustStopBeforeInviting)
+        XCTAssertNotNil(controller.lastError)
+    }
+
+    /// A device that hasn't read its person's own zone yet can't know who was
+    /// in a share it finds in iCloud: it waits for that.
+    func testADeviceNewToTheShareAsksTheOthersFirst() async throws {
+        let (controller, _) = try inviting(role: nil, name: "new-device")
+        let container = try XCTUnwrap(containers.last)
+        let gate: ShareHistoryGate = controller.shareHistoryGate
+        gate.enginesStart(hasOwnZone: true)
+        controller.testOnRebuildEngines = { _ in }
+        controller.testSavedShareOverride = { self.ownShare() }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        let reading = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(400))
+            _ = try ShareHistoryMarks.add([.init(.end, partner: "a", at: self.t0)], to: container)
+            _ = gate.noteOwnZoneRead()
+        }
+        let link = await controller.invitationLink(tripIDs: ["trip-paris"])
+        try await reading.value
+        XCTAssertNil(link)
+        XCTAssertTrue(controller.mustStopBeforeInviting)
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+    }
+
     /// Someone on the share who is not in. Not a real participant: CloudKit
     /// stops a test process that makes one, because it lacks the entitlement
     /// for one-time links. That they really leave the share is the sharing

@@ -1408,7 +1408,7 @@ class InviteLinkScenario(Scenario):
             ("accept", "Partner opens it, never named by the owner / 没填过账号的对方打开并加入", self.step_accept),
             ("joined", "Owner sees the partner joined / 看到「已加入」", self.step_joined),
             ("arrived", "Shared trip arrives with previews / 共享旅程和预览图到达", self.step_arrived),
-            ("left", "She leaves: the link she used is dead, a new one works / 对方退出后：旧链接失效，新链接能用",
+            ("left", "She leaves: the link she used is dead, and the owner gets no new one before he stops sharing / 对方退出后：旧链接失效，先停止共享才有新链接",
              self.step_left),
             ("removed", "Owner stops sharing: she is out and the link is dead / 停止共享后，对方被移出，链接失效",
              self.step_removed),
@@ -1482,6 +1482,16 @@ class InviteLinkScenario(Scenario):
         self.wait_phase(self.owner, {"invited"}, sync_both=True)
         # His app ends her place by itself, before anyone presses Invite.
         detail = self.refused(old, "the link she had used before leaving")
+        # One share is for one person: whoever comes next gets another.
+        try:
+            self.make_link()
+        except LabError as error:
+            if "stop sharing first" not in str(error):
+                raise
+        else:
+            raise LabError("owner: gave a link to a share somebody had been in")
+        self.send_retrying(self.owner, "stopSharing")
+        self.wait_phase(self.owner, {"notShared"})
         self.url = self.make_link()
         if self.url == old:
             raise LabError("owner: the link she had used was handed out again")

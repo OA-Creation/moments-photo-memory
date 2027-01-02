@@ -519,6 +519,7 @@ Change one only with the owner's answer, and keep the privacy policy true to it 
   A share that had ended before the app did this, and what a restored library brings back, is cleared at the next account check, once it is written down that somebody was in a share (`ShareHistory`).
   If the file can't be written, nothing is removed: the sync settings remember it (`receivedStays`), and it is tried again when the app comes to the front and before this device takes up or starts another share.
   Until then the device syncs nothing, as the other person's chapters would count as its person's own.
+  One share is for one person: once the partner left, no link is made for it (`InvitationLinkPlan.Link.needsNewShare`), and "Send the invitation again…" asks the owner to stop sharing first, after which a new share starts with a zone of its own.
   The file never syncs and is never read back; after joining again the zone's own copies return.
   A small group that is left, dissolved or ended by its owner goes the same way: this person's own words in it are in the file before its posts leave the device.
   It can be left or dissolved only once all of it has been read; until then the action fails.
