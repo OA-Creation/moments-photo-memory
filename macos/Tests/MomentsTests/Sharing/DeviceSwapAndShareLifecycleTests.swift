@@ -546,7 +546,8 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         let after1 = PersonBindingStore.bindings(in: ModelContext(container1))
         XCTAssertNil(after1.binding(for: "p-partner"))
         XCTAssertEqual(after1.binding(for: "p-friend")?.target, .circle("c-friends"))
-        XCTAssertEqual(controller1.testPendingPhoneSavedKeys, [bindingKey], "partial binding cleanup on phonePushOnly must queue saved key")
+        let marks1 = try shareMarks(in: container1, endedWith: "owner-1")
+        XCTAssertEqual(controller1.testPendingPhoneSavedKeys, marks1.union([bindingKey]), "partial binding cleanup on phonePushOnly must queue saved key")
         XCTAssertTrue(controller1.testPendingPhoneDeletedKeys.isEmpty)
 
         // 2. phonePushOnly owner forgetSyncing(removingReceived: false) removing last binding -> deleted key.
@@ -568,7 +569,8 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         await controller2.testForgetSyncing(removingReceived: false)
 
         XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(container2)).isEmpty)
-        XCTAssertTrue(controller2.testPendingPhoneSavedKeys.isEmpty)
+        let marks2 = try shareMarks(in: container2, endedWith: "partner-1")
+        XCTAssertEqual(controller2.testPendingPhoneSavedKeys, marks2)
         XCTAssertEqual(controller2.testPendingPhoneDeletedKeys, [bindingKey], "last-binding cleanup on phonePushOnly must queue deleted key")
 
         // 3. Storage error in removeReceivedRecords falls back to clearPartnerBindings and still queues deleted key.
@@ -613,6 +615,17 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// The start and the end of a share that is over, which go to this
+    /// person's other devices (`ShareHistory`): exactly these two.
+    private func shareMarks(in container: ModelContainer, endedWith account: String) throws -> Set<SyncRecordKey> {
+        let entries: Set<ShareHistory.Entry> = try ShareHistoryMarks.entries(in: ModelContext(container))
+        let partner: String = SharingController.accountMark(of: account)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertTrue(entries.contains(.init(.start, partner: partner, at: Date(timeIntervalSince1970: 0))))
+        XCTAssertTrue(ShareHistory(entries).hasEnded(partner))
+        return Set(entries.map { CrossDeviceSyncKeys.syncedDecisionRecordKey(forKey: $0.key) })
+    }
 
     private static func makeSyntheticGradientImage(seed: UInt8) -> CGImage? {
         let width = 32
