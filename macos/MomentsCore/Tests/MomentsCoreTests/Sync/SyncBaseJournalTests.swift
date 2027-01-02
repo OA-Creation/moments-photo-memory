@@ -65,7 +65,9 @@ final class SyncBaseJournalTests: XCTestCase {
             let held: Int = try sizeOfFiles(in: folder)
             let written: Int = state.bytesWrittenToBases + state.bytesWrittenToNames + state.bytesWrittenToPending
             print("SYNCWRITES keyed=\(keyed) photos=\(photos) held=\(held / 1024)KB written=\(written / 1024)KB bases=\(state.bytesWrittenToBases / 1024)KB names=\(state.bytesWrittenToNames / 1024)KB pending=\(state.bytesWrittenToPending / 1024)KB seconds=\(seconds)")
-            XCTAssertLessThan(written, held * 6)
+            // Eight times the state for 5,000 photos and thirty for 20,000,
+            // when each batch rewrote the shards it touched.
+            XCTAssertLessThan(state.bytesWrittenToBases, held * 4)
         }
     }
 
