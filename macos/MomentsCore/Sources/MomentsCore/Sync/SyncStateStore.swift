@@ -763,10 +763,9 @@ public final class SyncStateStore {
         bytesWrittenToPending += data.count
     }
 
-    /// The queue could not be read: changes made here may never be sent, and
-    /// a deletion on the iPhone would be forgotten in silence. Until the zone
-    /// was listed from its start, nothing is sent
-    /// (``SyncCoordinator/noteZoneListed()``). Kept on disk over launches.
+    /// The queue could not be read. Until the zone was listed from its start,
+    /// nothing is sent (``SyncCoordinator/noteZoneListed()``). Kept on disk
+    /// over launches.
     public private(set) lazy var isQueueUnread = exists(Self.queueUnreadFileName)
     private var queueFileIsDamaged = false
 
