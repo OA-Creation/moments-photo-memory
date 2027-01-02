@@ -110,6 +110,10 @@ final class PhotoNoteService {
     /// Kept notes tried again in a row while only the person could put it right.
     @ObservationIgnored private(set) var probes = 0
     @ObservationIgnored private var lastTried: [String: Date] = [:]
+    /// Notes the person asked about that were not sent because their photo
+    /// is in Recently Deleted: they go once it is put back, also on a
+    /// personal plan, where kept notes don't go by themselves.
+    @ObservationIgnored private var heldBack: Set<String> = []
     @ObservationIgnored private var isOnline = true
     @ObservationIgnored private var network: NWPathMonitor?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
@@ -210,7 +214,7 @@ final class PhotoNoteService {
     /// organizing `item.ownMemory` when no kept note remains.
     @discardableResult
     func retry(for item: MediaItem, context: ModelContext) -> Bool {
-        guard !isOrganizing(item) else { return false }
+        guard !isOrganizing(item), Self.isShown(item.id, context: context) else { return false }
         let mediaID = item.id
         let waiting = PhotoNoteStatus.waiting.rawValue
         let failed = PhotoNoteStatus.failed.rawValue
@@ -246,6 +250,7 @@ final class PhotoNoteService {
         guard !asked.isEmpty else { return false }
         let noteID = note.id
         let previousFailure = lastFailures[mediaID] ?? note.failure
+        let previousReminder = reminders[noteID]
         reminders[noteID] = nil
         lastFailures[mediaID] = nil
         running[noteID] = mediaID
@@ -261,6 +266,11 @@ final class PhotoNoteService {
                 note.status = reminders[noteID] == nil ? .waiting : .failed
                 lastFailures[mediaID] = note.failure ?? previousFailure
                 context.saveOrReport()
+            case .interrupted:
+                // Nothing came of it: the line with Retry stays.
+                reminders[noteID] = previousReminder
+                lastFailures[mediaID] = previousFailure
+                settle(note, outcome, isRetry: false, context: context)
             default:
                 settle(note, outcome, isRetry: false, context: context)
             }
@@ -404,6 +414,14 @@ final class PhotoNoteService {
         // Read once: the note and its photo may be deleted later.
         let noteID = note.id
         let mediaID = item.id
+        guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
+        // Nothing of a photo in Recently Deleted goes to a model: its words
+        // wait and go when it is put back, as `nextKept` has it.
+        guard Self.isShown(mediaID, context: context) else {
+            heldBack.insert(noteID)
+            return .interrupted
+        }
+        heldBack.remove(noteID)
         note.status = .organizing
         context.saveOrReport()
 
@@ -412,6 +430,11 @@ final class PhotoNoteService {
         var unanswered: AIFailure?
         var interrupted = false
         for organizer in organizers {
+            // Deleted while the model before this one read.
+            guard Self.isShown(mediaID, context: context) else {
+                heldBack.insert(noteID)
+                return .interrupted
+            }
             // Written while the on-device model could run, when Settings › AI
             // says the words never leave this Mac: no other model gets them.
             if note.staysOnDevice, !organizer.staysOnDevice { continue }
@@ -426,7 +449,12 @@ final class PhotoNoteService {
                 }
             }
             do {
-                let result = try await organizer.organize(request, for: priority)
+                // A cloud model asks again just before each send: the words may
+                // have waited in line while the photo was deleted.
+                let leave: AILeave.Check = { Self.isShown(mediaID, context: context) }
+                let result = try await AILeave.$current.withValue(leave) {
+                    try await organizer.organize(request, for: priority)
+                }
                 // Emptied from Recently Deleted, or removed by a sync, while
                 // the model read it: nothing to write to.
                 guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
@@ -469,6 +497,7 @@ final class PhotoNoteService {
             }
         }
         if let unanswered { return .failed(unanswered) }
+        if interrupted, !Self.isShown(mediaID, context: context) { heldBack.insert(noteID) }
         return interrupted ? .interrupted : .noModel
     }
 
@@ -481,12 +510,11 @@ final class PhotoNoteService {
         return ((try? context.fetchCount(notes)) ?? 0) > 0 && ((try? context.fetchCount(items)) ?? 0) > 0
     }
 
-    /// A photo still in the library, where its memory can say why.
+    /// A photo still in the library, where its memory can say why. An id may
+    /// have two rows: one in the library is enough.
     private static func isShown(_ mediaID: String, context: ModelContext) -> Bool {
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })
-        descriptor.fetchLimit = 1
-        guard let item = try? context.fetch(descriptor).first else { return false }
-        return item.deletedAt == nil
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID && $0.deletedAt == nil })
+        return ((try? context.fetchCount(descriptor)) ?? 0) > 0
     }
 
     /// What a try leaves behind: the note organized, dropped, waiting
@@ -600,6 +628,7 @@ final class PhotoNoteService {
     private func forget(_ noteID: String) {
         reminders[noteID] = nil
         lastTried[noteID] = nil
+        heldBack.remove(noteID)
     }
 
     /// The words of a kept note that are no longer in the memory under its
@@ -662,6 +691,11 @@ final class PhotoNoteService {
                Self.isShown(note.mediaID, context: context), lastFailures[note.mediaID] == nil {
                 lastFailures[note.mediaID] = storedFailure
             }
+            // Nothing says why it waits, and its photo is in Recently Deleted.
+            if note.status != .failed, note.failure == nil, !note.staysOnDevice,
+               !Self.isShown(note.mediaID, context: context) {
+                heldBack.insert(note.id)
+            }
             guard note.status != .waiting else { continue }
             let failure = note.failure ?? AIFailure(.other)
             // The newest note still in the library says why, once for each
@@ -682,6 +716,13 @@ final class PhotoNoteService {
         if changed { context.saveOrReport() }
         observers.append(NotificationCenter.default.addObserver(forName: .aiSetupWorks, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.setupWorks() }
+        })
+        // By hand, by Photos, by an import: every way back is a save.
+        // A save in the background never waits for the main thread here.
+        let photo = String(describing: MediaItem.self)
+        observers.append(SyncSaveFilter.observeSaves { [weak self] (changes: SyncLocalChanges, _: ObjectIdentifier?) in
+            guard !changes.isKnown || changes.saved.contains(where: { $0.entityName == photo }) else { return }
+            self?.sendWordsPutBack()
         })
         if watchingNetwork { watchNetwork() }
         if let seconds {
@@ -714,6 +755,17 @@ final class PhotoNoteService {
     func setupWorks() {
         defaults.removeObject(forKey: Self.lastFailureKey)
         reopen(resetting: true, includingDeclined: true)
+    }
+
+    /// Once a photo whose words were held back is in the library again, they
+    /// go now, or when the gate opens.
+    private func sendWordsPutBack() {
+        guard !heldBack.isEmpty, gate == .open, let context else { return }
+        let ids: [String] = Array(heldBack)
+        let notes = (try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        heldBack.formIntersection(notes.map(\.id))
+        guard notes.contains(where: { running[$0.id] == nil && Self.isShown($0.mediaID, context: context) }) else { return }
+        tryKeptNotes()
     }
 
     /// The network came back: words kept for it go now.
@@ -900,7 +952,7 @@ final class PhotoNoteService {
             .filter { (note: PhotoNote) -> Bool in
                 guard AuthorNames.isLocal(note.authorAccountID), running[note.id] == nil, !tried.contains(note.id),
                       since < note.createdAt else { return false }
-                if onDeviceOnly && !note.staysOnDevice { return false }
+                if onDeviceOnly && !note.staysOnDevice && !heldBack.contains(note.id) { return false }
                 return includingDeclined || note.failure?.kind != .refused
             }
             .sorted { (a: PhotoNote, b: PhotoNote) -> Bool in
@@ -911,7 +963,9 @@ final class PhotoNoteService {
             }
         for note in candidates {
             let mediaID = note.mediaID
-            guard let item = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })).first else {
+            // An id may have two rows: the one in the library counts.
+            let rows = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID }))) ?? []
+            guard let item = rows.first(where: { $0.deletedAt == nil }) ?? rows.first else {
                 // The other person's photo that left the share: the memory is
                 // still here, and the note waits with it. Dropped, it would
                 // go from the zone and every other device as if by hand.

@@ -46,6 +46,12 @@ private final class ScriptedOrganizer: NoteOrganizing, @unchecked Sendable {
     }
 }
 
+/// How often a request went out.
+private actor SendCount {
+    private(set) var count = 0
+    func add() { count += 1 }
+}
+
 /// What a test saw while a model read.
 private final class Seen<Value> {
     var value: Value?
@@ -1450,6 +1456,187 @@ final class PhotoNoteTests: XCTestCase {
         service.setupWorks()
         await service.roundFinished()
         XCTAssertEqual(a.status, .nothingFound)
+    }
+
+    func testAPhotoAlreadyInRecentlyDeletedSendsNothingAndItsWordsGoOnceItIsPutBack() async throws {
+        let context = try makeContext()
+        let binned = try photo("a", memory: "Synthetic memory A", in: context)
+        binned.deletedAt = Date()
+        try context.save()
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, [], "Nothing is sent")
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: binned))
+
+        RecentlyDeleted.recover([binned], context: context)
+        for _ in 0..<2000 where note.status != .nothingFound {
+            await Task.yield()
+            await service.roundFinished()
+        }
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+        XCTAssertEqual(note.status, .nothingFound)
+    }
+
+    /// The notes hear of every save, and a save in the background (an import,
+    /// a sync) must not wait for the main thread because of that.
+    func testABackgroundSaveEndsWhileTheMainThreadIsHeld() throws {
+        let context = try makeContext()
+        let service = try startedService(ScriptedOrganizer(.success(NoteOrganizerResult())), context: context)
+        let container: ModelContainer = context.container
+        let saved = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let background = ModelContext(container)
+            background.insert(MediaItem(id: "elsewhere", captureDate: Date(timeIntervalSince1970: 1_700_000_000)))
+            try? background.save()
+            saved.signal()
+        }
+        withExtendedLifetime(service) {
+            XCTAssertEqual(saved.wait(timeout: .now() + 10), .success, "a background save waited for the main thread")
+        }
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "elsewhere" })), 1)
+    }
+
+    /// Kept notes don't go by themselves on a personal plan; words held back
+    /// only because the photo was deleted do, once it is put back.
+    func testWordsHeldBackOnAPersonalPlanGoOnceThePhotoIsPutBack() async throws {
+        let context = try makeContext()
+        let binned = try photo("a", memory: "Synthetic memory A", in: context)
+        binned.deletedAt = Date()
+        try context.save()
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let defaults = try makeDefaults()
+        var service: PhotoNoteService! = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults, requiresManualTrigger: { true })
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, [])
+
+        // The app starts again; the photo comes back another way (Photos, a
+        // sync), beside a second row still in Recently Deleted.
+        service = nil
+        let relaunched = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults, requiresManualTrigger: { true })
+        relaunched.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        insertItem("a", in: context).deletedAt = Date()
+        binned.deletedAt = nil
+        try context.save()
+        for _ in 0..<2000 where note.status != .nothingFound {
+            await Task.yield()
+            await relaunched.roundFinished()
+        }
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+        XCTAssertEqual(note.status, .nothingFound)
+    }
+
+    func testRetryOnADeletedPhotoSendsNothingAndKeepsItsLine() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        item.deletedAt = Date()
+        try context.save()
+        XCTAssertFalse(service.retry(for: item, context: context))
+        XCTAssertEqual(organizer.asked.count, 1)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey)
+        XCTAssertEqual(service.lastFailure(for: item)?.kind, .badKey)
+    }
+
+    /// One id, two rows: the one in the library counts.
+    func testAPhotoWithASecondRowInRecentlyDeletedIsStillSent() async throws {
+        let context = try makeContext()
+        let twin = insertItem("a", in: context)
+        twin.deletedAt = Date()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A"])
+    }
+
+    /// A service that rejects the reasoning parameter gets the question once
+    /// more without it: not when the photo was deleted in between.
+    func testTheSecondSendOfAQuestionAsksAgain() async throws {
+        let context = try makeContext()
+        for (deletes, expected) in [(false, 2), (true, 1)] {
+            let item = try photo("photo-\(deletes)", memory: "Synthetic memory", in: context)
+            let sends = SendCount()
+            // A name of its own: a rejection is remembered per model.
+            let endpoint = AIEndpoint(
+                style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")),
+                apiKey: "k", model: "synthetic-\(UUID().uuidString)", reasoningEffort: .low
+            )
+            let rejects = answering(400, ["error": ["message": "Unsupported parameter: reasoning_effort"]])
+            let cloud = CloudOrganizer(endpoint: .success(endpoint), send: { (request: URLRequest) in
+                await sends.add()
+                if deletes {
+                    try await MainActor.run {
+                        item.deletedAt = Date()
+                        try context.save()
+                    }
+                }
+                return try await rejects(request)
+            }, throttle: AIThrottle())
+            let service = try makeService({ [cloud] })
+            let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+            for _ in 0..<500 where !service.runningNoteIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            let count = await sends.count
+            XCTAssertEqual(count, expected, "deleted in between: \(deletes)")
+            if deletes { XCTAssertEqual(note.status, .waiting) }
+        }
+    }
+
+    func testAPhotoDeletedWhileOneModelReadsGoesToNoOther() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let first = ScriptedOrganizer(.failure(AIFailure.network(code: -1009)))
+        first.during = {
+            item.deletedAt = Date()
+            try context.save()
+        }
+        let second = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try makeService({ [first, second] })
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(first.asked, ["Synthetic memory A"])
+        XCTAssertEqual(second.asked, [], "The next model never gets them")
+        XCTAssertEqual(note.status, .waiting)
+    }
+
+    func testWordsInLineAreNotSentOnceTheirPhotoIsDeleted() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory A", in: context)
+        let sends = SendCount()
+        let endpoint = AIEndpoint(style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")), apiKey: "k", model: "some-model")
+        // The service has trouble; the photo is deleted in the wait.
+        let throttle = AIThrottle(sleep: { (_: TimeInterval) in
+            try await MainActor.run {
+                item.deletedAt = Date()
+                try context.save()
+            }
+        })
+        let broken = answering(500, [:])
+        let cloud = CloudOrganizer(endpoint: .success(endpoint), send: { (request: URLRequest) in
+            await sends.add()
+            return try await broken(request)
+        }, throttle: throttle)
+        let models = ChosenModels([ScriptedOrganizer(.failure(AIFailure.http(status: 401)))])
+        let service = PhotoNoteService(makeOrganizers: { models.list }, defaults: try makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        let note = try XCTUnwrap(service.organize("Synthetic memory A", for: item, context: context))
+        await waitUntilDone(note, service)
+
+        // Tried again as background work, in line.
+        models.list = [cloud]
+        service.setupWorks()
+        await service.roundFinished()
+        let count = await sends.count
+        XCTAssertEqual(count, 1, "Not sent again after the photo was deleted")
+        XCTAssertNotNil(item.deletedAt, "The wait happened")
     }
 
     func testEmptyingAMemoryDropsItsKeptWordsAndTheLine() async throws {

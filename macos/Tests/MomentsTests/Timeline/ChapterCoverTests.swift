@@ -6,6 +6,15 @@ import SwiftData
 import XCTest
 @testable import Moments
 
+/// What a stub service and a stub wait did.
+@MainActor
+private final class SendTally {
+    private(set) var count = 0
+    private(set) var isDeleted = false
+    func add() { count += 1 }
+    func deletePhoto() { isDeleted = true }
+}
+
 /// Picking chapter covers: Vision on this Mac (aesthetics, sharpness,
 /// saliency), the thumbnails sent to the AI, and the runner's rules (a
 /// cover chosen by hand wins, the AI is asked once, new photos pick again).
@@ -411,6 +420,56 @@ final class ChapterCoverTests: XCTestCase {
         await runner(ai: ai, readable: { (id: String) -> Bool in id != "p13" }).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
         XCTAssertTrue(ai.prompts.isEmpty)
         XCTAssertEqual(book().picks[trip.id]?.askedAI, false)
+    }
+
+    /// The pass holds the chapter as it was when it began: a photo deleted
+    /// since, with a picture or words in the question, holds it back.
+    func testAPhotoDeletedSinceThePassBeganIsNotSent() async throws {
+        let (trip, items) = try chapter()
+        for id in ["p13", "p1"] {
+            let ai = AIRecord()
+            let photo = try XCTUnwrap(items[id])
+            photo.deletedAt = Date()
+            await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+            XCTAssertTrue(ai.prompts.isEmpty, id)
+            XCTAssertEqual(book().picks[trip.id]?.askedAI, false, id)
+            photo.deletedAt = nil
+        }
+        let ai = AIRecord()
+        await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        XCTAssertEqual(ai.imageCounts, [12], "All there again: it goes")
+    }
+
+    /// p1 is not on the short list, but its words are in the question.
+    func testWordsOfAPhotoGoneForGoodSinceThePassBeganAreNotSent() async throws {
+        let (trip, items) = try chapter()
+        let context = try XCTUnwrap(container?.mainContext)
+        try context.save()
+        context.delete(try XCTUnwrap(items["p1"]))
+        try context.save()
+        let ai = AIRecord()
+        // The pass still holds the chapter with p1, as after a deletion half way.
+        await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items.filter { $0.key != "p1" }, memories: [], context: nil, askAI: true)
+        XCTAssertTrue(ai.prompts.isEmpty)
+    }
+
+    /// Recently Deleted while the question waits for the service.
+    func testPicturesInLineAreNotSentOnceTheLeaveIsGone() async throws {
+        let sends = SendTally()
+        let endpoint = AIEndpoint(style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")), apiKey: "k", model: "some-model")
+        let throttle = AIThrottle(sleep: { (_: TimeInterval) in await sends.deletePhoto() })
+        let leave: AILeave.Check = { !sends.isDeleted }
+        do {
+            _ = try await AILeave.$current.withValue(leave) {
+                try await ChapterCoverAI.send(CoverPrompt.make(photoCount: 1, memories: []), jpegs: [Data([1])], to: endpoint, throttle: throttle) { (request: URLRequest) in
+                    await sends.add()
+                    return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+                }
+            }
+            XCTFail("It must not get an answer")
+        } catch is CancellationError {}
+        XCTAssertEqual(sends.count, 1)
+        XCTAssertTrue(sends.isDeleted, "The wait happened")
     }
 
     func testNewPhotosThatCannotBeReadKeepThePickAndTheAsking() async throws {

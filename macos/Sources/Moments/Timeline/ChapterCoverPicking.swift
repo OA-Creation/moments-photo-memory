@@ -153,6 +153,7 @@ enum ChapterCoverAI {
         do {
             let written: URLRequest = try Self.request(prompt, jpegs: jpegs, endpoint: endpoint)
             return try await throttle.ask(endpoint, .background) {
+                try await AILeave.check()
                 do {
                     return try await AIService.answer(to: written, of: endpoint, send: transport)
                 } catch let error as AIFailure where failure(error) == nil {
@@ -446,7 +447,8 @@ final class ChapterCoverRunner {
         /// Could not be reached: asked again on a later pass.
         case later
         /// The short list's thumbnails could not all be read here (or
-        /// fewer than two of its photos are left): nothing was sent, asked
+        /// fewer than two of its photos are left, or one was deleted since
+        /// the pass began): nothing was sent, asked
         /// again on a later pass.
         case notSent
     }
@@ -517,12 +519,21 @@ final class ChapterCoverRunner {
         }.value
         guard jpegs.count == listed.count else { return .notSent }
         let number: [String: Int] = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($0.element, $0.offset + 1) })
-        let words: [CoverPrompt.Memory] = Self.words(on: trip, memories: memories).map { (entry: (text: String, photoID: String?)) -> CoverPrompt.Memory in
+        let written: [(text: String, photoID: String?)] = Self.words(on: trip, memories: memories)
+        let words: [CoverPrompt.Memory] = written.map { (entry: (text: String, photoID: String?)) -> CoverPrompt.Memory in
             CoverPrompt.Memory(text: entry.text, photo: entry.photoID.flatMap { number[$0] })
         }
         let prompt = CoverPrompt.make(photoCount: listed.count, memories: words)
+        // The pass read the chapter a while ago: nothing of a photo deleted
+        // since goes, here or after a wait in line.
+        let wordPhotoIDs: [String] = written.compactMap(\.photoID)
+        let context: ModelContext? = itemByID[listed[0]]?.modelContext
+        let leave: AILeave.Check = { Self.noneDeleted(pictures: listed, words: wordPhotoIDs, context: context) }
+        guard leave() else { return .notSent }
         do {
-            let text: String = try await asker.ask(prompt, jpegs)
+            let text: String = try await AILeave.$current.withValue(leave) {
+                try await asker.ask(prompt, jpegs)
+            }
             return .chose(prompt.parse(text).map { listed[$0] })
         } catch ChapterCoverAI.Failure.refused {
             MomentsLog.notice(.trips, "cover-ai-refused")
@@ -530,10 +541,22 @@ final class ChapterCoverRunner {
         } catch ChapterCoverAI.Failure.later {
             MomentsLog.notice(.trips, "cover-ai-later")
             return .later
+        } catch is CancellationError {
+            return .notSent
         } catch {
             MomentsLog.error(.trips, "cover-ai-failed", error: error)
             return .later
         }
+    }
+
+    /// Whether every photo with its picture or words in the question is
+    /// still in the library: not in Recently Deleted, not gone for good.
+    private static func noneDeleted(pictures: [String], words: [String], context: ModelContext?) -> Bool {
+        guard let context else { return false }
+        let ids: [String] = Array(Set(pictures + words))
+        guard let rows = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) })) else { return false }
+        let live: Set<String> = Set(rows.filter { $0.deletedAt == nil }.map(\.id))
+        return live.isSuperset(of: ids)
     }
 
     /// The photos a chapter's cover may come from, as the ranking reads
