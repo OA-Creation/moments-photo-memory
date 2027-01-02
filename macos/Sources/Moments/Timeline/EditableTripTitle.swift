@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 import SwiftData
 
@@ -16,6 +17,8 @@ struct EditableTripTitle: View {
     var onClick: (() -> Void)? = nil
     @State private var isEditing = false
     @State private var draft = ""
+    /// The name the field opened with.
+    @State private var openedTitle = ""
     @State private var refusalMessage: String?
     @FocusState private var isFocused: Bool
 
@@ -48,15 +51,13 @@ struct EditableTripTitle: View {
                     .foregroundStyle(Paper.ink)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
-                        draft = title
-                        isEditing = true
+                        startEditing()
                     }
                     .onTapGesture(count: 1) { onClick?() }
                     .help(String(localized: "Double-click to rename"))
                     .accessibilityIdentifier("trip.title.\(tripID)")
                     .accessibilityAction(named: Text(String(localized: "Rename"))) {
-                        draft = title
-                        isEditing = true
+                        startEditing()
                     }
             }
             if let refusalMessage {
@@ -74,11 +75,18 @@ struct EditableTripTitle: View {
         }
     }
 
+    private func startEditing() {
+        draft = title
+        openedTitle = title
+        isEditing = true
+    }
+
     private func commit() {
         guard isEditing else { return }
         isEditing = false
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value != title else { return }
+        // Nothing typed: the name may have changed elsewhere meanwhile, and stays.
+        guard FieldEdit.wasTyped(opened: openedTitle, typed: value), value != title else { return }
         let id = tripID
         guard let trip = try? modelContext.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first else { return }
         if !TripRenaming.rename(trip, to: value, context: modelContext, sharing: sharing) {
