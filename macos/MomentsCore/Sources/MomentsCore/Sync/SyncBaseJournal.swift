@@ -25,8 +25,6 @@ struct SyncBaseJournal {
     let url: URL
     /// The newest line of each record as on disk, without its checksum.
     private var lines: [Int: [SyncRecordKey: Data]] = [:]
-    /// The hashed or keyed record names the lines bring, for `names/`.
-    private(set) var recordNames: [SyncRecordKey: String] = [:]
     /// Where the last whole line ends.
     private(set) var length = 0
     private var lengthOnDisk = 0
@@ -48,7 +46,6 @@ struct SyncBaseJournal {
 
     private mutating func read() throws {
         lines = [:]
-        recordNames = [:]
         length = 0
         isDamaged = false
         lengthOnDisk = 0
@@ -114,7 +111,6 @@ struct SyncBaseJournal {
 
     private mutating func note(_ line: Line, _ body: Data) {
         lines[SyncStateStore.shardIndex(line.key), default: [:]][line.key] = body
-        recordNames[line.key] = line.entry.map(\.recordName).flatMap { SyncStateStore.isMapped($0) ? $0 : nil }
     }
 
     /// Brings what was read from a shard file up to date.
@@ -135,7 +131,6 @@ struct SyncBaseJournal {
     /// The folder is gone, or about to go.
     mutating func forget() {
         lines = [:]
-        recordNames = [:]
         length = 0
         lengthOnDisk = 0
         isDamaged = false

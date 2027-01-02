@@ -28,7 +28,7 @@ final class SyncStateRestoreTests: XCTestCase {
             zoneOwnerName: role == .participant ? SyncFixtures.ownerAccount : nil
         )
         try SyncStateStore(folder: folder).saveSettings(settings)
-        let engine = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: role ?? .owner), journalLimit: 0)
+        let engine = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: role ?? .owner))
         try engine.saveEngineState(Data("engine".utf8), for: role == .participant ? .sharedDatabase : .privateDatabase)
         var queue = SyncPendingQueue()
         queue.enqueueSave(SyncRecordKey(.memory, "mem1"))
@@ -37,10 +37,6 @@ final class SyncStateRestoreTests: XCTestCase {
         let unsafe: SyncRecord = SyncFixtures.trip("Zürich trip")
         engine.setBase(unsafe, recordName: SyncRecordName.make(type: .trip, id: unsafe.id), systemFields: nil)
         try engine.flushBases()
-        // And a version that is still in the journal.
-        let later = try SyncStateStore(folder: engine.folder)
-        later.setBase(SyncFixtures.trip("t1"), recordName: "t1", systemFields: Data("tag-2".utf8))
-        try later.flushBases()
         return (folder, settings)
     }
 

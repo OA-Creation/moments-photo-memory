@@ -158,18 +158,10 @@ public final class SyncStateStore {
     private let journalLimit: Int
     /// The length at which the journal goes into the shards.
     private var foldsAt: Int
-    /// Name mappings the journal (or nothing yet) holds and `names/` does not.
-    private var unfoldedNames: [Int: [String: SyncRecordKey?]] = [:]
-    /// Name shards that were unreadable and have to be written again.
-    private var damagedNameShards = Set<Int>()
     /// ``lastChangeOfBases()`` when this store last read or wrote there.
     private var basesChangedAt: Date?
     /// What is in memory does not have all that another store wrote yet.
     private var isBehindJournal = false
-    /// Shard files that were there but could not be read when looked up.
-    private var unreadShards = Set<Int>()
-    /// Folders written to while the shards are, still to be put on disk.
-    private var writtenFolders: Set<URL>?
     /// Where this engine is after a restore, once read.
     private var restoreStage: RestoreStage?
     /// When the library was restored, read with ``restoreStage``.
@@ -253,18 +245,10 @@ public final class SyncStateStore {
         let bases: URL = folder.appendingPathComponent("bases", isDirectory: true)
         try fileManager.createDirectory(at: bases, withIntermediateDirectories: true)
         journal = try SyncBaseJournal(folder: bases)
-        noteNamesInJournal()
         // Older lines still say what was changed or removed since, so they
         // don't outlive the next start.
         if journal.length > 0 { foldsAt = 0 }
         basesChangedAt = lastChangeOfBases()
-    }
-
-    private func noteNamesInJournal() {
-        for (key, name) in journal.recordNames {
-            let lookupKey: String = Self.nameKey(key.type, name)
-            unfoldedNames[Self.nameShardIndex(lookupKey), default: [:]][lookupKey] = key
-        }
     }
 
     /// The folder for one account inside a root folder. The account ID is
@@ -1071,19 +1055,12 @@ public final class SyncStateStore {
         updateNameMapping(type: key.type, recordName: removed.recordName, key: nil)
     }
 
-    static func isMapped(_ recordName: String) -> Bool {
-        SyncRecordName.isHashed(recordName) || OwnZoneRecordName.isKeyed(recordName)
-    }
-
     private func updateNameMapping(type: SyncRecordType, recordName: String, key: SyncRecordKey?) {
-        guard Self.isMapped(recordName) else { return }
+        guard SyncRecordName.isHashed(recordName) || OwnZoneRecordName.isKeyed(recordName) else { return }
         let lookupKey = Self.nameKey(type, recordName)
         if scaleEnabled {
             let idx = Self.nameShardIndex(lookupKey)
             if var shard = nameShardIfReadable(idx) {
-                if shard[lookupKey] != key || unfoldedNames[idx]?.keys.contains(lookupKey) == true {
-                    unfoldedNames[idx, default: [:]][lookupKey] = key
-                }
                 let hadDeferred = deferredNameUpdates[idx] != nil
                 if let pending = deferredNameUpdates.removeValue(forKey: idx) {
                     for (k, v) in pending { shard[k] = v }
@@ -1094,7 +1071,6 @@ public final class SyncStateStore {
                 dirtyNameShards.insert(idx)
             } else {
                 deferredNameUpdates[idx, default: [:]][lookupKey] = key
-                unfoldedNames[idx, default: [:]][lookupKey] = key
             }
         } else {
             var map = loadNames()
@@ -1133,7 +1109,7 @@ public final class SyncStateStore {
         if !scaleEnabled { return loadNames()[lookupKey] }
         if dirtyShards.isEmpty { try? migrateLegacyNamesIfNeeded() }
         let idx = Self.nameShardIndex(lookupKey)
-        if let deferred = deferredNameUpdates[idx]?[lookupKey] ?? unfoldedNames[idx]?[lookupKey] {
+        if let deferred = deferredNameUpdates[idx]?[lookupKey] {
             guard let found = deferred else { return nil }
             return baseRecordName(for: found) == hashedRecordName ? found : nil
         }
@@ -1207,30 +1183,14 @@ public final class SyncStateStore {
             }
             return [:]
         }
-        let loaded: [String: SyncRecordKey] = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
-        let current: [String: SyncRecordKey] = (try? addingUnfoldedNames(to: loaded)) ?? loaded
-        names = current
-        return current
-    }
-
-    /// With scaling off, all names are in one map, and with them from then on
-    /// those the journal brought.
-    private func addingUnfoldedNames(to map: [String: SyncRecordKey]) throws -> [String: SyncRecordKey] {
-        guard !unfoldedNames.isEmpty else { return map }
-        try readEveryBase()
-        var all: [String: SyncRecordKey] = map
-        for changes in unfoldedNames.values {
-            for (name, key) in changes { all[name] = key }
-        }
-        unfoldedNames.removeAll()
-        namesDirty = true
-        return all.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+        let loaded = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
+        names = loaded
+        return loaded
     }
 
     /// Reads all `names/<00..ff>.json` shards (plus any `names.json`) strictly:
     /// OS I/O errors throw and preserve sources; `DecodingError` rebuilds from `bases/`.
     private func mergeShardedNamesForRollback() throws -> [String: SyncRecordKey] {
-        try readEveryBase()
         try beforeReadFile?(namesDirectoryURL)
         let files = try fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path)
             .filter { $0.hasSuffix(".json") }
@@ -1253,7 +1213,7 @@ public final class SyncStateStore {
             merged.merge(rebuilt) { _, new in new }
             onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-names-corrupt-rebuilt", count: rebuilt.count))
         }
-        return try addingUnfoldedNames(to: merged).filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+        return merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
     }
 
     /// Two-phase idempotent migration from single-file `names.json` to `names/<00..ff>.json`.
@@ -1262,7 +1222,6 @@ public final class SyncStateStore {
         guard scaleEnabled, !legacyNamesChecked else { return }
         let legacyURL = folder.appendingPathComponent("names.json")
         guard fileManager.fileExists(atPath: legacyURL.path) else { legacyNamesChecked = true; return }
-        try readEveryBase()
         let legacyDecoded = try decodeNameMapStrict(at: legacyURL)
         var corruptCount = legacyDecoded.corrupt ? 1 : 0
         var buckets: [Int: [String: SyncRecordKey]] = [:]
@@ -1365,27 +1324,23 @@ public final class SyncStateStore {
             baseLRU.evict(limit: 0, pinned: dirtyShards)
             for index in dirtyShards { baseLRU.set(index, value: try shardToWrite(index)) }
             baseIndex = nil
-            noteNamesInJournal()
             isBehindJournal = false
             basesChangedAt = lastChangeOfBases()
         }
-        if scaleEnabled, !legacyNamesChecked, !fileManager.fileExists(atPath: folder.appendingPathComponent("names.json").path) {
-            legacyNamesChecked = true
+        // With scaling off there is no journal, and a damaged one is settled.
+        guard scaleEnabled, journalLimit > 0, !journal.isDamaged else {
+            try writeShards()
+            return try writeNames()
         }
-        // The names from before they had shards, and damage, are for the files
-        // themselves to settle. With scaling off there is no journal.
-        guard scaleEnabled, journalLimit > 0, legacyNamesChecked, damagedNameShards.isEmpty, !journal.isDamaged else { return try writeShards() }
         if !dirtyKeys.isEmpty { try appendToJournal() }
-        if journal.length > 0, journal.length >= foldsAt {
-            // All of it is on disk already: without room for the shards it
-            // stays in the journal, and a later flush tries again.
-            do { try writeShards() } catch {
-                foldsAt = journal.length + journalLimit / 4
-                onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-journal-not-folded", count: journal.length))
-            }
+        try writeNames()
+        guard journal.length > 0, journal.length >= foldsAt else { return }
+        // All of it is on disk already: without room for the shards it stays
+        // in the journal, and a later flush tries again.
+        do { try writeShards() } catch {
+            foldsAt = journal.length + journalLimit / 4
+            onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-journal-not-folded", count: journal.length))
         }
-        baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards)
-        nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards)
     }
 
     private func appendToJournal() throws {
@@ -1399,53 +1354,30 @@ public final class SyncStateStore {
         bytesWrittenToBases += journal.length - lengthBefore
         dirtyKeys.removeAll()
         dirtyShards.removeAll()
-        dirtyNameShards.removeAll()
     }
 
     /// Writes every shard with changes, those in the journal included, which
     /// is over then.
     private func writeShards() throws {
-        writtenFolders = []
-        defer { writtenFolders = nil }
-        if scaleEnabled { try readEveryBase() } else { try readUnreadShards() }
-        for index in journal.shards.union(dirtyShards).sorted() {
-            let data = try Self.encoder.encode(try shardToWrite(index))
-            try writeAtomically(data, to: shardURL(index))
+        let indices: [Int] = journal.shards.union(dirtyShards).sorted()
+        for index in indices {
+            let contents: [String: BaseEntry] = try shardToWrite(index)
+            let data = try Self.encoder.encode(contents)
+            try beforeWriteFile?(shardURL(index))
+            try SyncBaseJournal.replace(shardURL(index), with: data)
             bytesWrittenToBases += data.count
+            // A look-up may have failed to read it.
+            if baseLRU.entries[index] != nil { baseLRU.entries[index] = contents }
         }
-        for (index, changes) in unfoldedNames where scaleEnabled {
-            deferredNameUpdates[index, default: [:]].merge(changes) { _, new in new }
-        }
-        for index in damagedNameShards { deferredNameUpdates[index, default: [:]].merge([:]) { _, new in new } }
-        try writeNames()
-        for folder in writtenFolders ?? [] { try SyncBaseJournal.putOnDisk(folder) }
+        if !indices.isEmpty { try SyncBaseJournal.putOnDisk(journal.url.deletingLastPathComponent()) }
         if fileManager.fileExists(atPath: journal.url.path) {
             try beforeRemoveFile?(journal.url)
             try journal.remove()
         }
         dirtyShards.removeAll()
         dirtyKeys.removeAll()
-        unfoldedNames.removeAll()
-        damagedNameShards.removeAll()
         foldsAt = journalLimit
         basesChangedAt = lastChangeOfBases()
-        if scaleEnabled { baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards) }
-    }
-
-    private func readUnreadShards() throws {
-        for index in unreadShards {
-            baseLRU.set(index, value: try shardToWrite(index))
-            baseIndex = nil
-            unreadShards.remove(index)
-        }
-    }
-
-    /// Names are kept by which records have a version. Call this first, so
-    /// that none is let go of only because a shard could not be read.
-    private func readEveryBase() throws {
-        try readUnreadShards()
-        if scaleEnabled { _ = ensureBaseIndex() } else { for index in 0..<Self.shardCount { _ = shard(index) } }
-        guard unreadShards.isEmpty else { throw CocoaError(.fileReadUnknown) }
     }
 
     /// Every file put into `bases/` changes it, adding lines does not.
@@ -1478,6 +1410,7 @@ public final class SyncStateStore {
 
     private func writeNames() throws {
         if scaleEnabled {
+            baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards)
             if !legacyNamesChecked { try migrateLegacyNamesIfNeeded() }
             if !deferredNameUpdates.isEmpty {
                 try fileManager.createDirectory(at: namesDirectoryURL, withIntermediateDirectories: true)
@@ -1495,11 +1428,10 @@ public final class SyncStateStore {
                     } else {
                         merged = [:]
                     }
-                    // Only what changed is settled here. The others stay, so
-                    // that nothing overlooked about their records costs them.
-                    for (name, key) in deferredNameUpdates[index] ?? [:] {
-                        merged[name] = key.flatMap { isLiveNameMapping(nameKey: name, recordKey: $0) ? $0 : nil }
+                    if let pending = deferredNameUpdates[index] {
+                        for (k, v) in pending { merged[k] = v }
                     }
+                    merged = merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
                     let data = try Self.encoder.encode(merged)
                     try writeAtomically(data, to: url)
                     bytesWrittenToNames += data.count
@@ -1520,7 +1452,6 @@ public final class SyncStateStore {
             nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards)
         } else {
             let hasShardedNames = fileManager.fileExists(atPath: namesDirectoryURL.path)
-            if !hasShardedNames, !unfoldedNames.isEmpty { names = try addingUnfoldedNames(to: loadNames()) }
             if hasShardedNames && !rollbackMergeComplete {
                 var merged = try mergeShardedNamesForRollback()
                 if let pendingNames = names {
@@ -1581,9 +1512,6 @@ public final class SyncStateStore {
         journal.forget()
         isBehindJournal = false
         basesChangedAt = nil
-        unreadShards.removeAll()
-        unfoldedNames.removeAll()
-        damagedNameShards.removeAll()
         foldsAt = journalLimit
         names = nil
         namesDirty = false
@@ -1615,15 +1543,11 @@ public final class SyncStateStore {
         var index: [SyncRecordKey: BaseMeta] = [:]
         var nonLocalCount = 0
         let basesDir = folder.appendingPathComponent("bases", isDirectory: true)
-        // Without the list, every shard is looked for.
-        let existing: Set<String>? = try? { () throws -> Set<String> in
-            try beforeReadFile?(basesDir)
-            return Set(try fileManager.contentsOfDirectory(atPath: basesDir.path))
-        }()
+        let existing = Set((try? fileManager.contentsOfDirectory(atPath: basesDir.path)) ?? [])
         for i in 0..<Self.shardCount {
             let entries: [String: BaseEntry]
             if let resident = baseLRU.entries[i] { entries = resident }
-            else if existing?.contains(Self.shardFileName(i)) != false || journal.holds(shard: i) { entries = readBaseShardFromDisk(i) }
+            else if existing.contains(Self.shardFileName(i)) || journal.holds(shard: i) { entries = readBaseShardFromDisk(i) }
             else { continue }
             for entry in entries.values {
                 let nonLocal = Self.isNonLocalMediaRecord(entry.record)
@@ -1659,8 +1583,6 @@ public final class SyncStateStore {
         if let data = try? readDataStrict(at: shardURL(index)) {
             baseShardDiskLoads += 1
             contents = (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
-        } else if fileManager.fileExists(atPath: shardURL(index).path) {
-            unreadShards.insert(index)
         }
         // Its lines were all decoded once when they were read.
         try? journal.apply(to: &contents, shard: index)
@@ -1685,7 +1607,6 @@ public final class SyncStateStore {
         } catch is DecodingError {
             contents = liveHashedNameMappingsFromBases().filter { Self.nameShardIndex($0.key) == index }
             dirtyNameShards.insert(index)
-            damagedNameShards.insert(index)
             onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-names-corrupt-rebuilt", count: contents.count))
         } catch {
             return nil
@@ -1733,12 +1654,8 @@ public final class SyncStateStore {
 
     private func writeAtomically(_ data: Data, to url: URL) throws {
         try beforeWriteFile?(url)
-        guard writtenFolders != nil else {
-            // `.atomic` writes a temporary file and renames it into place.
-            return try data.write(to: url, options: .atomic)
-        }
-        try SyncBaseJournal.replace(url, with: data)
-        writtenFolders?.insert(url.deletingLastPathComponent())
+        // `.atomic` writes a temporary file and renames it into place.
+        try data.write(to: url, options: .atomic)
     }
 
     private func removeIfPresent(_ url: URL) throws {
