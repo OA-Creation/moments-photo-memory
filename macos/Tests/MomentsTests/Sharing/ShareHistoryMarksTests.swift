@@ -85,7 +85,7 @@ final class ShareHistoryMarksTests: XCTestCase {
     }
 
     /// The keys a new share with `gate`'s partner would get.
-    private func queued(_ container: ModelContainer, _ gate: ShareHistoryGate, phone: Bool = false) async throws -> Set<SyncRecordKey> {
+    private func queued(_ container: ModelContainer, _ gate: ShareHistoryGate, phone: Bool = false, chapters: Set<String> = []) async throws -> Set<SyncRecordKey> {
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [.init(
@@ -101,7 +101,7 @@ final class ShareHistoryMarksTests: XCTestCase {
         if phone {
             await engine.phoneSyncPrepare(saved: [], deleted: [])
         } else {
-            _ = await engine.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+            _ = await engine.reconcile(sharingScope: .selectedTrips(chapters), localChanges: .unknown)
         }
         let saves: Set<SyncRecordKey> = await engine.testPendingKeys(for: zoneID).saves
         await engine.stop()
@@ -114,6 +114,60 @@ final class ShareHistoryMarksTests: XCTestCase {
             authorDisplayName: "Me", createdAt: date, updatedAt: date, remarkText: id
         ))
         try container.mainContext.save()
+    }
+
+    /// A chapter shares one's own photos, also a picture both have. The
+    /// partner's go again only while they are in the share.
+    func testAChapterSharesOnesOwnPhotos() async throws {
+        let container = try library()
+        let context: ModelContext = container.mainContext
+        let trip = Trip(id: "trip", name: "Synthetic trip", startDate: t0, endDate: t0)
+        context.insert(trip)
+        func add(_ id: String, owner: String?, source: String? = nil) {
+            let photo = MediaItem(id: id, captureDate: t0, width: 1, height: 1, source: .file, tripID: trip.id, trip: trip, localDayKey: "2023-11-14")
+            if let source { photo.sourceRaw = source }
+            photo.ownerAccountID = owner
+            context.insert(photo)
+        }
+        add("mine", owner: MomentsAccount.localID)
+        add("no-owner", owner: nil)
+        add("both-have-it", owner: "_first")
+        add("theirs", owner: "_first", source: SyncModelCoding.sharedSourceRaw)
+        try context.save()
+        let own: Set<String> = ["mine", "no-owner", "both-have-it"]
+        func photos(_ gate: ShareHistoryGate) async throws -> Set<String> {
+            Set(try await queued(container, gate, chapters: ["trip"]).filter { $0.type == .mediaItem }.map(\.id))
+        }
+        let second = try await photos(gate(partner: "_second"))
+        XCTAssertEqual(second, own)
+        let nobody = try await photos(gate(partner: nil))
+        XCTAssertEqual(nobody, own)
+        let first = try await photos(gate(partner: "_first"))
+        XCTAssertEqual(first, own.union(["theirs"]))
+        // Another device wrote down that the share with them is over.
+        _ = try ShareHistoryMarks.add([.init(.start, partner: mark("_first"), at: t0), .init(.end, partner: mark("_first"), at: .now)], to: container)
+        let gone = try await photos(gate(partner: "_first"))
+        XCTAssertEqual(gone, own)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<MediaItem>()), 4, "nothing leaves the library")
+    }
+
+    /// What was worked out for one partner is not sent once another is in, or
+    /// another device says that the share with them is over: saves wait for a
+    /// new look (`OwnerScopeDecisionTests`).
+    func testWhatIsQueuedWaitsWhenThePartnerChanges() throws {
+        let container = try library()
+        let (controller, _) = try self.controller(container, settings: .init(partnerAccountID: "_first", role: .owner))
+        controller.testNotePartnerAccepted("_first")
+        let forFirst = try XCTUnwrap(controller.testOwnerScopeCheck())
+        XCTAssertTrue(forFirst())
+        controller.testNotePartnerAccepted("_second")
+        XCTAssertFalse(forFirst())
+        let forSecond = try XCTUnwrap(controller.testOwnerScopeCheck())
+        XCTAssertTrue(forSecond())
+        ShareHistoryMarks.noteWrite()
+        XCTAssertFalse(forSecond())
+        XCTAssertTrue(ShareHistoryMarks.noteSaved())
+        XCTAssertFalse(ShareHistoryMarks.noteSaved())
     }
 
     func testAnotherPartnerGetsOnlyWhatIsNewAndTheSameOneEverything() async throws {
@@ -154,6 +208,18 @@ final class ShareHistoryMarksTests: XCTestCase {
             XCTAssertTrue(first.isSuperset(of: again), "phone \(phone): \(again.subtracting(first))")
             XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<DailyMoment>()).count, 3, "nothing leaves the library")
         }
+    }
+
+    /// Written and saved in one go, entries leave nothing for a later save to
+    /// tell: what one sync worked out would count as out of date at its end.
+    func testEntriesSavedAtOnceDoNotStopALaterSync() throws {
+        let container = try library()
+        ShareHistoryMarks.noteSaved()
+        let before: UInt64 = ShareHistoryMarks.writeCount
+        let added = try ShareHistoryMarks.add([.init(.start, partner: mark("_first"), at: t0)], to: container)
+        XCTAssertEqual(added.count, 1)
+        XCTAssertNotEqual(ShareHistoryMarks.writeCount, before, "what was worked out before they were written waits")
+        XCTAssertFalse(ShareHistoryMarks.noteSaved())
     }
 
     func testAShareNobodyJoinedHoldsNothing() async throws {

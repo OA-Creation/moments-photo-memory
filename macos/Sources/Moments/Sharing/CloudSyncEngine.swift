@@ -2153,12 +2153,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let coupleRituals = isCoupleRitualsEnabled
         let voiceMemories = isVoiceMemoriesEnabled
         if let sharingScope {
-            return SharingScopeResolver.includedKeys(
+            return slot.ownerKeys(
                 scope: sharingScope,
                 records: records,
                 sharedDailyMomentIDs: coupleDailyIDs,
                 coupleRitualsEnabled: coupleRituals,
-                voiceMemoriesEnabled: voiceMemories
+                voiceMemoriesEnabled: voiceMemories,
+                in: context
             )
         }
         let trips = Set(records.filter { $0.type == .trip && slot.coordinator.isInZone($0.key) }.map(\.id))
