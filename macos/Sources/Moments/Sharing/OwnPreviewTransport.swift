@@ -153,6 +153,9 @@ actor OwnPreviewTransport {
     /// errors, or backoff so unchanged saves exit in O(1).
     private var lastCleanDesiredMediaIDs: Set<String>?
     private var lastCleanPrunedStrays = false
+    /// Photos without a picture on this Mac when that pass ended
+    /// (`SharedPreviewMisses`): while it is the same ones, nothing changed.
+    private var lastCleanWaitingMediaIDs: Set<String> = []
     private var zoneEnsured = false
     private var isSyncing = false
     private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
@@ -396,8 +399,9 @@ actor OwnPreviewTransport {
             return
         }
         if knownServerRecordNames != nil,
-           sources.isEmpty,
            lastCleanDesiredMediaIDs == desiredMediaIDs,
+           Set(sources.map(\.mediaID)) == lastCleanWaitingMediaIDs,
+           SharedPreviewMisses.waiting(sources, in: previews) == lastCleanWaitingMediaIDs,
            (!pruneStrays || lastCleanPrunedStrays) {
             return
         }
@@ -445,7 +449,7 @@ actor OwnPreviewTransport {
         if isScaleEnabled {
             let outcome = await performStreamingUploadPass(missingServerNames: namesToUpload, serverNames: serverNames, desiredByRecordName: desiredByRecordName, sources: sources)
             if outcome.aborted { return }
-            await finishSyncPass(passClean: outcome.clean, desiredMediaIDs: desiredMediaIDs, namesToUpload: namesToUpload, strayNames: strayNames, pruneStrays: pruneStrays)
+            await finishSyncPass(passClean: outcome.clean, desiredByRecordName: desiredByRecordName, sources: sources, namesToUpload: namesToUpload, strayNames: strayNames, pruneStrays: pruneStrays)
             return
         }
 
@@ -532,10 +536,10 @@ actor OwnPreviewTransport {
             }
         }
 
-        await finishSyncPass(passClean: passClean, desiredMediaIDs: desiredMediaIDs, namesToUpload: namesToUpload, strayNames: strayNames, pruneStrays: pruneStrays)
+        await finishSyncPass(passClean: passClean, desiredByRecordName: desiredByRecordName, sources: sources, namesToUpload: namesToUpload, strayNames: strayNames, pruneStrays: pruneStrays)
     }
 
-    private func finishSyncPass(passClean initialClean: Bool, desiredMediaIDs: Set<String>, namesToUpload: [String], strayNames: [String], pruneStrays: Bool) async {
+    private func finishSyncPass(passClean initialClean: Bool, desiredByRecordName: [String: String], sources: [SharedPreviewProducer.Source], namesToUpload: [String], strayNames: [String], pruneStrays: Bool) async {
         var passClean = initialClean
 
         if pruneStrays, !strayNames.isEmpty {
@@ -570,9 +574,13 @@ actor OwnPreviewTransport {
         if passClean,
            let confirmedServerNames = knownServerRecordNames,
            !storageHold.holds(now: now()),
-           !(now() < retryNotBefore),
-           namesToUpload.allSatisfy({ confirmedServerNames.contains($0) }) {
-            lastCleanDesiredMediaIDs = desiredMediaIDs
+           !(now() < retryNotBefore) {
+            let waiting: Set<String> = SharedPreviewMisses.waiting(sources, in: previews)
+            guard namesToUpload.allSatisfy({ name in
+                confirmedServerNames.contains(name) || desiredByRecordName[name].map(waiting.contains) == true
+            }) else { return }
+            lastCleanDesiredMediaIDs = Set(desiredByRecordName.values)
+            lastCleanWaitingMediaIDs = waiting
             lastCleanPrunedStrays = pruneStrays || strayNames.isEmpty
         }
     }
