@@ -33,7 +33,8 @@ struct TripMemoryLines: View {
     /// the new-memory field.
     var focusRequestToken: Int = 0
     @State private var draft = ""
-    @State private var editingID: String?
+    /// The line whose field is open, as it was then.
+    @State private var opened: OpenedLine?
     @State private var editText = ""
     @State private var savedCount = 0
     @FocusState private var focus: Field?
@@ -46,11 +47,11 @@ struct TripMemoryLines: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(memories, id: \.id) { memory in
-                if editingID == memory.id {
+                if opened?.id == memory.id {
                     ruledField(text: $editText, prompt: prompt, field: .edit)
                         .onSubmit { saveEdit() }
                         .onExitCommand {
-                            editingID = nil
+                            opened = nil
                             focus = nil
                         }
                         // The field appears first, then takes focus.
@@ -86,7 +87,7 @@ struct TripMemoryLines: View {
             saveNew()
             saveEdit()
         }
-        .savesBeforeQuit(when: focus != nil || !draft.isEmpty || editingID != nil) {
+        .savesBeforeQuit(when: focus != nil || !draft.isEmpty || opened != nil) {
             saveNew()
             saveEdit()
         }
@@ -146,7 +147,7 @@ struct TripMemoryLines: View {
             // Put here by AI from what a photo's memory said about the day or trip.
             if let noteID = memory.aiNoteID, isOwn {
                 AIAddedMark {
-                    if editingID == memory.id { editingID = nil }
+                    if opened?.id == memory.id { opened = nil }
                     notes.undo(noteID: noteID, context: modelContext)
                 }
             }
@@ -183,8 +184,9 @@ struct TripMemoryLines: View {
     private func beginEditing(_ memory: CollectionMemory) {
         saveEdit()
         saveNew()
+        guard opened == nil else { return }
         editText = memory.text
-        editingID = memory.id
+        opened = OpenedLine(memory, chapterID: chapterID)
     }
 
     private func saveNew() {
@@ -198,26 +200,31 @@ struct TripMemoryLines: View {
         savedCount += 1
     }
 
-    /// Saves the memory being changed. Emptied, it is deleted.
+    /// Saves what was typed over a memory. Emptied, it is deleted. With nothing
+    /// typed, it stays as the library has it, perhaps newer than the field.
     private func saveEdit() {
-        guard let id = editingID else { return }
-        editingID = nil
-        let text = editText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let memory = memories.first(where: { $0.id == id }),
-              AuthorNames.isLocal(memory.authorAccountID) else { return }
-        if text.isEmpty {
-            delete(memory)
-            return
+        guard let line = opened else { return }
+        do {
+            let saved: OpenedLine.Saved = try line.write(editText, in: modelContext)
+            opened = nil
+            switch saved {
+            case .nothing:
+                break
+            case .emptied:
+                if let memory = try line.current(in: modelContext) { delete(memory) }
+            case .words:
+                modelContext.saveOrReport()
+                savedCount += 1
+            }
+        } catch {
+            // The library can't be read: the words stay in their field.
+            MomentsLog.error(.trips, "line-not-saved", error: error)
         }
-        guard text != memory.text else { return }
-        memory.rewrite(text, inChapter: chapterID)
-        modelContext.saveOrReport()
-        savedCount += 1
     }
 
     /// Deletes one of your memories; Edit > Undo puts it back as it was.
     private func delete(_ memory: CollectionMemory) {
-        if editingID == memory.id { editingID = nil }
+        if opened?.id == memory.id { opened = nil }
         let saved = DeletedCollectionMemory(memory)
         let context = modelContext
         context.delete(memory)

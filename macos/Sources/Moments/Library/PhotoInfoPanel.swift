@@ -47,6 +47,8 @@ struct PhotoInfoPanel: View {
     @State private var listRefreshToken = 0
 
     @State private var placeText = ""
+    /// The place the field was last filled with.
+    @State private var filledPlace = ""
     @State private var tripNameText = ""
     /// The name "New chapter…" filled in, to tell it from a typed one.
     @State private var filledTripName = ""
@@ -112,6 +114,7 @@ struct PhotoInfoPanel: View {
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         self.weatherService = weatherService
         _placeText = State(initialValue: item.namedPlace ?? "")
+        _filledPlace = State(initialValue: item.namedPlace ?? "")
         let weatherEnabled = weatherService?.isFeatureEnabled ?? WeatherSettings.isEnabled()
         if weatherEnabled, let location = item.mapLocation,
            let initialWeatherRequest = WeatherRequest.make(
@@ -206,8 +209,7 @@ struct PhotoInfoPanel: View {
             .padding(20)
         }
         .onAppear {
-            let currentPlace = item.namedPlace ?? ""
-            if placeText != currentPlace { placeText = currentPlace }
+            fillPlace()
             if !TransitionFreezeGate.shared.isInFlight {
                 if trips.isEmpty, let cached = PhotoInfoPanelCache.cachedTrips(for: store) {
                     trips = cached
@@ -258,9 +260,9 @@ struct PhotoInfoPanel: View {
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { _ in
             weatherSettingsToken &+= 1
         }
-        .onChange(of: item.namedPlace) { _, name in
-            // The AI or another screen corrected the place while the field was idle.
-            if field != .place { placeText = name ?? "" }
+        .onChange(of: item.namedPlace) {
+            // The AI or another screen corrected the place, and nothing was typed over it.
+            if field != .place || !FieldEdit.wasTyped(opened: filledPlace, typed: placeText) { fillPlace() }
         }
         .onChange(of: field) { _, value in isEditing = value != nil || isVoiceInteractionActive }
         .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
@@ -365,7 +367,7 @@ struct PhotoInfoPanel: View {
                     .modifier(InlineFieldUnderline(isFocused: field == .place, reduceMotion: reduceMotion))
                     .onSubmit { commitPlace() }
                     .onExitCommand {
-                        placeText = item.namedPlace ?? ""
+                        fillPlace()
                         field = nil
                     }
                     .onChange(of: field) { old, _ in
@@ -518,7 +520,7 @@ struct PhotoInfoPanel: View {
         if let undo = ManualLocationEditing.clearLocation(on: [item], context: modelContext) {
             selection.recordCorrection(undo, context: modelContext)
         }
-        placeText = item.namedPlace ?? ""
+        fillPlace()
     }
 
     private var correctedFrom: String? {
@@ -527,11 +529,19 @@ struct PhotoInfoPanel: View {
         return original
     }
 
+    private func fillPlace() {
+        let place: String = item.namedPlace ?? ""
+        if placeText != place { placeText = place }
+        filledPlace = place
+    }
+
     private func commitPlace() {
+        // With nothing typed, a place corrected elsewhere stays.
+        guard FieldEdit.wasTyped(opened: filledPlace, typed: placeText) else { return fillPlace() }
         guard placeText.trimmingCharacters(in: .whitespacesAndNewlines) != (item.namedPlace ?? "") else { return }
         PhotoInfoEditing.setPlaceName(placeText, on: item, context: modelContext)
         save()
-        placeText = item.namedPlace ?? ""
+        fillPlace()
         if field == .place { field = nil }
     }
 
@@ -598,7 +608,8 @@ struct PhotoInfoPanel: View {
                         .accessibilityIdentifier("viewer.trip.renameForMe")
                     } else if !TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
                         Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
-                            tripNameText = tripDisplayTitle(trip)
+                            filledTripName = tripDisplayTitle(trip)
+                            tripNameText = filledTripName
                             isRenamingTrip = true
                         }
                     }
@@ -634,7 +645,7 @@ struct PhotoInfoPanel: View {
                 PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
                 save()
             }
-        } else if isRenamingTrip, let trip = item.trip {
+        } else if isRenamingTrip, FieldEdit.wasTyped(opened: filledTripName, typed: tripNameText), let trip = item.trip {
             if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
                 save()
             }
