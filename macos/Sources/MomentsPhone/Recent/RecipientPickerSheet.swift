@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Bottom recipient multi-select sheet: horizontal 60 pt avatar strip (couple,
 /// circles, "+ New Circle"), quick rows (create circle, external share card,
-/// save without sending), and dynamic terracotta CTA.
+/// save without sending), and dynamic terracotta CTA. The two ways to a new
+/// circle show only while `NewCircleFlag` is on.
 struct RecipientPickerSheet: View {
     @Binding var state: DailyQuickSendState
     /// Who will read the words saved on this photo without sending them.
@@ -11,13 +12,16 @@ struct RecipientPickerSheet: View {
     let avatarsByRecipient: [DailyRecipient: [Image]]
     let onCreateCircle: () -> Void; let onShareExternalCard: () -> Void
     let onConfirm: () -> Void; let onClose: () -> Void
+    var offersNewCircle = NewCircleFlag.isEnabled
 
     var body: some View {
         PhoneNavigationSheet {
             PhoneSheetPage {
                 VStack(alignment: .leading, spacing: 10) {
-                    stripHeader
-                    avatarStrip
+                    if offersNewCircle || !state.availableOptions.isEmpty {
+                        stripHeader
+                        avatarStrip
+                    }
                     actionRows
                 }
             }
@@ -60,7 +64,7 @@ struct RecipientPickerSheet: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 14) {
                 ForEach(state.availableOptions) { recipientTile($0) }
-                newCircleTile
+                if offersNewCircle { newCircleTile }
             }
             .padding(4)
         }
@@ -106,8 +110,10 @@ struct RecipientPickerSheet: View {
 
     private var actionRows: some View {
         VStack(spacing: 0) {
-            actionRow(symbol: "person.badge.plus", title: String(localized: "New Circle or Invite Friends…", table: "Recent"), subtitle: String(localized: "Separate iCloud share; private chapters stay hidden", table: "Recent"), id: "recipient.picker.action.createCircle", action: onCreateCircle)
-            Divider().overlay(Paper.line).padding(.leading, 48)
+            if offersNewCircle {
+                actionRow(symbol: "person.badge.plus", title: String(localized: "New Circle or Invite Friends…", table: "Recent"), subtitle: String(localized: "Separate iCloud share; private chapters stay hidden", table: "Recent"), id: "recipient.picker.action.createCircle", action: onCreateCircle)
+                Divider().overlay(Paper.line).padding(.leading, 48)
+            }
             actionRow(symbol: "square.and.arrow.up", title: String(localized: "Share with Other Friends…", table: "Recent"), subtitle: String(localized: "Send to WeChat, Messages, or friends without Moments", table: "Recent"), id: "recipient.picker.action.systemShare", action: onShareExternalCard)
             Divider().overlay(Paper.line).padding(.leading, 48)
             actionRow(symbol: KeepWordsCopy.symbol(audience), title: KeepWordsCopy.action(audience), subtitle: KeepWordsCopy.explanation(audience), trailingCheck: state.showsCheckmark, id: "recipient.picker.action.onlyMe") {
