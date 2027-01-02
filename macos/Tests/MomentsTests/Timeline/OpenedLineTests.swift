@@ -42,7 +42,7 @@ final class OpenedLineTests: XCTestCase {
         let opened = OpenedLine(line, chapterID: "synthetic-trip")
         changeElsewhere(line)
 
-        XCTAssertEqual(try opened.write("First words", in: context), .nothing)
+        XCTAssertEqual(opened.write("First words", loaded: nil, in: context), .nothing)
         XCTAssertEqual(line.text, "Words from elsewhere")
         XCTAssertEqual(line.updatedAt, base.addingTimeInterval(60), "No edit to send")
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<MemoryRevision>()), 0)
@@ -53,7 +53,7 @@ final class OpenedLineTests: XCTestCase {
         let opened = OpenedLine(line, chapterID: "synthetic-trip")
         changeElsewhere(line)
 
-        XCTAssertEqual(try opened.write(" Typed here ", in: context, now: base.addingTimeInterval(120)), .words)
+        XCTAssertEqual(opened.write(" Typed here ", loaded: nil, in: context, now: base.addingTimeInterval(120)), .words)
         XCTAssertEqual(line.text, "Typed here")
         XCTAssertEqual(line.updatedAt, base.addingTimeInterval(120))
         XCTAssertNil(line.sourceNoteID, "A chapter's line still needs to name no source")
@@ -66,7 +66,7 @@ final class OpenedLineTests: XCTestCase {
 
     func testAnUndisturbedEditMakesNoVersion() throws {
         let (line, context) = try makeLine()
-        XCTAssertEqual(try OpenedLine(line, chapterID: "synthetic-trip").write("Typed here", in: context), .words)
+        XCTAssertEqual(OpenedLine(line, chapterID: "synthetic-trip").write("Typed here", loaded: nil, in: context), .words)
         XCTAssertEqual(line.text, "Typed here")
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<MemoryRevision>()), 0)
     }
@@ -79,17 +79,17 @@ final class OpenedLineTests: XCTestCase {
         changeElsewhere(line)
         line.sourceNoteID = SourceNotes.chapters(["two"])
 
-        XCTAssertEqual(try opened.write("Typed here", in: context), .words)
+        XCTAssertEqual(opened.write("Typed here", loaded: nil, in: context), .words)
         XCTAssertEqual(Set(SourceNotes.trips(line.sourceNoteID)), ["one", "two"])
     }
 
     func testEmptyingDeletesOnlyTheWordsTheFieldShowed() throws {
         let (line, context) = try makeLine()
         let opened = OpenedLine(line, chapterID: "synthetic-trip")
-        XCTAssertEqual(try opened.write(" ", in: context), .emptied)
+        XCTAssertEqual(opened.write(" ", loaded: nil, in: context), .emptied(line))
         XCTAssertEqual(line.text, "First words", "The page deletes it, with an undo")
         changeElsewhere(line)
-        XCTAssertEqual(try opened.write(" ", in: context), .nothing)
+        XCTAssertEqual(opened.write(" ", loaded: nil, in: context), .nothing)
         XCTAssertEqual(line.text, "Words from elsewhere")
     }
 
@@ -99,8 +99,8 @@ final class OpenedLineTests: XCTestCase {
         context.delete(line)
         try context.save()
 
-        XCTAssertEqual(try opened.write("First words", in: context), .nothing, "Deleted, and nothing typed")
-        XCTAssertEqual(try opened.write("Typed here", in: context), .words)
+        XCTAssertEqual(opened.write("First words", loaded: nil, in: context), .nothing, "Deleted, and nothing typed")
+        XCTAssertEqual(opened.write("Typed here", loaded: nil, in: context), .words)
         let new = try XCTUnwrap(context.fetch(FetchDescriptor<CollectionMemory>()).first)
         XCTAssertEqual(new.text, "Typed here")
         XCTAssertNotEqual(new.id, opened.id)
@@ -110,7 +110,7 @@ final class OpenedLineTests: XCTestCase {
 
     func testThePartnersLineIsNeverWritten() throws {
         let (line, context) = try makeLine(author: "synthetic-partner")
-        XCTAssertEqual(try OpenedLine(line, chapterID: "synthetic-trip").write("Typed here", in: context), .nothing)
+        XCTAssertEqual(OpenedLine(line, chapterID: "synthetic-trip").write("Typed here", loaded: nil, in: context), .nothing)
         XCTAssertEqual(line.text, "First words")
     }
 }

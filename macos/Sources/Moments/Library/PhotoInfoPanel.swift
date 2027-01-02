@@ -537,8 +537,8 @@ struct PhotoInfoPanel: View {
 
     private func commitPlace() {
         // With nothing typed, a place corrected elsewhere stays.
-        guard FieldEdit.wasTyped(opened: filledPlace, typed: placeText) else { return fillPlace() }
-        guard placeText.trimmingCharacters(in: .whitespacesAndNewlines) != (item.namedPlace ?? "") else { return }
+        guard FieldEdit.wasTyped(opened: filledPlace, typed: placeText),
+              placeText.trimmingCharacters(in: .whitespacesAndNewlines) != (item.namedPlace ?? "") else { return fillPlace() }
         PhotoInfoEditing.setPlaceName(placeText, on: item, context: modelContext)
         save()
         fillPlace()

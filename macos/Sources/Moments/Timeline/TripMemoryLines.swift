@@ -184,7 +184,6 @@ struct TripMemoryLines: View {
     private func beginEditing(_ memory: CollectionMemory) {
         saveEdit()
         saveNew()
-        guard opened == nil else { return }
         editText = memory.text
         opened = OpenedLine(memory, chapterID: chapterID)
     }
@@ -204,21 +203,15 @@ struct TripMemoryLines: View {
     /// typed, it stays as the library has it, perhaps newer than the field.
     private func saveEdit() {
         guard let line = opened else { return }
-        do {
-            let saved: OpenedLine.Saved = try line.write(editText, in: modelContext)
-            opened = nil
-            switch saved {
-            case .nothing:
-                break
-            case .emptied:
-                if let memory = try line.current(in: modelContext) { delete(memory) }
-            case .words:
-                modelContext.saveOrReport()
-                savedCount += 1
-            }
-        } catch {
-            // The library can't be read: the words stay in their field.
-            MomentsLog.error(.trips, "line-not-saved", error: error)
+        opened = nil
+        switch line.write(editText, loaded: memories.first { $0.id == line.id }, in: modelContext) {
+        case .nothing:
+            break
+        case .emptied(let memory):
+            delete(memory)
+        case .words:
+            modelContext.saveOrReport()
+            savedCount += 1
         }
     }
 
