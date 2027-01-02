@@ -49,6 +49,21 @@ final class SyncStateReadsTests: XCTestCase {
         XCTAssertEqual(read, 0)
     }
 
+    /// Most of a library isn't shared: the zone never held those records.
+    func testCatchingUpReadsNothingForWhatTheZoneNeverHeld() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        _ = state.hasAnyBase
+        var all: [SyncRecord] = records + [SyncFixtures.trip("private")]
+        for index in 0..<photos { all.append(SyncFixtures.media("p\(index)", trip: "private")) }
+        let writer: PhoneSyncWriter = writer(state, InMemorySyncLocalStore(all))
+        let loads: Int = state.baseShardDiskLoads
+        writer.catchUp(localRecords: all)
+        XCTAssertEqual(state.baseShardDiskLoads - loads, 0)
+        XCTAssertTrue(writer.coordinator.pending.isEmpty)
+    }
+
     func testCatchingUpStillFindsWhatChanged() throws {
         let folder: URL = SyncFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -69,7 +84,48 @@ final class SyncStateReadsTests: XCTestCase {
         XCTAssertTrue(pending.keys(for: .delete).isEmpty)
     }
 
-    func testAListingOfTheZoneReadsNoStoredVersion() throws {
+    private func shardFile(_ key: SyncRecordKey, in folder: URL) -> URL {
+        let hex = String(SyncStateStore.shardIndex(key), radix: 16)
+        return folder.appendingPathComponent("bases/" + (hex.count < 2 ? "0" : "") + hex + ".json")
+    }
+
+    /// The names are known, but what the zone held can't be read: nothing is
+    /// there to protect the other person's words by, so it isn't reported gone.
+    func testAListingLeavesOutARecordWhoseStoredVersionCannotBeRead() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        _ = state.hasAnyBase
+        let damaged: SyncRecord = records[2]
+        let readable: SyncRecord = try XCTUnwrap(records.first { SyncStateStore.shardIndex($0.key) != SyncStateStore.shardIndex(damaged.key) })
+        let file: URL = shardFile(damaged.key, in: folder)
+        let intact: Data = try Data(contentsOf: file)
+        try Data("damaged".utf8).write(to: file)
+        let present: Set<String> = Set(records.map(name)).subtracting([name(damaged), name(readable)])
+        XCTAssertEqual(state.bases(missingFrom: present).map(\.key), [readable.key])
+        // Once readable again it is reported.
+        try intact.write(to: file)
+        state.evictCleanShards()
+        XCTAssertEqual(Set(state.bases(missingFrom: present).map(\.key)), [readable.key, damaged.key])
+    }
+
+    /// A file that couldn't be read while the index was built, and can be now.
+    func testCatchingUpSendsNothingUnchangedAfterAFileWasUnreadableOnce() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (records, state) = try library(in: folder)
+        let file: URL = shardFile(records[2].key, in: folder)
+        let intact: Data = try Data(contentsOf: file)
+        try Data("damaged".utf8).write(to: file)
+        _ = state.hasAnyBase
+        try intact.write(to: file)
+        let local = InMemorySyncLocalStore(records)
+        let writer: PhoneSyncWriter = writer(state, local)
+        writer.catchUp(localRecords: Array(local.records.values))
+        XCTAssertTrue(writer.coordinator.pending.isEmpty)
+    }
+
+    func testAListingOfTheZoneReadsOnlyWhatIsMissing() throws {
         let folder: URL = SyncFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let (records, state) = try library(in: folder)
@@ -80,7 +136,7 @@ final class SyncStateReadsTests: XCTestCase {
         let missing = state.bases(missingFrom: present)
         XCTAssertEqual(Set(missing.map(\.key)), Set(gone.map(\.key)))
         XCTAssertEqual(Set(missing.map(\.recordName)), Set(gone.map(name)))
-        XCTAssertEqual(state.baseShardDiskLoads - loads, 0)
+        XCTAssertLessThanOrEqual(state.baseShardDiskLoads - loads, gone.count)
         // Nothing stored, and a version removed or set since.
         state.removeBase(gone[0].key)
         XCTAssertEqual(state.bases(missingFrom: present).map(\.key), [gone[1].key])
