@@ -529,7 +529,7 @@ private struct ShowcaseQuickSend: View {
     }
 
     var body: some View {
-        ShowcaseHeading(title: "Quick send", note: "RecipientSendControl, UndoSendBanner") {
+        ShowcaseHeading(title: "Quick send", note: "RecipientSendControl, UndoSendBanner, FailedSendNotice") {
             VStack(spacing: 16) {
                 photoStrip {
                     RecipientSendControl(mode: .single(couple), audience: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
@@ -557,6 +557,7 @@ private struct ShowcaseQuickSend: View {
                     avatars: [SyntheticFace.image(0), SyntheticFace.image(1)],
                     onUndo: {}
                 )
+                FailedSendNotice(words: "Fresh coffee downstairs", onSendAgain: {}, onClose: {})
             }
         }
     }

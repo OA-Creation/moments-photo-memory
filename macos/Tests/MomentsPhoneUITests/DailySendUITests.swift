@@ -72,6 +72,26 @@ final class DailySendUITests: PhoneUITestCase {
         )
     }
 
+    /// A daily send that did not go out is told where "Sent to" was, and goes
+    /// out with one tap.
+    func testAFailedSendIsToldAndSentAgain() {
+        launch(open: "photo/D0028", more: ["-MomentsDailyFirstSendFails"])
+        find("writing.prompt", timeout: 8)?.tap()
+        let editor = expect("writing.editor", "Typing editor did not appear on unwritten photo")
+        editor.tap()
+        editor.typeText("Fresh coffee downstairs")
+        expect("writing.recipient.send", "Send paper-plane button did not appear").tap()
+        _ = expect("daily.undo.banner", "5-second UndoSendBanner did not appear")
+
+        let notice = expect("daily.failed.notice", "Nothing says that the send did not go out", timeout: 15)
+        XCTAssertTrue(app.staticTexts["Could not send this photo right now. Check iCloud and try again."].exists)
+        XCTAssertTrue(app.staticTexts["“Fresh coffee downstairs”"].exists)
+        expect("daily.failed.retry", "No way to send it again").tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 3))
+        _ = expect("daily.undo.banner", "Sending again must run the five seconds again")
+        XCTAssertNil(find("daily.failed.notice", timeout: 9), "The second try went out")
+    }
+
     /// The line under an open photo says who can see it, a tap says why, and
     /// the explanation leads to the chapter that decides it.
     func testTheLineUnderAPhotoSaysWhoCanSeeItAndWhy() {
