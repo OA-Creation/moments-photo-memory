@@ -162,7 +162,9 @@ public final class SyncStateStore {
     private var unfoldedNames: [Int: [String: SyncRecordKey?]] = [:]
     /// Name shards that were unreadable and have to be written again.
     private var damagedNameShards = Set<Int>()
-    /// What is in memory does not have all the journal says yet.
+    /// ``lastChangeOfBases()`` when this store last read or wrote there.
+    private var basesChangedAt: Date?
+    /// What is in memory does not have all that another store wrote yet.
     private var isBehindJournal = false
     /// Shard files that were there but could not be read when looked up.
     private var unreadShards = Set<Int>()
@@ -255,6 +257,7 @@ public final class SyncStateStore {
         // Older lines still say what was changed or removed since, so they
         // don't outlive the next start.
         if journal.length > 0 { foldsAt = 0 }
+        basesChangedAt = lastChangeOfBases()
     }
 
     private func noteNamesInJournal() {
@@ -1197,23 +1200,24 @@ public final class SyncStateStore {
         if let names { return names }
         if fileManager.fileExists(atPath: namesDirectoryURL.path) {
             if let merged = try? mergeShardedNamesForRollback() {
-                let current: [String: SyncRecordKey] = addingUnfoldedNames(to: merged)
-                names = current
+                names = merged
                 rollbackMergeComplete = true
                 namesDirty = true
-                return current
+                return merged
             }
             return [:]
         }
-        let loaded: [String: SyncRecordKey] = addingUnfoldedNames(to: load([String: SyncRecordKey].self, from: "names.json") ?? [:])
-        names = loaded
-        return loaded
+        let loaded: [String: SyncRecordKey] = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
+        let current: [String: SyncRecordKey] = (try? addingUnfoldedNames(to: loaded)) ?? loaded
+        names = current
+        return current
     }
 
     /// With scaling off, all names are in one map, and with them from then on
     /// those the journal brought.
-    private func addingUnfoldedNames(to map: [String: SyncRecordKey]) -> [String: SyncRecordKey] {
+    private func addingUnfoldedNames(to map: [String: SyncRecordKey]) throws -> [String: SyncRecordKey] {
         guard !unfoldedNames.isEmpty else { return map }
+        try readEveryBase()
         var all: [String: SyncRecordKey] = map
         for changes in unfoldedNames.values {
             for (name, key) in changes { all[name] = key }
@@ -1226,6 +1230,7 @@ public final class SyncStateStore {
     /// Reads all `names/<00..ff>.json` shards (plus any `names.json`) strictly:
     /// OS I/O errors throw and preserve sources; `DecodingError` rebuilds from `bases/`.
     private func mergeShardedNamesForRollback() throws -> [String: SyncRecordKey] {
+        try readEveryBase()
         try beforeReadFile?(namesDirectoryURL)
         let files = try fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path)
             .filter { $0.hasSuffix(".json") }
@@ -1248,7 +1253,7 @@ public final class SyncStateStore {
             merged.merge(rebuilt) { _, new in new }
             onDiagnosticEvent?(DiagnosticEvent(.sharing, "sync-names-corrupt-rebuilt", count: rebuilt.count))
         }
-        return merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+        return try addingUnfoldedNames(to: merged).filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
     }
 
     /// Two-phase idempotent migration from single-file `names.json` to `names/<00..ff>.json`.
@@ -1257,6 +1262,7 @@ public final class SyncStateStore {
         guard scaleEnabled, !legacyNamesChecked else { return }
         let legacyURL = folder.appendingPathComponent("names.json")
         guard fileManager.fileExists(atPath: legacyURL.path) else { legacyNamesChecked = true; return }
+        try readEveryBase()
         let legacyDecoded = try decodeNameMapStrict(at: legacyURL)
         var corruptCount = legacyDecoded.corrupt ? 1 : 0
         var buckets: [Int: [String: SyncRecordKey]] = [:]
@@ -1353,6 +1359,7 @@ public final class SyncStateStore {
     /// the engine state that acknowledges the same fetch.
     public func flushBases() throws {
         // Another store on this folder wrote since.
+        if basesChangedAt != lastChangeOfBases() { isBehindJournal = true }
         if try journal.readAgainIfChanged() { isBehindJournal = true }
         if isBehindJournal {
             baseLRU.evict(limit: 0, pinned: dirtyShards)
@@ -1360,6 +1367,7 @@ public final class SyncStateStore {
             baseIndex = nil
             noteNamesInJournal()
             isBehindJournal = false
+            basesChangedAt = lastChangeOfBases()
         }
         if scaleEnabled, !legacyNamesChecked, !fileManager.fileExists(atPath: folder.appendingPathComponent("names.json").path) {
             legacyNamesChecked = true
@@ -1387,6 +1395,7 @@ public final class SyncStateStore {
         try beforeWriteFile?(journal.url)
         let lengthBefore: Int = journal.length
         try journal.append(changes)
+        basesChangedAt = lastChangeOfBases()
         bytesWrittenToBases += journal.length - lengthBefore
         dirtyKeys.removeAll()
         dirtyShards.removeAll()
@@ -1398,14 +1407,7 @@ public final class SyncStateStore {
     private func writeShards() throws {
         writtenFolders = []
         defer { writtenFolders = nil }
-        for index in unreadShards {
-            baseLRU.set(index, value: try shardToWrite(index))
-            baseIndex = nil
-        }
-        unreadShards.removeAll()
-        // Names are kept by what the index knows, so it has to know it all.
-        if scaleEnabled { _ = ensureBaseIndex() }
-        guard unreadShards.isEmpty else { throw CocoaError(.fileReadUnknown) }
+        if scaleEnabled { try readEveryBase() } else { try readUnreadShards() }
         for index in journal.shards.union(dirtyShards).sorted() {
             let data = try Self.encoder.encode(try shardToWrite(index))
             try writeAtomically(data, to: shardURL(index))
@@ -1414,6 +1416,7 @@ public final class SyncStateStore {
         for (index, changes) in unfoldedNames where scaleEnabled {
             deferredNameUpdates[index, default: [:]].merge(changes) { _, new in new }
         }
+        for index in damagedNameShards { deferredNameUpdates[index, default: [:]].merge([:]) { _, new in new } }
         try writeNames()
         for folder in writtenFolders ?? [] { try SyncBaseJournal.putOnDisk(folder) }
         if fileManager.fileExists(atPath: journal.url.path) {
@@ -1425,7 +1428,30 @@ public final class SyncStateStore {
         unfoldedNames.removeAll()
         damagedNameShards.removeAll()
         foldsAt = journalLimit
+        basesChangedAt = lastChangeOfBases()
         if scaleEnabled { baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards) }
+    }
+
+    private func readUnreadShards() throws {
+        for index in unreadShards {
+            baseLRU.set(index, value: try shardToWrite(index))
+            baseIndex = nil
+            unreadShards.remove(index)
+        }
+    }
+
+    /// Names are kept by which records have a version. Call this first, so
+    /// that none is let go of only because a shard could not be read.
+    private func readEveryBase() throws {
+        try readUnreadShards()
+        if scaleEnabled { _ = ensureBaseIndex() } else { for index in 0..<Self.shardCount { _ = shard(index) } }
+        guard unreadShards.isEmpty else { throw CocoaError(.fileReadUnknown) }
+    }
+
+    /// Every file put into `bases/` changes it, adding lines does not.
+    private func lastChangeOfBases() -> Date? {
+        let attributes = try? fileManager.attributesOfItem(atPath: journal.url.deletingLastPathComponent().path)
+        return attributes?[.modificationDate] as? Date
     }
 
     /// A shard as its file, the journal and the changes not flushed yet make
@@ -1493,9 +1519,9 @@ public final class SyncStateStore {
             nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards)
         } else {
             let hasShardedNames = fileManager.fileExists(atPath: namesDirectoryURL.path)
-            if !hasShardedNames, !unfoldedNames.isEmpty { names = addingUnfoldedNames(to: loadNames()) }
+            if !hasShardedNames, !unfoldedNames.isEmpty { names = try addingUnfoldedNames(to: loadNames()) }
             if hasShardedNames && !rollbackMergeComplete {
-                var merged = addingUnfoldedNames(to: try mergeShardedNamesForRollback())
+                var merged = try mergeShardedNamesForRollback()
                 if let pendingNames = names {
                     merged.merge(pendingNames) { _, new in new }
                     merged = merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
@@ -1553,6 +1579,7 @@ public final class SyncStateStore {
         dirtyKeys.removeAll()
         journal.forget()
         isBehindJournal = false
+        basesChangedAt = nil
         unreadShards.removeAll()
         unfoldedNames.removeAll()
         damagedNameShards.removeAll()

@@ -322,6 +322,60 @@ final class SyncBaseJournalTests: XCTestCase {
         }
     }
 
+    /// Nor may names go because their records could not be read just then.
+    func testNamesStayWhenAShardCannotBeReadAtFirst() throws {
+        let (a, b) = neighbours()
+        let c = SyncRecordKey(.trip, "c")
+        let shard: String = String(format: "%02x.json", SyncStateStore.shardIndex(a))
+        // Names in `names/` and the journal, then scaling off; the old
+        // `names.json`, then scaling on; a damaged name shard.
+        for way in 0..<4 {
+            let folder: URL = makeFolder()
+            let first = try SyncStateStore(folder: folder, scaleEnabled: way != 2, journalLimit: 0)
+            set(a, "v", first)
+            try first.flushBases()
+            let second = try SyncStateStore(folder: folder, scaleEnabled: way != 2, journalLimit: way == 1 ? 1 << 20 : 0)
+            set(b, "v", second)
+            try second.flushBases()
+            if way == 3 {
+                for url in try FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent("names"), includingPropertiesForKeys: nil) {
+                    try Data("x".utf8).write(to: url)
+                }
+            }
+            let state = try SyncStateStore(folder: folder, scaleEnabled: way > 1)
+            var failures = 1
+            state.beforeReadFile = { (url: URL) throws -> Void in
+                guard url.lastPathComponent == shard, failures > 0 else { return }
+                failures -= 1
+                throw CocoaError(.fileReadUnknown)
+            }
+            _ = state.key(type: .trip, hashedRecordName: keyedName(a))
+            _ = state.key(type: .trip, hashedRecordName: keyedName(b))
+            XCTAssertEqual(failures, 0, "way \(way)")
+            set(c, "v", state)
+            try state.flushBases()
+            try check(folder, [a: "v", b: "v", c: "v"], scale: way > 1, "way \(way)")
+        }
+    }
+
+    /// The other store's lines came and went into the shards in between.
+    func testWhatAnotherStoreFoldedInBetweenKeepsItsName() throws {
+        let r = SyncRecordKey(.trip, "r")
+        func nameShard(_ key: SyncRecordKey) -> UInt64 { SyncDigest.value("Trip/" + keyedName(key)) % UInt64(SyncStateStore.shardCount) }
+        let s: SyncRecordKey = try XCTUnwrap((0..<10_000).lazy.map { SyncRecordKey(.trip, "s\($0)") }.first { nameShard($0) == nameShard(r) })
+        for limit in [0, 1] {
+            let folder: URL = makeFolder()
+            let one = try SyncStateStore(folder: folder, scaleEnabled: true, journalLimit: 1)
+            XCTAssertFalse(one.hasBase(for: r))
+            let two = try SyncStateStore(folder: folder, scaleEnabled: true, journalLimit: limit)
+            set(r, "v", two)
+            try two.flushBases()
+            set(s, "v", one)
+            try one.flushBases()
+            try check(folder, [r: "v", s: "v"])
+        }
+    }
+
     func testADamagedShardLeavesACopyAndAResetNeedsNothingReadable() throws {
         let (a, b) = neighbours()
         let folder: URL = makeFolder()
