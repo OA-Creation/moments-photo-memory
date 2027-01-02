@@ -23,6 +23,7 @@ struct PhoneFootprintsMapView: View {
     @State private var isShowingCountries = false
     @State private var mapSize: CGSize = .zero
     @State private var wishlist: PhoneWishlistUIState
+    @State private var wishlistMatches = LastResult<PhoneWishlistMatchInput, WishlistMatchResult>()
 
     init(world: PhoneFootprintsWorld, isOffline: Bool, selfAvatar: Image?, partnerAvatar: Image?,
          wishlistStore: (any PhoneWishlistStoring)? = nil,
@@ -38,7 +39,9 @@ struct PhoneFootprintsMapView: View {
     private var activeView: PhoneFootprintsWorld.ScopeView { world.scopeView(for: effectiveScope) }
     private var selectedPin: PhoneFootprintsWorld.Pin? { selectedPinID.flatMap { id in activeView.pins.first { $0.id == id } } }
     private var isWishlistAvailable: Bool { PhoneWishlistPolicy.current.isAvailable() }
-    private var wishlistMatch: WishlistMatchResult { isWishlistAvailable ? wishlist.matchResult(against: world.wishlistPhotos) : .empty }
+    private var wishlistMatch: WishlistMatchResult {
+        isWishlistAvailable ? wishlistMatches.value(for: wishlist.matchInput(photos: world.wishlistPhotos)) { $0.evaluate() } : .empty
+    }
     private var wishlistVisiblePins: [WishlistEntry] { isWishlistAvailable ? wishlist.visiblePins() : [] }
     private var wishlistVisibleCount: Int? { isWishlistAvailable ? wishlist.visibleCount() : nil }
 

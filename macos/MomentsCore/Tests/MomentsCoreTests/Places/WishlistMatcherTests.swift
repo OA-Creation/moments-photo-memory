@@ -9,6 +9,21 @@ final class WishlistMatcherTests: XCTestCase {
         baseDate.addingTimeInterval(days * 86_400)
     }
 
+    func testCityNamesAreFoldedOncePerPlaceNotPerPhoto() {
+        let wish = WishlistEntry(id: "w", displayName: "Kyoto", countryCode: "JP", cityName: "Kyoto")
+        let photos = (0..<300).map {
+            WishlistPhotoEvidence(id: "p\($0)", countryCode: "JP", cityName: ["Kyoto", "Osaka"][$0 % 2])
+        }
+        var asked = 0
+        let result = WishlistMatcher.evaluate(wishes: [wish], photos: photos, cityKey: { country, city in
+            asked += 1
+            return TogetherFootprintsFilter.canonicalCityKey(countryCode: country, cityName: city)
+        })
+        // Two keys (with and without the country) for the wish and for each of the two places.
+        XCTAssertEqual(asked, 6)
+        XCTAssertEqual(result.primaryPrompt?.photoCount, 150)
+    }
+
     // MARK: - City-key auto-matching
 
     func testCityKeyMatchAggregatesPhotosOrdersDeterministicallyAndPicksTrip() throws {

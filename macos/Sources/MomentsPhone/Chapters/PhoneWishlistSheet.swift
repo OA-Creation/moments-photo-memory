@@ -16,9 +16,16 @@ struct PhoneWishlistUIState {
     var highlightedID: String?; var litUpNotice: (id: String, name: String)?
     var litUpPin: (id: String, name: String, point: GeoPoint)?; var confirmationTask: Task<Void, Never>?
     @MainActor mutating func reload(from store: any PhoneWishlistStoring) { places = store.loadPlaces(); dismissalState = store.readDismissalState() }
-    func matchResult(against photos: [WishlistPhotoEvidence], policy: PhoneWishlistPolicy = .current) -> WishlistMatchResult { WishlistMatcher.evaluate(wishes: places.map(\.matcherEntry), photos: photos, dismissalState: dismissalState, policy: policy.displayPolicy) }
+    func matchInput(photos: [WishlistPhotoEvidence]) -> PhoneWishlistMatchInput { PhoneWishlistMatchInput(wishes: places.map(\.matcherEntry), photos: photos, dismissalState: dismissalState) }
     func visiblePins(policy: PhoneWishlistPolicy = .current) -> [WishlistEntry] { WishlistMatcher.visibleMapPins(from: places.map(\.matcherEntry), userShowsPins: showsPins, policy: policy.displayPolicy) }
     func visibleCount(policy: PhoneWishlistPolicy = .current) -> Int? { WishlistMatcher.visibleCount(from: places.map(\.matcherEntry), for: .fullScreenMap, policy: policy.displayPolicy) }
+}
+/// Everything the match of wishes against photos reads. The map asks for the
+/// match several times per redraw; an equal input is answered by `LastResult`.
+struct PhoneWishlistMatchInput: Equatable {
+    let wishes: [WishlistEntry]; let photos: [WishlistPhotoEvidence]; let dismissalState: WishlistDismissalState
+    var policy = PhoneWishlistPolicy.current.displayPolicy
+    func evaluate() -> WishlistMatchResult { WishlistMatcher.evaluate(wishes: wishes, photos: photos, dismissalState: dismissalState, policy: policy) }
 }
 /// Plain-value wishlist record mirroring `WishlistPlace` (SchemaV13) so iPhone pages stay
 /// decoupled from SwiftData and V13-4 sync can plug in behind `PhoneWishlistStoring`.

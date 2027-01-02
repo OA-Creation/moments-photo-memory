@@ -77,6 +77,33 @@ struct MapTogetherContext: Equatable, Sendable {
     let sharedTripIDs: Set<String>
     let hasPartnerOrSharing: Bool
     let isTopLevelFootprints: Bool
+    /// Each photo's local day. It never depends on place names, so it is worked
+    /// out once here, off the main thread, not again for every name that arrives.
+    let dayOrdinalByID: [String: Int]
+
+    init(signalsByID: [String: MapTogetherPhotoSignals], factsByID: [String: MapPhotoFacts],
+         mePersonID: String?, partnerPersonID: String?,
+         myFacePhotoIDs: Set<String>, partnerFacePhotoIDs: Set<String>, sharedTripIDs: Set<String>,
+         hasPartnerOrSharing: Bool, isTopLevelFootprints: Bool) {
+        self.signalsByID = signalsByID; self.factsByID = factsByID
+        self.mePersonID = mePersonID; self.partnerPersonID = partnerPersonID
+        self.myFacePhotoIDs = myFacePhotoIDs; self.partnerFacePhotoIDs = partnerFacePhotoIDs
+        self.sharedTripIDs = sharedTripIDs
+        self.hasPartnerOrSharing = hasPartnerOrSharing; self.isTopLevelFootprints = isTopLevelFootprints
+        var days: [String: Int] = [:]
+        days.reserveCapacity(max(signalsByID.count, factsByID.count))
+        func addDay(of id: String) {
+            let signal = signalsByID[id]
+            days[id] = TogetherFootprintsPhoto.resolveDayOrdinal(
+                dayKey: signal?.dayKey, date: factsByID[id]?.date,
+                timeZoneOffsetMinutes: signal?.timeZoneOffsetMinutes,
+                timeZoneIdentifier: signal?.timeZoneIdentifier
+            )
+        }
+        for id in factsByID.keys { addDay(of: id) }
+        for id in signalsByID.keys where factsByID[id] == nil { addDay(of: id) }
+        dayOrdinalByID = days
+    }
 
     static let empty = MapTogetherContext(
         signalsByID: [:], factsByID: [:], mePersonID: nil, partnerPersonID: nil,
@@ -96,6 +123,18 @@ struct MapTogetherEvaluation: Equatable, Sendable {
         result: TogetherFootprintsFilter.evaluate(photos: []),
         showsToggle: false, effectiveScope: .all, displayedSummary: .empty
     )
+}
+
+/// Everything `MapTogetherFootprints.evaluate(...)` reads, so that a batch of
+/// place names that changes nothing is answered by `LastResult`.
+struct MapTogetherInput: Equatable {
+    let snapshot: FootprintsSnapshot
+    let geocoding: [String: FootprintsGeocodeResult]
+    let offline: [String: OfflinePlace]
+    let nothingFound: Set<String>
+    let context: MapTogetherContext
+    let requestedScope: FootprintsScope
+    let visiblePhotoIDs: Set<String>?
 }
 
 /// Bridges Mac `LibraryStore` / `FootprintsSnapshot` state into
@@ -157,13 +196,6 @@ enum MapTogetherFootprints {
         snapshot: FootprintsSnapshot, geocoding: [String: FootprintsGeocodeResult],
         offline: [String: OfflinePlace], nothingFound: Set<String>, context: MapTogetherContext
     ) -> [TogetherFootprintsPhoto] {
-        func dayOrdinal(for stopID: String, signal: MapTogetherPhotoSignals?) -> Int? {
-            TogetherFootprintsPhoto.resolveDayOrdinal(
-                dayKey: signal?.dayKey, date: context.factsByID[stopID]?.date,
-                timeZoneOffsetMinutes: signal?.timeZoneOffsetMinutes,
-                timeZoneIdentifier: signal?.timeZoneIdentifier
-            )
-        }
         var photos: [TogetherFootprintsPhoto] = []
         photos.reserveCapacity(snapshot.photoCount + snapshot.journeys.reduce(0) { $0 + $1.cluster.stopIDs.count })
         for cluster in snapshot.cityClusters {
@@ -175,7 +207,7 @@ enum MapTogetherFootprints {
                     id: stopID, tripID: signal?.tripID,
                     countryCode: geocode?.countryCode ?? offlinePlace?.countryCode,
                     cityName: geocode?.cityName, cityClusterID: cluster.id,
-                    dayOrdinal: dayOrdinal(for: stopID, signal: signal),
+                    dayOrdinal: context.dayOrdinalByID[stopID],
                     owner: signal?.owner, faces: resolvedFaces(for: stopID, context: context),
                     isInTransit: false, isUnnamedPlace: isUnnamed
                 ))
@@ -186,12 +218,20 @@ enum MapTogetherFootprints {
                 let signal = context.signalsByID[stopID]
                 photos.append(TogetherFootprintsPhoto(
                     id: stopID, tripID: signal?.tripID,
-                    dayOrdinal: dayOrdinal(for: stopID, signal: signal),
+                    dayOrdinal: context.dayOrdinalByID[stopID],
                     owner: signal?.owner, isInTransit: true
                 ))
             }
         }
         return photos
+    }
+
+    static func evaluate(_ input: MapTogetherInput) -> MapTogetherEvaluation {
+        evaluate(
+            snapshot: input.snapshot, geocoding: input.geocoding, offline: input.offline,
+            nothingFound: input.nothingFound, context: input.context,
+            requestedScope: input.requestedScope, visiblePhotoIDs: input.visiblePhotoIDs
+        )
     }
 
     static func evaluate(

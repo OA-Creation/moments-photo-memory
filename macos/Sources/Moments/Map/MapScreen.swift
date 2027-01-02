@@ -54,6 +54,7 @@ struct MapScreen: View {
     @State private var showingCountries = false
     @State private var showingCities = false
     @State private var wishlist = MacWishlistUIState()
+    @State private var wishlistMatches = LastResult<MacWishlistMatchInput, WishlistMatchResult>()
 
     /// Clustering and routes are rebuilt only when items, the Library filter
     /// or the zoom level change, not on every render or selection change.
@@ -99,6 +100,7 @@ struct MapScreen: View {
     @State private var manualRefreshTask: Task<Void, Never>?
     @State private var world = MapWorldState()
     @State private var togetherEvaluation: MapTogetherEvaluation = .empty
+    @State private var togetherEvaluations = LastResult<MapTogetherInput, MapTogetherEvaluation>()
     @State private var togetherContext: MapTogetherContext = .empty
     @State private var togetherVisiblePhotoIDs: Set<String>?
     @State private var togetherGeocodeRevision = 0
@@ -433,6 +435,7 @@ struct MapScreen: View {
                 }
             } else {
                 togetherEvaluation = built.displayedEval
+                togetherEvaluations.keep(built.displayedEval, for: togetherInput(requestedScope: requestedScope))
             }
             manualIDs = Set(built.manual.keys)
             clusterNames = built.names
@@ -1151,10 +1154,11 @@ struct MapScreen: View {
 
     private var wishlistMatchResult: WishlistMatchResult {
         guard isWishlistAvailable, !wishlistPlaces.isEmpty else { return .empty }
-        return MacWishlistBridge.evaluate(
-            places: wishlistPlaces, snapshot: baseWorld.snapshot, geocoding: baseWorld.geocoding, offline: baseWorld.offline,
+        return wishlistMatches.value(for: MacWishlistMatchInput(
+            wishes: MacWishlistBridge.entries(from: wishlistPlaces),
+            snapshot: baseWorld.snapshot, geocoding: baseWorld.geocoding, offline: baseWorld.offline,
             context: togetherContext, manualCoordinates: manualCoordinates?.points ?? [:], dismissalState: wishlist.dismissalState
-        )
+        ), calculate: MacWishlistBridge.evaluate)
     }
 
     private var visibleWishlistPins: [WishlistEntry] {
@@ -1814,7 +1818,13 @@ struct MapScreen: View {
 
     @MainActor
     private func recomputeTogetherEvaluationOnMain() {
-        togetherEvaluation = MapTogetherFootprints.evaluate(
+        togetherEvaluation = togetherEvaluations.value(
+            for: togetherInput(requestedScope: requestedScope), calculate: MapTogetherFootprints.evaluate
+        )
+    }
+
+    private func togetherInput(requestedScope: FootprintsScope) -> MapTogetherInput {
+        MapTogetherInput(
             snapshot: baseWorld.snapshot, geocoding: baseWorld.geocoding,
             offline: baseWorld.offline, nothingFound: baseWorld.nothingFound,
             context: togetherContext, requestedScope: requestedScope,

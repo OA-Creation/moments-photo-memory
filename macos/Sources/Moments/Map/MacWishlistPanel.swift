@@ -55,6 +55,20 @@ struct MacWishlistUIState {
     mutating func openAddSheet() { closeAllPopovers(); showingAddSheet = true }
 }
 
+/// Everything the match of wishes against photos reads. The map asks for the
+/// match several times per redraw; an equal input is answered by `LastResult`.
+struct MacWishlistMatchInput: Equatable {
+    let wishes: [WishlistEntry]
+    let snapshot: FootprintsSnapshot
+    let geocoding: [String: FootprintsGeocodeResult]
+    let offline: [String: OfflinePlace]
+    let context: MapTogetherContext
+    let manualCoordinates: [String: GeoPoint]
+    let dismissalState: WishlistDismissalState
+    var policy = WishlistDisplayPolicy.default
+    var language = Locale.preferredLanguages.first ?? "en"
+}
+
 /// Pure, headless-testable bridge connecting SwiftData `WishlistPlace`, `MapScreen` geocoding,
 /// `LocalDecision` dismissals, and `MomentsCore.WishlistMatcher`.
 enum MacWishlistBridge {
@@ -92,17 +106,12 @@ enum MacWishlistBridge {
         return stops + journeys
     }
 
-    static func evaluate(
-        places: [WishlistPlace], snapshot: FootprintsSnapshot, geocoding: [String: FootprintsGeocodeResult],
-        offline: [String: OfflinePlace], context: MapTogetherContext, manualCoordinates: [String: GeoPoint],
-        dismissalState: WishlistDismissalState, policy: WishlistDisplayPolicy = .default,
-        language: String = Locale.preferredLanguages.first ?? "en"
-    ) -> WishlistMatchResult {
+    static func evaluate(_ input: MacWishlistMatchInput) -> WishlistMatchResult {
         WishlistMatcher.evaluate(
-            wishes: entries(from: places),
-            photos: makePhotoEvidence(snapshot: snapshot, geocoding: geocoding, offline: offline,
-                                      context: context, manualCoordinates: manualCoordinates, language: language),
-            dismissalState: dismissalState, policy: policy
+            wishes: input.wishes,
+            photos: makePhotoEvidence(snapshot: input.snapshot, geocoding: input.geocoding, offline: input.offline,
+                                      context: input.context, manualCoordinates: input.manualCoordinates, language: input.language),
+            dismissalState: input.dismissalState, policy: input.policy
         )
     }
 

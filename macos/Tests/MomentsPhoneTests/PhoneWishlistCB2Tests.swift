@@ -118,7 +118,15 @@ final class PhoneWishlistCB2Tests: XCTestCase {
         XCTAssertEqual(uiState.visibleCount(), 2)
         XCTAssertEqual(Set(uiState.visiblePins().map(\.id)), Set([lisbon.id, zurich.id]))
 
-        let initialMatch = uiState.matchResult(against: world.wishlistPhotos)
+        // As the map asks: several times per redraw, through one kept result.
+        let kept = LastResult<PhoneWishlistMatchInput, WishlistMatchResult>()
+        func match() -> WishlistMatchResult {
+            var result = WishlistMatchResult.empty
+            for _ in 0..<5 { result = kept.value(for: uiState.matchInput(photos: world.wishlistPhotos)) { $0.evaluate() } }
+            return result
+        }
+        let initialMatch = match()
+        XCTAssertEqual(kept.runCount, 1)
         XCTAssertEqual(initialMatch.primaryPrompt?.wishID, lisbon.id)
         XCTAssertEqual(initialMatch.primaryPrompt?.suggestedTripID, "trip-lisbon")
 
@@ -127,7 +135,8 @@ final class PhoneWishlistCB2Tests: XCTestCase {
             _ = store.dismissArrival(prompt, now: tripDate)
         }
         uiState.reload(from: store)
-        let afterDismiss = uiState.matchResult(against: world.wishlistPhotos)
+        let afterDismiss = match()
+        XCTAssertEqual(kept.runCount, 2)
         XCTAssertNil(afterDismiss.primaryPrompt)
         XCTAssertEqual(afterDismiss.dismissedMatches.map(\.wishID), [lisbon.id])
         XCTAssertEqual(uiState.visibleCount(), 2)
