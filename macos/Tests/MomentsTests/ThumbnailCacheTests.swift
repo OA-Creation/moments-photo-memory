@@ -230,6 +230,73 @@ final class ThumbnailCacheTests: XCTestCase {
         XCTAssertEqual(photos.dataCallCount, 0)
     }
 
+    /// More slow iCloud downloads than there are places must not hold up a
+    /// thumbnail on disk or a photo that is on this device.
+    @MainActor
+    func testSlowDownloadsDoNotHoldUpWhatIsOnTheDevice() async throws {
+        let photos = HeldDownloadsPhotosSource()
+        defer { photos.letThrough() }
+        // Large enough to count as sharp, so it asks iCloud for nothing.
+        photos.localImages["HERE"] = try solidImage(width: 240, height: 180, red: 0, green: 0, blue: 255)
+        photos.cloudImage = try solidImage(red: 255, green: 0, blue: 0)
+        let directory = folder.appending(path: "cache", directoryHint: .isDirectory)
+        let onDisk = ThumbnailSource(id: "on-disk", photosLocalIdentifier: "HERE")
+        let saved = await ThumbnailCache(directory: directory, photos: photos).image(for: onDisk, width: 120, height: 90)
+        XCTAssertNotNil(saved)
+
+        let cache = ThumbnailCache(directory: directory, photos: photos)
+        let places = ThumbnailCache.maxConcurrentLoads
+        let downloads: [Task<ThumbnailImage?, Never>] = (0 ..< places + 3).map { (index: Int) in
+            Task { @MainActor in
+                await cache.image(for: ThumbnailSource(id: "cloud-\(index)", photosLocalIdentifier: "CLOUD-\(index)"),
+                                  width: 120, height: 90, allowNetworkAccess: true)
+            }
+        }
+        try await wait(until: "every download place is taken") { photos.downloading == places }
+
+        let shown = ShownThumbnails()
+        for source in [onDisk, ThumbnailSource(id: "here", photosLocalIdentifier: "HERE")] {
+            Task { @MainActor in
+                if await cache.image(for: source, width: 120, height: 90, allowNetworkAccess: true) != nil { shown.ids.insert(source.id) }
+            }
+        }
+        try await wait(until: "both show while the downloads hang") { shown.ids == ["on-disk", "here"] }
+        XCTAssertEqual(photos.downloading, places)
+
+        photos.letThrough()
+        for download in downloads {
+            let image = await download.value
+            XCTAssertNotNil(image)
+        }
+        XCTAssertLessThanOrEqual(photos.mostDownloading, places)
+    }
+
+    /// Scrolling past photos in iCloud leaves no place taken and caches nothing.
+    @MainActor
+    func testCellsThatScrollAwayDuringADownloadFreeTheirPlaces() async throws {
+        let photos = HeldDownloadsPhotosSource()
+        photos.cloudImage = try solidImage(red: 255, green: 0, blue: 0)
+        let directory = folder.appending(path: "cache", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: directory, photos: photos)
+        let places = ThumbnailCache.maxConcurrentLoads
+        for round in 0 ..< 3 {
+            let cells: [Task<ThumbnailImage?, Never>] = (0 ..< places + 3).map { (index: Int) in
+                Task { @MainActor in
+                    await cache.image(for: ThumbnailSource(id: "gone-\(round)-\(index)", photosLocalIdentifier: "CLOUD-\(index)"),
+                                      width: 120, height: 90, allowNetworkAccess: true)
+                }
+            }
+            try await wait(until: "every download place is taken") { photos.downloading == places }
+            for cell in cells { cell.cancel() }
+            for cell in cells {
+                let image = await cell.value
+                XCTAssertNil(image)
+            }
+            try await wait(until: "every download stopped") { photos.downloading == 0 }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
     func testScaledThumbnailPreservesAspectFillColorSpaceAndOrientation() throws {
         // 1. Wide 6000x400 panorama into 1200x900 stays capped at 4096 with sharp short edge.
         let pano = try solidImage(width: 6000, height: 400, red: 90, green: 140, blue: 210)
@@ -431,6 +498,49 @@ private final class DirectCGImagePhotosSource: PhotosAssetSource, DirectThumbnai
         _imageRequests.append(ImageRequest(localIdentifier: localIdentifier, networkAccess: networkAccessAllowed))
         lock.unlock()
         return networkAccessAllowed ? cloudImages[localIdentifier] : localImages[localIdentifier]
+    }
+}
+
+@MainActor
+private final class ShownThumbnails {
+    var ids: Set<String> = []
+}
+
+/// Photos in iCloud whose downloads hang until they are let through.
+private final class HeldDownloadsPhotosSource: PhotosAssetSource, DirectThumbnailImageSource, @unchecked Sendable {
+    var localImages: [String: CGImage] = [:]
+    var cloudImage: CGImage?
+    private let lock = NSLock()
+    private var isOpen = false
+    private var now = 0
+    private var most = 0
+
+    var downloading: Int { lock.withLock { now } }
+    var mostDownloading: Int { lock.withLock { most } }
+    func letThrough() { lock.withLock { isOpen = true } }
+
+    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { [] }
+    func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
+        ThumbnailObservation()
+    }
+
+    func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
+        nil
+    }
+
+    func thumbnailImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
+        guard networkAccessAllowed else { return localImages[localIdentifier] }
+        lock.withLock {
+            now += 1
+            most = max(most, now)
+        }
+        defer { lock.withLock { now -= 1 } }
+        while !lock.withLock({ isOpen }) {
+            do { try await Task.sleep(for: .milliseconds(5)) } catch { return nil }
+        }
+        return cloudImage
     }
 }
 
