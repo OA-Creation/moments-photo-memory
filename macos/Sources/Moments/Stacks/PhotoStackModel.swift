@@ -540,7 +540,7 @@ final class PhotoStackModel {
         if let previous {
             if let record {
                 record.rulesData = previous
-                record.updatedAt = .now
+                record.updatedAt = .edited(after: record.updatedAt)
             } else if let decision = try? JSONDecoder().decode(StackDecision.self, from: previous) {
                 write(decision, to: nil, context: context)
                 return
@@ -556,7 +556,7 @@ final class PhotoStackModel {
         let data = (try? JSONEncoder().encode(decision)) ?? Data()
         if let record {
             record.rulesData = data
-            record.updatedAt = .now
+            record.updatedAt = .edited(after: record.updatedAt)
         } else {
             let group = UserGroup(id: decision.id, name: "", kind: .stack)
             group.rulesData = data

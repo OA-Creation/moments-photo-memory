@@ -334,7 +334,7 @@ final class PhotoNoteService {
         }
         note.suggestions = suggestions
         note.status = .done
-        note.updatedAt = .now
+        note.updatedAt = .edited(after: note.updatedAt)
         context.saveOrReport()
         // An older note's fix may show again now.
         loadPlaceFixes(context: context)
@@ -438,7 +438,7 @@ final class PhotoNoteService {
                 note.organizerLabel = organizer.label
                 note.status = suggestions.isEmpty ? .nothingFound : .ready
                 note.failure = nil
-                note.updatedAt = .now
+                note.updatedAt = .touched(after: note.updatedAt)
                 // Written at once, nothing to confirm: the place line shows
                 // what it was corrected from, and stays editable by hand.
                 if !suggestions.isEmpty {

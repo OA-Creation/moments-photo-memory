@@ -261,7 +261,7 @@ enum SameTripImport {
                 TripEdits.relink(items, to: chapter)
                 for item in items {
                     item.tripID = chapter.id
-                    item.updatedAt = now
+                    item.updatedAt = .touched(after: item.updatedAt, now: now)
                 }
                 // Dates it has widen to hold them; without dates, its photos
                 // give it its dates, the new ones among them.
@@ -270,7 +270,7 @@ enum SameTripImport {
                     if let end = chapter.endDate, end < held.end { chapter.endDate = held.end }
                 }
                 // Not `updatedBy`: nobody touched it.
-                chapter.updatedAt = now
+                chapter.updatedAt = .touched(after: chapter.updatedAt, now: now)
                 moved.formUnion(items.map(\.id))
                 joined.append(SameTripJoin.Joined(
                     chapterID: chapter.id,
@@ -360,7 +360,7 @@ enum SameTripImport {
             TripEdits.relink(items, to: own)
             for item in items {
                 item.tripID = own.id
-                item.updatedAt = now
+                item.updatedAt = .edited(after: item.updatedAt, now: now)
             }
             let ownID: String = own.id
             let holding: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.tripID == ownID }))) ?? items
@@ -382,7 +382,7 @@ enum SameTripImport {
                   chapter.startDate == dates.start, chapter.endDate == dates.end else { continue }
             chapter.startDate = first.start
             chapter.endDate = first.end
-            chapter.updatedAt = now
+            chapter.updatedAt = .edited(after: chapter.updatedAt, now: now)
         }
         context.saveOrReport()
     }

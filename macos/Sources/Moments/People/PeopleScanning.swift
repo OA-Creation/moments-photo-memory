@@ -105,7 +105,7 @@ struct IgnoredFacesSnapshot {
             face.clusterID = state.clusterID
             face.confirmed = state.confirmed
             face.assignmentSource = state.assignmentSource
-            face.updatedAt = .now
+            face.updatedAt = .edited(after: face.updatedAt)
         }
         let people: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
         guard let person = people.first(where: { (person: Person) -> Bool in person.id == hiddenPersonID }) else { return }
@@ -954,7 +954,7 @@ actor PeopleScanStore {
             face.clusterID = assignment.clusterID
             face.confirmed = assignment.confirmed
             face.assignmentSource = assignment.assignmentSource
-            face.updatedAt = .now
+            face.updatedAt = .touched(after: face.updatedAt)
         }
         if modelContext.hasChanges { try modelContext.save() }
     }

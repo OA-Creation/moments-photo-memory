@@ -196,7 +196,7 @@ final class CircleSharingManager {
         if let existing = try Self.fetchCircle(id: validID, in: modelContext) {
             existing.zoneName = zoneName; existing.zoneOwnerName = CKCurrentUserDefaultName; existing.isSharedDatabase = false
             existing.name = trimmedName; existing.kind = kind; existing.iconGlyph = iconGlyph
-            existing.ownerAccountID = SyncAccountMap.localAlias; existing.updatedAt = now
+            existing.ownerAccountID = SyncAccountMap.localAlias; existing.updatedAt = .edited(after: existing.updatedAt, now: now)
             if !trimmedOwner.isEmpty {
                 var names = CircleMemberMap.decodeMemberNames(existing.memberNamesJSON)
                 names[context.currentAccountID] = trimmedOwner
@@ -292,7 +292,7 @@ final class CircleSharingManager {
         if let existing = try Self.fetchCircle(id: circleID, in: modelContext) {
             existing.zoneName = zoneName; existing.zoneOwnerName = ownerName; existing.isSharedDatabase = true
             if !trimmedTitle.isEmpty, existing.name.isEmpty { existing.name = trimmedTitle }
-            existing.ownerAccountID = resolvedOwner; existing.updatedAt = now
+            existing.ownerAccountID = resolvedOwner; existing.updatedAt = .edited(after: existing.updatedAt, now: now)
         } else {
             modelContext.insert(DailyCircle(
                 id: circleID, zoneName: zoneName, zoneOwnerName: ownerName, isSharedDatabase: true,
@@ -326,7 +326,7 @@ final class CircleSharingManager {
         var names = CircleMemberMap.decodeMemberNames(circle.memberNamesJSON)
         names.removeValue(forKey: target)
         circle.memberNamesJSON = CircleMemberMap.encodeMemberNames(names)
-        circle.updatedAt = .now
+        circle.updatedAt = .edited(after: circle.updatedAt)
         try modelContext.save()
         context.scheduleSync(false)
         MomentsLog.notice(.sharing, "circle-member-removed", count: remaining.count)

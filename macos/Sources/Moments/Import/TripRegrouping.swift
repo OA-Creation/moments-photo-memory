@@ -298,7 +298,7 @@ enum TripRegrouping {
             TripEdits.relink(liveItems, to: nil)
             for item in liveItems {
                 item.tripID = nil
-                item.updatedAt = Date.now
+                item.updatedAt = .touched(after: item.updatedAt)
                 if collectDaily, !item.isScreenshot, let key = item.localDayKey, let date = item.effectiveCaptureDate {
                     let coord: GeoPoint? = (item.latitude != nil && item.longitude != nil)
                         ? GeoPoint(latitude: item.latitude!, longitude: item.longitude!)
@@ -398,7 +398,7 @@ enum TripRegrouping {
                     TripEdits.relink(moving, to: trip)
                     for item in moving {
                         item.tripID = trip.id
-                        item.updatedAt = now
+                        item.updatedAt = .touched(after: item.updatedAt, now: now)
                     }
                 }
 
@@ -423,7 +423,7 @@ enum TripRegrouping {
                     let newName = name(for: members, start: minDate, index: index + 1, calendar: calendar)
                     if trip.name != newName { trip.name = newName; tripChanged = true }
                 }
-                if tripChanged { trip.updatedAt = now }
+                if tripChanged { trip.updatedAt = .touched(after: trip.updatedAt, now: now) }
                 outcome.trips += 1
             }
 
@@ -445,7 +445,7 @@ enum TripRegrouping {
                 TripEdits.relink(leaving, to: nil)
                 for item in leaving {
                     item.tripID = nil
-                    item.updatedAt = now
+                    item.updatedAt = .touched(after: item.updatedAt, now: now)
                 }
                 outcome.leftTrips += leaving.count
             }

@@ -224,7 +224,7 @@ public enum NoteApplier {
                         memory: memory
                     ))
                     memory.text = change.previousText ?? ""
-                    memory.updatedAt = now
+                    memory.updatedAt = .edited(after: memory.updatedAt, now: now)
                     memory.updatedBy = MomentsAccount.localID
                     memory.revision += 1
                 }
@@ -243,7 +243,7 @@ public enum NoteApplier {
                     context.delete(placeNote)
                 } else {
                     placeNote.text = change.previousText ?? ""
-                    placeNote.updatedAt = now
+                    placeNote.updatedAt = .edited(after: placeNote.updatedAt, now: now)
                     // With words of other notes in it, it goes on naming all:
                     // another device may have added to this note's words.
                     let isOnlyThisNotes = SourceNotes.ids(placeNote.sourceNoteID) == [note.id]
@@ -262,10 +262,10 @@ public enum NoteApplier {
                     context.delete(override)
                 } else {
                     override.nameOverride = change.previousName
-                    override.updatedAt = now
+                    override.updatedAt = .edited(after: override.updatedAt, now: now)
                     override.updatedBy = MomentsAccount.localID
                 }
-                target.updatedAt = now
+                target.updatedAt = .edited(after: target.updatedAt, now: now)
             }
         }
         var suggestions = note.suggestions
@@ -275,7 +275,7 @@ public enum NoteApplier {
         note.suggestions = suggestions
         note.undoRecord = PhotoNoteUndoRecord()
         note.status = suggestions.contains { $0.decision == .pending } ? .ready : .done
-        note.updatedAt = now
+        note.updatedAt = .edited(after: note.updatedAt, now: now)
     }
 
     /// Names the source of this person's texts that lost it, as the notes
@@ -338,16 +338,16 @@ public enum NoteApplier {
 
     private static func settleStatus(_ note: PhotoNote, now: Date) {
         note.status = note.suggestions.contains { $0.decision == .pending } ? .ready : .done
-        note.updatedAt = now
+        note.updatedAt = .edited(after: note.updatedAt, now: now)
     }
 
     private static func setPlaceName(_ name: String, on item: MediaItem, context: ModelContext, now: Date) -> PhotoNoteUndoRecord.OverrideChange {
-        item.updatedAt = now
+        item.updatedAt = .edited(after: item.updatedAt, now: now)
         item.updatedBy = MomentsAccount.localID
         if let existing = item.localPlaceOverride {
             let change = PhotoNoteUndoRecord.OverrideChange(mediaID: item.id, previousName: existing.nameOverride, created: false, writtenName: name)
             existing.nameOverride = name
-            existing.updatedAt = now
+            existing.updatedAt = .edited(after: existing.updatedAt, now: now)
             existing.updatedBy = MomentsAccount.localID
             return change
         }
@@ -366,7 +366,7 @@ public enum NoteApplier {
         if let mine = mine.first(where: { $0.sourceNoteID == noteID }) {
             let previous = mine.text
             mine.text = appending(text, to: mine.text)
-            mine.updatedAt = now
+            mine.updatedAt = .edited(after: mine.updatedAt, now: now)
             return PhotoNoteUndoRecord.TextChange(recordID: mine.id, previousText: previous, created: false, writtenText: mine.text)
         }
         let placeNote = PlaceNote(placeName: place, text: text, updatedAt: now, sourceNoteID: noteID)
@@ -415,7 +415,7 @@ public enum NoteApplier {
                 memory: mine
             ))
             mine.text = appending(text, to: mine.text)
-            mine.updatedAt = now
+            mine.updatedAt = .edited(after: mine.updatedAt, now: now)
             mine.updatedBy = MomentsAccount.localID
             mine.revision += 1
             return PhotoNoteUndoRecord.TextChange(recordID: mine.id, previousText: previous, created: false, writtenText: mine.text)

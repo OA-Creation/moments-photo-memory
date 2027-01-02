@@ -65,7 +65,7 @@ final class CoupleRitualDraftState {
     func setSealed(_ sealed: Bool, itemID: String, ownMemory: Memory?, context: ModelContext) {
         if let ownMemory {
             ownMemory.sealedUntilBothWritten = sealed ? true : nil
-            ownMemory.updatedAt = .now
+            ownMemory.updatedAt = .edited(after: ownMemory.updatedAt)
             ownMemory.updatedBy = MomentsAccount.localID
             pendingSealedItemIDs.remove(itemID)
             context.saveOrReport()
@@ -105,7 +105,7 @@ enum MemoryStampStore {
         ).first { $0.author == .me }?.kind
         if let existing = try? MemoryStamp.lookup(memoryID: memoryID, accountID: MomentsAccount.localID, in: context) {
             existing.stampKind = nextKind
-            existing.changedAt = now
+            existing.changedAt = .edited(after: existing.changedAt, now: now)
         } else if let nextKind {
             context.insert(MemoryStamp(memoryID: memoryID, accountID: MomentsAccount.localID, stampKindRaw: nextKind.rawValue, changedAt: now))
         }

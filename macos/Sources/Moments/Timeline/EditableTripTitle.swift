@@ -1,4 +1,5 @@
 import SwiftUI
+import MomentsCore
 import SwiftData
 
 /// A trip's name that turns into a field on double-click, like a Finder
@@ -109,7 +110,7 @@ enum TripRenaming {
         let log = TripCorrectionSnapshotBuilder(context: context)
         let before = [log.trip(trip)]
         trip.overrideName = override
-        trip.updatedAt = .now
+        trip.updatedAt = .edited(after: trip.updatedAt)
         if override != nil { trip.updatedBy = MomentsAccount.localID }
         context.saveOrReport()
         TripCorrectionRecorder.record(.rename, before: before, after: [log.trip(trip)])

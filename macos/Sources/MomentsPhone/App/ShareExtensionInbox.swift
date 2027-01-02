@@ -255,7 +255,7 @@ final class ShareExtensionInbox {
                     if let e = targetTrip.endDate { if e < day { targetTrip.endDate = day; tripChanged = true } }
                     else { targetTrip.endDate = day; tripChanged = true }
                     if tripChanged {
-                        targetTrip.updatedAt = now
+                        targetTrip.updatedAt = .edited(after: targetTrip.updatedAt, now: now)
                         targetTrip.updatedBy = MomentsAccount.localID
                         savedKeys.insert(SyncRecordKey(.trip, targetTrip.id))
                     }

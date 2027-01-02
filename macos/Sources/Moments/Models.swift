@@ -1439,12 +1439,12 @@ public final class MediaItem {
         }
         if let favorite = existingFavorite {
             favorite.isFavorite = value
-            favorite.changedAt = .now
+            favorite.changedAt = .edited(after: favorite.changedAt)
         } else {
             let favorite = Favorite(mediaID: id, accountID: accountID, isFavorite: value, mediaItem: self)
             context.insert(favorite)
         }
-        updatedAt = .now
+        updatedAt = .edited(after: updatedAt)
         updatedBy = accountID
     }
 
@@ -2267,7 +2267,7 @@ public final class Tag {
         set {
             displayName = newValue
             normalizedName = Self.normalize(newValue)
-            updatedAt = .now
+            updatedAt = .edited(after: updatedAt)
         }
     }
 
@@ -3899,7 +3899,7 @@ public final class FaceObservation {
             self.confirmed = false
             self.assignmentSource = "auto"
         }
-        updatedAt = .now
+        updatedAt = .edited(after: updatedAt)
     }
 
     public func canAssign(to personID: String) -> Bool {

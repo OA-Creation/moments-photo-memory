@@ -134,7 +134,7 @@ public final class CollectionMemory {
     /// if any: theirs now, so no Undo takes them back.
     func rewrite(_ text: String, inChapter chapterID: String?, now: Date = .now) {
         self.text = text
-        updatedAt = now
+        updatedAt = .edited(after: updatedAt, now: now)
         sourceNoteID = scope == .day
             ? SourceNotes.rewritten(sourceNoteID, inChapter: chapterID)
             : SourceNotes.withoutMark(sourceNoteID)

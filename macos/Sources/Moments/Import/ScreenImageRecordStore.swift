@@ -42,7 +42,7 @@ enum ScreenImageRecordStore {
         let now = Date.now
         for item in targets where item.isScreenshot {
             item.isScreenshot = false
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
         }
         context.saveOrReport()

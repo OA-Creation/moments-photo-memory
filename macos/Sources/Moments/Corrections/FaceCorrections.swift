@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 
 /// "This isn't Anna, it's Ben": moves a face straight to the right person.
@@ -42,10 +43,10 @@ enum FaceCorrection {
         face.clusterID = nil
         face.confirmed = true
         face.assignmentSource = "user"
-        face.updatedAt = now
+        face.updatedAt = .edited(after: face.updatedAt, now: now)
         if target.hidden {
             target.hidden = false
-            target.updatedAt = now
+            target.updatedAt = .edited(after: target.updatedAt, now: now)
         }
         // The old person's last face: hide them, as removing it does.
         if let old = snapshot.personID, old != target.id,
@@ -53,7 +54,7 @@ enum FaceCorrection {
            !hasOtherFaces(personID: old, than: face.id, context: context),
            let oldPerson = try? face.modelContext?.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.id == old })).first {
             oldPerson.hidden = true
-            oldPerson.updatedAt = now
+            oldPerson.updatedAt = .edited(after: oldPerson.updatedAt, now: now)
             snapshot.hiddenPersonID = old
         }
         return snapshot
@@ -84,7 +85,7 @@ enum FaceCorrection {
         var snapshot = Snapshot(face)
         let old = face.personID
         PeopleStoreActions.remove(face: face)
-        face.updatedAt = now
+        face.updatedAt = .edited(after: face.updatedAt, now: now)
         if let old,
            let context = face.modelContext,
            !hasOtherFaces(personID: old, than: face.id, context: context),
@@ -107,10 +108,10 @@ enum FaceCorrection {
         face.confirmed = snapshot.confirmed
         face.assignmentSource = snapshot.assignmentSource
         face.rejectedPersonIDs = snapshot.rejectedPersonIDs
-        face.updatedAt = now
+        face.updatedAt = .edited(after: face.updatedAt, now: now)
         if let hidden = snapshot.hiddenPersonID, let person = people.first(where: { $0.id == hidden }) {
             person.hidden = false
-            person.updatedAt = now
+            person.updatedAt = .edited(after: person.updatedAt, now: now)
         }
         if let created = snapshot.createdPersonID, let person = people.first(where: { $0.id == created }) {
             if !hasOtherFaces(personID: created, than: face.id, context: context) { context.delete(person) }

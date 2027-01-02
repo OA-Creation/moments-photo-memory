@@ -145,7 +145,7 @@ final class TimeCapsuleStore {
             row.text = body
             row.unlockDayKey = unlockDay.isoString
             row.sealedAt = now
-            row.updatedAt = now
+            row.updatedAt = .edited(after: row.updatedAt, now: now)
         } else {
             row = TimeCapsule(text: body, unlockDayKey: unlockDay.isoString, sealedAt: now, createdAt: now, updatedAt: now)
             context.insert(row)

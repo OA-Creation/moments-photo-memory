@@ -699,7 +699,7 @@ enum SyncModelCoding {
               let data = LibraryDecisions.encode(encoded) else { return }
         if let existing {
             existing.value = data
-            existing.updatedAt = updatedAt
+            existing.updatedAt = .touched(after: existing.updatedAt, now: updatedAt)
         } else {
             context.insert(LocalDecision(key: shardKey, value: data, updatedAt: updatedAt))
         }
@@ -1037,7 +1037,7 @@ enum CrossDeviceSyncKeys {
         let key = ownerSharingScopeKey
         if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
             existing.value = data
-            if existing.updatedAt < updatedAt { existing.updatedAt = updatedAt }
+            existing.updatedAt = .touched(after: existing.updatedAt, now: updatedAt)
         } else {
             context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
         }
@@ -1070,7 +1070,7 @@ enum CrossDeviceSyncKeys {
         let key = privateChapterNamesKey
         if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
             existing.value = data
-            if existing.updatedAt < stamp { existing.updatedAt = stamp }
+            existing.updatedAt = .touched(after: existing.updatedAt, now: stamp)
         } else { context.insert(LocalDecision(key: key, value: data, updatedAt: stamp)) }
         return encoded
     }
@@ -1262,7 +1262,7 @@ enum CrossDeviceCoverSync {
         )
 
         if let trip = try SyncModelCoding.find(Trip.self, #Predicate { $0.id == tripID }, in: context) {
-            trip.updatedAt = now
+            trip.updatedAt = .edited(after: trip.updatedAt, now: now)
         }
     }
 
@@ -1275,7 +1275,7 @@ enum CrossDeviceCoverSync {
         guard let data = LibraryDecisions.encode(value) else { return }
         if let existing {
             existing.value = data
-            existing.updatedAt = updatedAt
+            existing.updatedAt = .edited(after: existing.updatedAt, now: updatedAt)
         } else {
             context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
         }
@@ -1404,7 +1404,7 @@ enum PreImportDraftSync {
         guard let encoded = draft.encoded(), let data = LibraryDecisions.encode(encoded) else { return }
         if let existing {
             existing.value = data
-            existing.updatedAt = now
+            existing.updatedAt = .edited(after: existing.updatedAt, now: now)
         } else {
             context.insert(LocalDecision(key: key, value: data, updatedAt: now))
         }
@@ -1553,7 +1553,7 @@ enum PreImportDraftSync {
             let currentText = existing.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if currentText.isEmpty {
                 existing.text = draft.text
-                existing.updatedAt = existing.updatedAt < draft.updatedAt ? draft.updatedAt : now
+                existing.updatedAt = .edited(after: existing.updatedAt, now: existing.updatedAt < draft.updatedAt ? draft.updatedAt : now)
                 existing.updatedBy = MomentsAccount.localID
                 existing.revision += 1
             } else if currentText != draft.text {
@@ -1576,7 +1576,7 @@ enum PreImportDraftSync {
                 }
                 if draftWins {
                     existing.text = draft.text
-                    existing.updatedAt = draft.updatedAt
+                    existing.updatedAt = .edited(after: existing.updatedAt, now: draft.updatedAt)
                     existing.updatedBy = MomentsAccount.localID
                     existing.revision += 1
                 }
@@ -1674,7 +1674,7 @@ enum SyncedReadStateStore {
         guard let data = LibraryDecisions.encode(encode(current)) else { return current }
         if let existing {
             existing.value = data
-            existing.updatedAt = now
+            existing.updatedAt = .edited(after: existing.updatedAt, now: now)
         } else {
             context.insert(LocalDecision(key: key, value: data, updatedAt: now))
         }
@@ -1802,7 +1802,7 @@ enum ChapterFilmManifestStore {
               let data = LibraryDecisions.encode(encoded) else { return }
         if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == decisionKey }, in: context) {
             existing.value = data
-            existing.updatedAt = manifest.updatedAt
+            existing.updatedAt = .touched(after: existing.updatedAt, now: manifest.updatedAt)
         } else {
             context.insert(LocalDecision(key: decisionKey, value: data, updatedAt: manifest.updatedAt))
         }

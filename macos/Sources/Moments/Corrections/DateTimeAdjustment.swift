@@ -108,7 +108,7 @@ enum DateTimeAdjustment {
                 item.timeConfidenceRaw = ImportTimeConfidence.userCorrected.rawValue
             }
             item.localDayKey = dayKey(for: newDate, in: item.captureTimeZone)
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
         }
         refreshTripDates(for: items, before: before, delta: { _ in delta }, now: now)
@@ -138,7 +138,7 @@ enum DateTimeAdjustment {
             }
             if item.timeConfidenceRaw == ImportTimeConfidence.userCorrected.rawValue { item.timeConfidenceRaw = nil }
             if let date = item.captureDate { item.localDayKey = dayKey(for: date, in: item.captureTimeZone) }
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
         }
         refreshTripDates(for: items, before: before, delta: { trip in
@@ -158,7 +158,7 @@ enum DateTimeAdjustment {
             item.timeZoneIdentifier = saved.timeZoneIdentifier
             item.localDayKey = saved.localDayKey
             item.timeConfidenceRaw = saved.timeConfidenceRaw
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = MomentsAccount.localID
         }
         let tripIDs = snapshot.trips.map(\.id)
@@ -167,7 +167,7 @@ enum DateTimeAdjustment {
             guard let saved = snapshot.trips.first(where: { $0.id == trip.id }) else { continue }
             trip.startDate = saved.startDate
             trip.endDate = saved.endDate
-            trip.updatedAt = now
+            trip.updatedAt = .edited(after: trip.updatedAt, now: now)
         }
     }
 
@@ -227,7 +227,7 @@ enum DateTimeAdjustment {
             guard trip.startDate != start || trip.endDate != end else { continue }
             trip.startDate = start
             trip.endDate = end
-            trip.updatedAt = now
+            trip.updatedAt = .edited(after: trip.updatedAt, now: now)
         }
     }
 

@@ -335,7 +335,7 @@ public struct PhotosImporter {
                       RecentlyDeleted.canDelete(item) else { continue }
                 item.deletedAt = nil
                 item.deletedBy = nil
-                item.updatedAt = .now
+                item.updatedAt = .edited(after: item.updatedAt)
                 recoveredCount += 1
                 recoveredItemIDs.append(item.id)
             }
@@ -912,7 +912,7 @@ public struct PhotosImporter {
             recoveredCount += 1
             syncedChange = true
         }
-        if syncedChange { existing.updatedAt = .now }
+        if syncedChange { existing.updatedAt = .touched(after: existing.updatedAt) }
     }
 
     /// How many small thumbnails are asked of Photos at once. Photos answers
@@ -1135,7 +1135,7 @@ public struct PhotosImporter {
                 if existing.perceptualHash == nil, let perceptualHash = mapped.perceptualHash {
                     existing.perceptualHash = perceptualHash
                 }
-                existing.updatedAt = .now
+                existing.updatedAt = .touched(after: existing.updatedAt)
                 progress(ImportProgress(
                     phase: .saving,
                     completed: progressOffset + index + 1,
@@ -1249,7 +1249,7 @@ public struct PhotosImporter {
         if existing.startDate != newStart || existing.endDate != newEnd {
             existing.startDate = newStart
             existing.endDate = newEnd
-            existing.updatedAt = .now
+            existing.updatedAt = .touched(after: existing.updatedAt)
         }
     }
 

@@ -201,7 +201,7 @@ enum MacDailyFeedActions {
             return false
         }
         if let existing {
-            existing.isLiked.toggle(); existing.changedAt = now
+            existing.isLiked.toggle(); existing.changedAt = .edited(after: existing.changedAt, now: now)
             return context.saveOrReport()
         }
         context.insert(DailyReaction(dailyMomentID: momentID, accountID: MomentsAccount.localID, isLiked: true, changedAt: now))

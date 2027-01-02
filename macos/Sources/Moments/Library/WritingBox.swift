@@ -87,7 +87,7 @@ final class WritingBox {
         guard memory.text != earlier else { return .keep }
         willSave([SyncRecordKey(.memory, memory.id)])
         memory.text = earlier
-        memory.updatedAt = .now
+        memory.updatedAt = .edited(after: memory.updatedAt)
         memory.updatedBy = MomentsAccount.localID
         memory.revision += 1
         return .putBack

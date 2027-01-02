@@ -194,7 +194,7 @@ enum DailyPromotionService {
             var changed = false
             if let s = trip.startDate { if captureDay < s { trip.startDate = captureDay; changed = true } } else { trip.startDate = captureDay; changed = true }
             if let e = trip.endDate { if e < captureDay { trip.endDate = captureDay; changed = true } } else { trip.endDate = captureDay; changed = true }
-            if changed { trip.updatedAt = now; trip.updatedBy = MomentsAccount.localID }
+            if changed { trip.updatedAt = .edited(after: trip.updatedAt, now: now); trip.updatedBy = MomentsAccount.localID }
             return (trip, false)
         case .newChapter(let rawName):
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,7 +213,7 @@ enum DailyPromotionService {
         if isOwn, let existing = try findReusableLocalMedia(for: moment, targetTripID: trip.id, in: context) {
             if existing.trip?.id != trip.id || existing.tripID != trip.id {
                 existing.trip = trip; existing.tripID = trip.id
-                existing.updatedAt = now; existing.updatedBy = MomentsAccount.localID
+                existing.updatedAt = .edited(after: existing.updatedAt, now: now); existing.updatedBy = MomentsAccount.localID
             }
             return (existing, true, nil)
         }

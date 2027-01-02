@@ -74,7 +74,7 @@ enum RecentlyDeleted {
         for item in moving {
             item.deletedAt = now
             item.deletedBy = accountID
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = accountID
         }
         // Deleted by hand now: restoring it in Photos never brings it back.
@@ -91,7 +91,7 @@ enum RecentlyDeleted {
         for item in back {
             item.deletedAt = nil
             item.deletedBy = nil
-            item.updatedAt = now
+            item.updatedAt = .edited(after: item.updatedAt, now: now)
             item.updatedBy = accountID
         }
         // Brought back by hand: Photos no longer decides about it.
