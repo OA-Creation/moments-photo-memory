@@ -734,6 +734,8 @@ final class PhoneSession {
             // Another account's library stays aside from sync either way
             // until a launch moves it; signed out, the welcome shows.
             if status.connection == .otherAccount { status.connection = .unknown }
+            // A library that never had an account is in no zone.
+            if library.owner == nil { PhoneDeletions.remove(PhoneDeletions.open(in: container), in: container) }
         case .unknown:
             break
         }

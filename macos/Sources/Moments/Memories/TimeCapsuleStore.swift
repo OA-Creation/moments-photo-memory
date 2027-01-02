@@ -161,7 +161,7 @@ final class TimeCapsuleStore {
     func withdraw(id: String, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> Bool {
         let context = ModelContext(container)
         guard let row = retractable(id: id, in: context, now: now, calendar: calendar, policy: policy) else { return false }
-        context.delete(row)
+        context.deleteByHand(row)
         guard context.saveOrReport() else { context.rollback(); return false }
         onLocalSave([], [.init(.timeCapsule, id)])
         return true

@@ -1220,14 +1220,14 @@ final class PhoneActions {
                     }
                     memories.removeAll { $0.id == memory.id }
                     item?.memories.removeAll { $0.id == memory.id }
-                    context.delete(memory)
+                    context.deleteByHand(memory)
                     continue
                 }
                 let added: [MemoryRevision] = memory.revisions.filter { revisionIDs.contains($0.id) }
                 memory.revisions.removeAll { revisionIDs.contains($0.id) }
                 for revision in added {
                     deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
-                    context.delete(revision)
+                    context.deleteByHand(revision)
                 }
                 if let before = mine?.before, holdsMyWords {
                     memory.text = before.text
@@ -1633,7 +1633,7 @@ final class PhoneActions {
                     for revision in memory.revisions {
                         deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                     }
-                    context.delete(memory)
+                    context.deleteByHand(memory)
                 } else {
                     let revision = MemoryRevision(
                         text: memory.text,
@@ -1681,7 +1681,7 @@ final class PhoneActions {
             for revision in memory.revisions {
                 deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
-            context.delete(memory)
+            context.deleteByHand(memory)
         case .update:
             guard let memory else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
@@ -2014,7 +2014,7 @@ final class PhoneActions {
         descriptor.fetchLimit = 1
         guard let comment = try? context.fetch(descriptor).first,
               AuthorNames.isLocal(comment.authorAccountID) else { return false }
-        context.delete(comment)
+        context.deleteByHand(comment)
         guard saveNonMediaLocally() else { return false }
         onLocalSave([], [SyncRecordKey(.comment, commentID)])
         commentsRevision &+= 1
@@ -2507,7 +2507,7 @@ final class PhoneActions {
         if trimmed.isEmpty {
             guard let existing else { return true }
             deletedKeys.insert(SyncRecordKey(.collectionMemory, existing.id))
-            context.delete(existing)
+            context.deleteByHand(existing)
         } else if let existing {
             if existing.text != trimmed {
                 existing.rewrite(trimmed, inChapter: nil)
@@ -2683,7 +2683,7 @@ final class PhoneActions {
         defer { if stage != .pause { leaveRecentDraft(forCloudID: validCloud) } }
 
         if trimmed.isEmpty {
-            deleteLocalDecision(forKey: key)
+            deleteLocalDecision(forKey: key, erased: true)
             deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
             guard saveAndReport([], deletedKeys) else { return .cleared }
             recentSyncRevision &+= 1
@@ -2736,7 +2736,7 @@ final class PhoneActions {
             let key: String = RecentSyncKeys.draftKey(forCloudID: paused.cloudID)
             if fetchLocalDecisionString(forKey: key) == paused.text {
                 var deletedKeys = Set<SyncRecordKey>()
-                deleteLocalDecision(forKey: key)
+                deleteLocalDecision(forKey: key, erased: true)
                 deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
                 if saveAndReport([], deletedKeys) { recentSyncRevision &+= 1 }
             }
@@ -3152,7 +3152,7 @@ final class PhoneActions {
     func deleteVoiceMemory(id voiceID: String) -> Bool {
         guard isVoiceMemoriesEnabled, let row = fetchVoiceMemory(id: voiceID), AuthorNames.isLocal(row.authorAccountID) else { return false }
         if voicePlayer.state.activeVoiceID == voiceID { stopVoicePlayback() }
-        context.delete(row); guard saveNonMediaLocally() else { return false }
+        context.deleteByHand(row); guard saveNonMediaLocally() else { return false }
         let store = voiceAudioStore
         lastVoiceDeleteTask = Task { await store.removeAudio(voiceID: voiceID, bucket: nil) }
         voiceAvailabilityByID.removeValue(forKey: voiceID); voiceModelDownloadByID.removeValue(forKey: voiceID); voiceTranscriptionFailedIDs.remove(voiceID)
@@ -3335,10 +3335,11 @@ final class PhoneActions {
         LibraryDecisions.shared.set(value, forKey: key)
     }
 
-    private func deleteLocalDecision(forKey key: String) {
+    /// `erased`: the person cleared the words. Else they moved into the photo's.
+    private func deleteLocalDecision(forKey key: String, erased: Bool = false) {
         let descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
         for row in (try? context.fetch(descriptor)) ?? [] {
-            context.delete(row)
+            if erased { context.deleteByHand(row) } else { context.delete(row) }
         }
         LibraryDecisions.shared.removeObject(forKey: key)
     }
@@ -3365,7 +3366,7 @@ final class PhoneActions {
             }
             for extra in existingOwn.dropFirst() {
                 deletedKeys.insert(SyncRecordKey(.collectionMemory, extra.id))
-                context.delete(extra)
+                context.deleteByHand(extra)
             }
         } else {
             let created = CollectionMemory(
@@ -3389,7 +3390,7 @@ final class PhoneActions {
         }
         for row in existingOwn {
             deletedKeys.insert(SyncRecordKey(.collectionMemory, row.id))
-            context.delete(row)
+            context.deleteByHand(row)
         }
     }
 

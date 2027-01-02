@@ -1733,7 +1733,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if localChanges.isKnown {
                     let resolved = try store.resolveLocalChanges(localChanges)
                     allSaved.formUnion(resolved.saved)
-                    allDeleted.formUnion(resolved.deleted)
+                    allDeleted.formUnion(try gone(resolved.deleted))
                     allSaved.subtract(allDeleted)
                     if resolved.unknownRows { needsCatchUp = true }
                 } else {

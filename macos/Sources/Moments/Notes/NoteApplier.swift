@@ -204,7 +204,7 @@ public enum NoteApplier {
             // A line the person rewrote is theirs now, so it stays.
             for memory in try context.fetch(FetchDescriptor<CollectionMemory>())
             where ids.contains(memory.id) && memory.aiNoteID == note.id {
-                context.delete(memory)
+                context.deleteByHand(memory)
             }
         }
         if !record.memories.isEmpty {
@@ -213,7 +213,7 @@ public enum NoteApplier {
                 guard let memory = memories.first(where: { $0.id == change.recordID }),
                       change.writtenText == nil || memory.text == change.writtenText else { continue }
                 if change.created {
-                    context.delete(memory)
+                    context.deleteByHand(memory)
                 } else {
                     context.insert(MemoryRevision(
                         text: memory.text,
@@ -240,7 +240,7 @@ public enum NoteApplier {
                     continue
                 }
                 if change.created {
-                    context.delete(placeNote)
+                    context.deleteByHand(placeNote)
                 } else {
                     placeNote.text = change.previousText ?? ""
                     placeNote.updatedAt = now
@@ -259,7 +259,7 @@ public enum NoteApplier {
                       let override = target.localPlaceOverride,
                       change.writtenName == nil || override.nameOverride == change.writtenName else { continue }
                 if change.created, override.mapLinkOverride == nil, override.latitude == nil, override.longitude == nil {
-                    context.delete(override)
+                    context.deleteByHand(override)
                 } else {
                     override.nameOverride = change.previousName
                     override.updatedAt = now

@@ -211,6 +211,7 @@ Sharing/NotificationCategories.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
+Sharing/PhoneDeletions.swift
 Sharing/PhotoAudienceCopy.swift
 Sharing/PartnerNotifier.swift
 Sharing/PartnerPhotosAutoSaver.swift

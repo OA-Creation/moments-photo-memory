@@ -1031,7 +1031,7 @@ final class ChapterShelf {
         if trimmed.isEmpty {
             if let existingOwn {
                 deletedKeys.insert(SyncRecordKey(.collectionMemory, existingOwn.id))
-                context.delete(existingOwn)
+                context.deleteByHand(existingOwn)
             } else {
                 return true
             }

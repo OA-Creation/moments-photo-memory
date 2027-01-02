@@ -3800,6 +3800,9 @@ final class SharingController {
             pendingPhoneSaved.removeAll(); pendingPhoneDeleted.removeAll()
             let partnerShared = await partnerSharedZoneSnapshot(isPartner: settings.role == .participant, shared: sharedEngine)
             if shareEngine === privateEngine { await drainPhoneSharingQueues(on: shareEngine) }
+            // The notes stay for the next pass: another engine may need them.
+            let notes: Set<PhoneDeletion> = modelContainer.map { PhoneDeletions.open(in: $0) } ?? []
+            _ = await shareEngine.takePhoneDeletions(notes, sharedZoneReady: partnerShared.ready)
             await shareEngine.phoneSyncPrepare(
                 saved: saved,
                 deleted: deleted,
@@ -4842,7 +4845,8 @@ final class SharingController {
             guard SyncSaveFilter.touchesSyncedRecords(note.userInfo, spaces: spaces) else { return }
             let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
             if let source, clock.withLock({ $0.engineContexts.contains(source) }) { return }
-            let changes = SyncSaveFilter.changes(in: note.userInfo, spaces: spaces)
+            if context.author == PhoneDeletions.author { return }
+            let changes = SyncSaveFilter.changes(in: note.userInfo, spaces: spaces).withoutPhoneDeletions(in: context)
             let selected = clock.withLock { $0.selected }
             let invalidate = Self.affectsSelection(changes, context: context, selected: selected)
             // If another pass published while we classified the save, its
@@ -5112,12 +5116,17 @@ final class SharingController {
                     self.pendingPhoneOwnPreviewMediaIDs.removeAll()
                     self.ownPreviewsOfReplacedPass.removeAll()
                 }
+                // First, while a queued first save still says that it may have been sent.
+                let notes: Set<PhoneDeletion> = self.modelContainer.map { PhoneDeletions.open(in: $0) } ?? []
+                var handed: [PhoneDeletion.Pass] = []
                 if let shared = capturedShared {
+                    handed.append(await shared.takePhoneDeletions(notes))
                     await shared.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
                 }
                 if let priv = capturedPrivate {
                     let partnerShared = await self.partnerSharedZoneSnapshot(isPartner: isPartner, shared: capturedShared)
                     await self.drainPhoneSharingQueues(on: priv)
+                    handed.append(await priv.takePhoneDeletions(notes, sharedZoneReady: partnerShared.ready))
                     await priv.phoneSyncPrepare(
                         saved: saved,
                         deleted: deleted,
@@ -5125,6 +5134,9 @@ final class SharingController {
                         partnerOthersTrips: partnerShared.trips,
                         sharedZoneReady: partnerShared.ready
                     )
+                }
+                if let container = self.modelContainer {
+                    PhoneDeletions.remove(PhoneDeletion.settled(notes, by: handed, hasShare: self.settings.role != nil), in: container)
                 }
             } else {
                 if self.settings.role == .owner { _ = self.reloadOwnerSharingScopeFromStore() }
