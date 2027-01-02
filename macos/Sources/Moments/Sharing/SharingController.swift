@@ -175,6 +175,12 @@ final class SharingController {
     #endif
     /// An invitation link is being made; the buttons that end the share wait.
     private(set) var isInviting = false
+    /// The last try to invite gave no link because somebody was in this share
+    /// before (`InvitationLinkPlan.Link.needsNewShare`): the page offers to
+    /// stop sharing first.
+    private(set) var mustStopBeforeInviting = false
+    /// The share was made by the invitation under way: nobody was ever in it.
+    @ObservationIgnored private var madeShareForInvitation = false
     /// Someone who left is being taken out of the share.
     @ObservationIgnored private var endingPlaces: Task<Bool, Never>?
     /// The owner's share could not be read, or someone who left is still on it.
@@ -1967,8 +1973,10 @@ final class SharingController {
     /// (`InvitationLinkPlan`); the system panel's own link only works for an
     /// address typed into the panel, which a chat app never asks for.
     func invitationLink(tripIDs: Set<String>) async -> URL? {
+        mustStopBeforeInviting = false
         guard !isInviting, !isExiting, joining != .inProgress else { return nil }
         isInviting = true
+        madeShareForInvitation = false
         defer {
             isInviting = false
             // A link refused meanwhile must not block the next try.
@@ -1984,9 +1992,11 @@ final class SharingController {
             guard era == accountEra, settings.role == .owner, accounts?.currentAccountID == account,
                   !isExiting, joining != .inProgress
             else { throw CancellationError() }
-            return try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
+            let plan: InvitationLinkPlan = try await whileSharingStaysAsItIs { try await self.invitationPlan(for: share) }
+            return try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share, by: plan) }
         } catch is CancellationError {
             // The page shows what changed meanwhile.
+            mustStopBeforeInviting = false
             return nil
         } catch {
             noteFailure(error)
@@ -2081,7 +2091,9 @@ final class SharingController {
         let created = CKShare(recordZoneID: zone.zoneID)
         created[CKShare.SystemFieldKey.title] = String(localized: "Our memories") as NSString
         created.publicPermission = .none
-        return try await saveShare(created, in: cloud)
+        let saved: CKShare = try await saveShare(created, in: cloud)
+        madeShareForInvitation = true
+        return saved
     }
 
     /// The zone-wide share, or nil when there is none yet. Other errors
@@ -2096,13 +2108,41 @@ final class SharingController {
         }
     }
 
-    private func oneTimeLink(for share: CKShare) async throws -> URL {
-        let plan = InvitationLinkPlan(for: planParticipants(of: share))
+    private func invitationPlan(for share: CKShare) async throws -> InvitationLinkPlan {
+        // The settings name only somebody who joined this share, and keep the
+        // name after they left.
+        let joined: Bool = settings.partnerAccountID != nil || settings.joinedParticipantIDs?.isEmpty == false
+        let plan = InvitationLinkPlan(for: planParticipants(of: share), somebodyWasIn: joined && !madeShareForInvitation)
+        guard plan.link.letsSomebodyIn, !madeShareForInvitation else { return plan }
+        // This device knows of nobody. What this person's other devices know
+        // comes with the own zone, which `makeShare` has just begun to read.
+        // Read directly, as the engine alone leaves out a zone without news.
+        if shareHistoryGate.isWaiting { scheduleSync(after: 0, readZone: true) }
+        for _ in 0..<80 where shareHistoryGate.isWaiting {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        guard !shareHistoryGate.isWaiting else { throw SharingError.notReady }
+        let made: Date = share.creationDate ?? settings.sharingSince ?? .distantPast
+        return InvitationLinkPlan(for: planParticipants(of: share), somebodyWasIn: try wholeShareHistory().hadSomebody(since: made))
+    }
+
+    /// Nil when this share lets nobody in any more (`mustStopBeforeInviting`).
+    private func oneTimeLink(for share: CKShare, by plan: InvitationLinkPlan) async throws -> URL? {
         for participant in share.participants where plan.ended.contains(participant.participantID) {
             share.removeParticipant(participant)
         }
         var guestID: CKShare.Participant.ID?
         switch plan.link {
+        case .needsNewShare:
+            mustStopBeforeInviting = true
+            MomentsLog.notice(.sharing, "invitation-needs-new-share", count: plan.ended.count)
+            guard !plan.ended.isEmpty else { return nil }
+            do {
+                _ = try await saveOwnShare(share)
+            } catch {
+                MomentsLog.error(.sharing, "share-left-place-kept", error: error)
+            }
+            return nil
         case .share:
             break
         case .sentBefore(let participantID):
@@ -5297,6 +5337,7 @@ extension SharingController {
     func labInviteByLink(tripIDs: Set<String>) async throws -> URL {
         labLastFailure = nil
         guard let url = await invitationLink(tripIDs: tripIDs) else {
+            if mustStopBeforeInviting { throw SharingLabError.refused("stop sharing first") }
             throw SharingLabError.refused(labLastFailure.map { String(describing: $0) } ?? "no link")
         }
         return url

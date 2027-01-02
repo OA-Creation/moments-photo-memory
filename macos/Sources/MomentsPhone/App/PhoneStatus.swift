@@ -173,6 +173,8 @@ final class PhoneStatus {
         fixed != nil ? isChapterShared : sharing?.sharedZoneHolds(photoIDs: photoIDs)
     }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
+    /// The last invitation gave no link, as somebody was in this share before.
+    var mustStopBeforeInviting: Bool { sharing?.mustStopBeforeInviting ?? false }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }
     var canOfferSharing: Bool { facts.account == .signedIn && sharingRole != .partner }

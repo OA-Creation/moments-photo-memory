@@ -344,8 +344,9 @@ class FakeApp(threading.Thread):
         if op in ('plainLink', 'inviteByLink'):
             with c.lock:
                 c.zone = True
-                if op == 'inviteByLink' and (c.one_time is None or (c.claimed and 'sends-the-used-link' not in self.faults)
-                                             or 'new-link-each-time' in self.faults):
+                if op == 'inviteByLink' and c.claimed and not c.accepted and 'lets-the-next-one-in' not in self.faults:
+                    raise RuntimeError('stop sharing first')
+                if op == 'inviteByLink' and (c.one_time is None or c.claimed or 'new-link-each-time' in self.faults):
                     c.claimed = False
                     c.links += 1
                     if 'keeps-old-invitation' not in self.faults:
@@ -530,9 +531,9 @@ class FakeApp(threading.Thread):
             if self.refused_exit():
                 return self.status()
             with c.lock:
-                c.zone, c.invited, c.accepted, c.claimed = False, None, False, False
-                if 'link-outlives-the-share' not in self.faults:
+                if 'link-outlives-the-share' not in self.faults or not c.accepted:
                     c.one_time = None
+                c.zone, c.invited, c.accepted, c.claimed = False, None, False, False
                 c.trips.clear()
                 c.trip_extra.clear()
                 c.trip_tags.clear()
@@ -827,7 +828,7 @@ class ScenarioTests(unittest.TestCase):
             ((('new-link-each-time',), ()), 'one-time-link', 'gave another link'),
             ((('keeps-old-invitation',), ()), 'one-time-link', 'the ended invitation by address let her in'),
             ((('joins-own-share',), ()), 'own-link', 'opening his own link went from phase invited to sharedPartner'),
-            ((('sends-the-used-link',), ()), 'left', 'the link she had used was handed out again'),
+            ((('lets-the-next-one-in',), ()), 'left', 'gave a link to a share somebody had been in'),
             (((), ('used-link-lets-her-back',)), 'left', 'the link she had used before leaving let her in'),
             ((('link-outlives-the-share',), ()), 'removed', 'the link of a share that ended let her in'),
         ):

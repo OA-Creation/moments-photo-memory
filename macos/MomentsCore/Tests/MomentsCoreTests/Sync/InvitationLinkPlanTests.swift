@@ -11,9 +11,9 @@ final class InvitationLinkPlanTests: XCTestCase {
     private let byLink = Participant(id: "guest", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)
 
     private func check(
-        _ participants: [Participant], link: InvitationLinkPlan.Link, ended: [String], line: UInt = #line
+        _ participants: [Participant], somebodyWasIn: Bool = false, link: InvitationLinkPlan.Link, ended: [String], line: UInt = #line
     ) {
-        let plan = InvitationLinkPlan(for: participants)
+        let plan = InvitationLinkPlan(for: participants, somebodyWasIn: somebodyWasIn)
         XCTAssertEqual(plan.link, link, line: line)
         XCTAssertEqual(plan.ended, ended, line: line)
     }
@@ -44,14 +44,31 @@ final class InvitationLinkPlanTests: XCTestCase {
     /// As iCloud reported it in the sharing lab on 2026-12-25: whoever left
     /// reads as waiting again, with the same link.
     func testSomeoneWhoLeftCannotComeBackByTheOldLink() {
-        for isWaiting in [true, false] {
-            let left = Participant(
-                id: "left", isOwner: false, hasAccepted: false, isWaiting: isWaiting, hasOneTimeLink: true, wasTaken: true
-            )
-            check([owner, left], link: .new, ended: ["left"])
-            check([owner, left, byLink], link: .sentBefore(participantID: "guest"), ended: ["left"])
-            check([owner, left, joined], link: .share, ended: ["left"])
-        }
+        let left = Participant(id: "left", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true, wasTaken: true)
+        // Their place stays until the share ends: it may be all that says so.
+        check([owner, left], link: .needsNewShare, ended: [])
+        check([owner, left, byLink], link: .needsNewShare, ended: ["guest"])
+        check([owner, left, joined], link: .share, ended: ["left"])
+    }
+
+    /// One share is for one person: whoever comes next gets another.
+    func testAShareSomebodyWasInLetsNobodyElseIn() {
+        // Their place has ended already: only the owner's devices know.
+        check([owner], somebodyWasIn: true, link: .needsNewShare, ended: [])
+        // A link that another device made since ends, too.
+        check([owner, byLink], somebodyWasIn: true, link: .needsNewShare, ended: ["guest"])
+        check([owner, byAddress], somebodyWasIn: true, link: .needsNewShare, ended: ["by-email"])
+        check([owner, joined, byLink], somebodyWasIn: true, link: .share, ended: ["guest"])
+        // Neither in nor waiting: they may still be in, so nobody is put out.
+        var unclear = joined
+        unclear.hasAccepted = false
+        check([owner, unclear], somebodyWasIn: true, link: .needsNewShare, ended: [])
+        unclear.wasTaken = true
+        check([owner, unclear], link: .needsNewShare, ended: [])
+        // Invited by address: iCloud names the account before anybody joins.
+        var named = byAddress
+        named.wasTaken = true
+        check([owner, named], link: .new, ended: ["by-email"])
     }
 
     func testWhoLeftIsToldFromWhoHasNotJoinedYet() {
