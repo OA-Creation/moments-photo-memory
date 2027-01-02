@@ -426,7 +426,10 @@ final class SwiftDataSyncStore: SyncLocalStore {
             }
         }
         hasUnflushedSyncWrites = false
-        ShareHistoryMarks.noteSaved()
+        // Another device wrote down that a share began or ended.
+        if ShareHistoryMarks.noteSaved() {
+            Task { @MainActor in SharingController.current?.lookForWhatMayGoAgain() }
+        }
         try orphans.save()
     }
 

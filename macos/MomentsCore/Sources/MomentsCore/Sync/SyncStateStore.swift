@@ -647,6 +647,14 @@ public final class SyncStateStore {
         return joinedOne || sharedOne || somebodyElse ? ShareHistory.unknownPartner : nil
     }
 
+    /// Whether `accountID` was signed in on this device before: this person's
+    /// earlier account, as in ``formerPartner(among:fileManager:)``. Asked of
+    /// an engine's folder, which lies in its account's.
+    public func isOwnEarlierAccount(_ accountID: String, fileManager: FileManager = .default) -> Bool {
+        let root: URL = folder.deletingLastPathComponent().deletingLastPathComponent()
+        return fileManager.fileExists(atPath: Self.accountFolder(root: root, accountID: accountID).path)
+    }
+
     /// Forgets how far the engines of one account got, as on a device where
     /// that account never synced. The engines' own state goes first, so that
     /// none goes on from there after a stop in the middle. Which share it is
