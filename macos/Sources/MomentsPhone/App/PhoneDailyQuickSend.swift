@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import MomentsCore
 import Observation
+import os
 import SwiftData
 
 /// Plain-value circle summary for iPhone pages (`phone-data` rule).
@@ -40,17 +41,11 @@ final class PhoneDailyQuickSend {
     private(set) var circles: [PhoneDailyCircleInfo] = []; private(set) var lastSendMemory: DailyRecipientPolicy.Memory?
     private(set) var isColdLaunchSession = true; private(set) var activeUndoBanner: UndoSendBannerState?
     private(set) var lastRestoredDraft: DailySendDraft?; private(set) var pendingInvitation: CircleInvitation?
-    private(set) var dismissedFailedDraftIDs: Set<String> = []
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
     var unsentDrafts: [DailySendItem] { sendQueue.unsentItems }
-    var failedSends: [DailySendItem] {
-        sendQueue.items.filter { item in
-            guard !dismissedFailedDraftIDs.contains(item.id) else { return false }
-            if case .failed = item.status { return true }
-            return false
-        }
-    }
+    /// Sends that did not go out and that the person has not closed, oldest first.
+    var failedSends: [DailySendItem] { sendQueue.failedItems }
 
     @ObservationIgnored private let container: ModelContainer; @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let previews: SharedPreviewFiles?; @ObservationIgnored private let dailyCirclesEnabledProvider: @MainActor () -> Bool
@@ -107,7 +102,7 @@ final class PhoneDailyQuickSend {
         circles = []; lastSendMemory = nil; isColdLaunchSession = true
         activeUndoBanner = nil; activeBannerMeta = nil; lastRestoredDraft = nil; pendingInvitation = nil
         sendKeysByDraftID.removeAll(); committedDraftIDs.removeAll()
-        memorySnapshotByDraftID.removeAll(); dismissedFailedDraftIDs.removeAll()
+        memorySnapshotByDraftID.removeAll()
     }
 
     func refreshCircles() {
@@ -147,9 +142,9 @@ final class PhoneDailyQuickSend {
         let snapshot = (memory: lastSendMemory, cold: isColdLaunchSession)
         let result = sendQueue.enqueue(draft, imageSource: imageSource, dailyCirclesEnabled: isDailyCirclesEnabled)
         if case .success(let item) = result {
+            forgetFailedPicture(replacedBy: item.draft)
             memorySnapshotByDraftID[item.id] = snapshot
             sendKeysByDraftID[item.id] = dedupeKey
-            dismissedFailedDraftIDs.remove(item.id)
             isColdLaunchSession = false; lastRestoredDraft = nil
             lastSendMemory = DailyRecipientPolicy.Memory(recipients: item.draft.recipients, sentAt: item.draft.queuedAt)
             activeBannerMeta = (item.id, recipientNames, avatarInitials, item.draft.recipients == [.couple])
@@ -159,25 +154,26 @@ final class PhoneDailyQuickSend {
         return result
     }
 
+    /// False when a recipient of the draft is gone (sharing ended, a circle left).
+    func canSendAgain(_ draft: DailySendDraft, hasPartnerShare: Bool) -> Bool {
+        areRecipientsAllowed(draft.recipients, hasPartnerShare: hasPartnerShare)
+    }
+
+    /// Sends a failed draft once more under its own ID, so it can never arrive
+    /// twice, and with the five seconds to undo it.
     @discardableResult
-    func resendUnsent(
+    func sendAgain(
         draftID: String, imageSource: DailySendImageSource,
-        recipientNames: [String], avatarInitials: [String] = [], hasPartnerShare: Bool = true
+        hasPartnerShare: Bool, myInitial: String = "", partnerInitial: String = ""
     ) -> Result<DailySendItem, DailySendError> {
-        guard isDailyCirclesEnabled else { return .failure(.featureDisabled) }
-        guard let item = unsentDrafts.first(where: { $0.id == draftID }) else { return .failure(.invalidDraftID) }
-        guard areRecipientsAllowed(item.draft.recipients, hasPartnerShare: hasPartnerShare) else { return .failure(.invalidRecipients) }
-        let snapshot = (memory: lastSendMemory, cold: isColdLaunchSession)
-        let result = sendQueue.resendUnsent(draftID: draftID, imageSource: imageSource, dailyCirclesEnabled: isDailyCirclesEnabled)
-        if case .success(let queued) = result {
-            memorySnapshotByDraftID[queued.id] = snapshot
-            sendKeysByDraftID[queued.id] = makeDedupeKey(for: queued.draft)
-            isColdLaunchSession = false; lastRestoredDraft = nil
-            lastSendMemory = DailyRecipientPolicy.Memory(recipients: queued.draft.recipients, sentAt: queued.draft.queuedAt)
-            activeBannerMeta = (queued.id, recipientNames, avatarInitials, queued.draft.recipients == [.couple])
-            syncUndoBanner(); startBannerMirrorLoop()
-        }
-        return result
+        guard let draft = failedSends.first(where: { $0.id == draftID })?.draft else { return .failure(.invalidDraftID) }
+        refreshCircles()
+        let options = makeQuickSendState(hasPartnerShare: hasPartnerShare, myInitial: myInitial, partnerInitial: partnerInitial)
+            .availableOptions.filter { draft.recipients.contains($0.recipient) }
+        return enqueueSend(
+            draft: draft, imageSource: imageSource, recipientNames: options.map(\.name),
+            avatarInitials: WritingQuickSendActions.bannerAvatarInitials(for: options), hasPartnerShare: hasPartnerShare
+        )
     }
 
     func discardUnsent(draftID: String) {
@@ -205,9 +201,25 @@ final class PhoneDailyQuickSend {
         ))
     }
 
+    /// The same photo goes out in another send: an earlier failure without words
+    /// is settled for the people who get it now, or "Try again" would send it twice.
+    private func forgetFailedPicture(replacedBy draft: DailySendDraft) {
+        let photoIDs: Set<String> = Self.photoIDs(of: draft)
+        let replaced: [DailySendItem] = failedSends.filter { (item: DailySendItem) in
+            item.id != draft.id
+                && item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !photoIDs.isDisjoint(with: Self.photoIDs(of: item.draft))
+        }
+        for item in replaced { sendQueue.settleFailure(draftID: item.id, sentTo: draft.recipients) }
+    }
+
+    private static func photoIDs(of draft: DailySendDraft) -> Set<String> {
+        Set([draft.photosLocalIdentifier].compactMap { $0 } + (draft.otherPhotoIDs ?? []))
+    }
+
     func discardUnsentWords(draftIDs: Set<String>) { sendQueue.discardUndelivered(draftIDs: draftIDs) }
 
-    func dismissFailedSend(draftID: String) { dismissedFailedDraftIDs.insert(draftID) }
+    func dismissFailedSend(draftID: String) { sendQueue.closeFailure(draftID: draftID) }
 
     @discardableResult
     func undoActiveSend() -> DailySendDraft? {
@@ -428,8 +440,18 @@ private struct UnavailableDailySendDispatcher: DailySendDispatcher {
 #if DEBUG
 private struct LocalSyntheticDailySendDispatcher: DailySendDispatcher {
     let modelContainer: ModelContainer; let previews: SharedPreviewFiles?
+    /// `-MomentsDailyFirstSendFails`: UI tests see a failed send and send it again.
+    private let failsNext = OSAllocatedUnfairLock(
+        initialState: ProcessInfo.processInfo.arguments.contains("-MomentsDailyFirstSendFails")
+    )
+
+    init(modelContainer: ModelContainer, previews: SharedPreviewFiles?) {
+        self.modelContainer = modelContainer; self.previews = previews
+    }
 
     func dispatch(draft: DailySendDraft, renderedPreview: SharedPreview.Rendered, targets: [DailyRecipient]) async throws -> [DailyRecipient: String] {
+        let fails: Bool = failsNext.withLock { (next: inout Bool) in defer { next = false }; return next }
+        if fails { throw DailySendError.targetSlotUnavailable }
         var result: [DailyRecipient: String] = [:]; let context = ModelContext(modelContainer), now = Date.now
         for target in targets where target != .onlyMe {
             guard let circleID = LiveDailySendDispatcher.circleID(for: target) else { throw DailySendError.invalidRecipients }

@@ -82,6 +82,7 @@ private struct PhoneSessionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
+    @AppStorage(AuthorNames.myNameKey) private var storedMyName = ""
     @Namespace private var chapterZoomNamespace
 
     @State private var knownPartnerActivityIDs: Set<String>?
@@ -410,6 +411,23 @@ private struct PhoneSessionView: View {
             }
         }
         .overlay(alignment: .bottom) {
+            ZStack {
+                if let failed = failedDailySend {
+                    FailedSendNotice(
+                        words: failed.draft.remarkText,
+                        canSendAgain: session.daily.quickSend?.canSendAgain(failed.draft, hasPartnerShare: hasPartnerShare) == true,
+                        onSendAgain: { sendDailyAgain(failed.draft) },
+                        onClose: { session.daily.quickSend?.dismissFailedSend(draftID: failed.id) }
+                    )
+                    .id(failed.id)
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    .padding(.bottom, bottomInset)
+                    .transition(toastTransition)
+                }
+            }
+            .animation(reduceMotion ? Motion.fadeIn : Animation.tempo(.glass), value: failedDailySend?.id)
+        }
+        .overlay(alignment: .bottom) {
             if session.daily.isDailyCirclesEnabled, let undoBanner = session.daily.quickSend?.activeUndoBanner {
                 UndoSendBanner(
                     state: undoBanner,
@@ -532,6 +550,34 @@ private struct PhoneSessionView: View {
             restored: restored,
             shelf: session.shelf,
             router: router
+        )
+    }
+
+    private var hasPartnerShare: Bool {
+        session.status.facts.sharing == .joined || session.status.facts.sharing == .invited
+    }
+
+    /// The newest daily send that did not go out. It waits while another bar has
+    /// the place, and while a photo is open: its page gives the words back itself.
+    /// Never on show for another iCloud account than the one that sent it.
+    private var failedDailySend: DailySendItem? {
+        guard session.daily.isDailyCirclesEnabled, !session.daily.isLockedForForeignAccount,
+              let quickSend = session.daily.quickSend, quickSend.activeUndoBanner == nil, partnerToast == nil else { return nil }
+        switch router.rootPath.last {
+        case .photo, .recentLocalPhoto: return nil
+        case .chapter, .friendChapter, .dailyFeed, nil: return quickSend.failedSends.last
+        }
+    }
+
+    private func sendDailyAgain(_ draft: DailySendDraft) {
+        session.daily.quickSend?.sendAgain(
+            draftID: draft.id,
+            imageSource: .photo(
+                of: draft, container: session.container, thumbnails: session.thumbnails, shelf: session.shelf
+            ),
+            hasPartnerShare: hasPartnerShare,
+            myInitial: String(storedMyName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)),
+            partnerInitial: String(storedPartnerName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1))
         )
     }
 

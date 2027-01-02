@@ -4,7 +4,7 @@ import XCTest
 /// undo banner (group 11, behind `-MomentsDailyCircles YES`).
 final class DailyTourUITests: PhoneTourCase {
     func test11DailyQuickSend() {
-        begin("11", "日常快发", open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+        begin("11", "日常快发", open: "photo/D0028", more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFirstSendFails"])
 
         if let prompt = find("writing.prompt") {
             prompt.tap()
@@ -32,6 +32,7 @@ final class DailyTourUITests: PhoneTourCase {
         } else {
             missing("04", "发出后 5 秒真撤回条", "没找到发送圆钮")
         }
+        shot("05", "日常没发出去的提示", when: "daily.failed.notice", else: "没发出去时没有提示")
         // Making a circle is not offered for now, so this stop asks for it (`NewCircleFlag`).
         relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES", "-MomentsNewCircle", "YES"])
         find("writing.prompt")?.tap()

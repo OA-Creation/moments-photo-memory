@@ -274,6 +274,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 写完回忆的纸飞机 | `PhonePaperPlaneSent` | `trigger` 变一次播一次，页面再出现不重播。直接画在这张照片上，不装框（maple 12-04）：左右居中，中心在屏幕高 40%，宽是屏幕的 61%；照片亮用浅色图标的配色，暗用深色图标的，带一圈很淡的光晕；淡入、飞完停一会儿、淡出。数在 `docs/design/motion.md` 第 4 节 |
 | 写回忆右上角快发组合键 | `RecipientSendControl` | 位于全屏看图写作右上角的 `GlassEffectContainer` 组合液态玻璃件（`MomentsPhone/Design/RecipientSendControl.swift`，2026-12-15 拍板）：左侧为压图深玻璃头像胶囊（单圈、多圈数量、最多 2 枚可点 `×` 移出的端侧人物预选胶囊，或不发日常时的「不发到日常」，不带锁；定稿里确定只有自己看得到时写「仅自己」、带锁，由 `WordsAudience` 判断，先由 `PhotoAudience.saysOnlyMe` 关着），右侧为 44×44 点 `.prominent` 赤陶纸飞机圆钮（选不发日常时平滑形变为 `✓`，长按也可拉起收件人面板）；头像角标复用 `DailyRecipientBadge` |
 | 发出后 5 秒撤回条 | `UndoSendBanner` | 浮在底栏上方的暖纸玻璃撤回条（`MomentsPhone/Design/UndoSendBanner.swift`，2026-12-15 拍板）：左侧收件人迷你叠头像，中间显示已发对象与等宽倒计时秒数（5 秒客户端真延迟、期间零网络请求），右侧「撤回」胶囊，底边贴一条随倒计时收窄的赤陶细进度线；开启「减弱动态效果」时进度线平稳步进 |
+| 日常没发出去的提示 | `FailedSendNotice` | 撤回条说过「已发给」、结果没发出去时，在同一个位置出现的 `PhoneNotice`（`MomentsPhone/Design/FailedSendNotice.swift`）：说明没发出去，带上这次写的话的开头，「再试一次」用同一份草稿重发（又有 5 秒可撤回），「关闭」后不再提，写的话留在那张照片里。重开 App 还在；正在看照片、有撤回条或对方的新动态时先不出现 |
 | 两处轻震 | `phoneFeedback(_:trigger:)`、`phoneFeedback(_:crossed:)` | 只有这两处：回忆写完发出去（`.memorySent`）；往下拉照片，过了松手就关的那一点（`.closeThreshold`） |
 
 Mac 的 `PaperSheet`、`paperCard`、`paperWell`、`paperChip`、`paperFloatingPanel`、`PaperBanner` 是 Mac 的样子。

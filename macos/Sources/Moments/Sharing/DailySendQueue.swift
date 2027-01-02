@@ -61,7 +61,7 @@ enum DailySendImageSource: Sendable {
 /// Scrubbed daily-share draft (never holds exact GPS, EXIF, face embeddings, or person IDs).
 struct DailySendDraft: Equatable, Codable, Sendable, Identifiable {
     let id: String
-    let recipients: [DailyRecipient]
+    var recipients: [DailyRecipient]
     let remarkText: String
     let placeName: String?
     let captureDate: Date?
@@ -74,6 +74,9 @@ struct DailySendDraft: Equatable, Codable, Sendable, Identifiable {
     let authorAccountID: String
     let authorDisplayName: String
     let queuedAt: Date
+    /// True once the page said "Sent to" and the send did not go out. The
+    /// person is told until they send it again or close the notice.
+    var didNotGoOut: Bool?
 
     init(
         id: String = UUID().uuidString, recipients: [DailyRecipient], remarkText: String,
@@ -101,7 +104,7 @@ enum DailySendStatus: Equatable, Sendable {
 }
 
 struct DailySendItem: Equatable, Sendable, Identifiable {
-    let draft: DailySendDraft
+    var draft: DailySendDraft
     var status: DailySendStatus
     var id: String { draft.id }
     var canUndo: Bool { if case .queued = status { return true }; return false }
@@ -345,6 +348,15 @@ final class DailySendQueue {
         }.sorted { $0.draft.queuedAt < $1.draft.queuedAt }
     }
 
+    /// Sends the person believes went out and that did not, oldest first. Drafts
+    /// they took back themselves are not among them.
+    var failedItems: [DailySendItem] {
+        undeliveredItems.filter { item in
+            if case .failed = item.status { return true }
+            return item.draft.didNotGoOut == true
+        }
+    }
+
     @ObservationIgnored private var stateMachine: DailyUndoSendStateMachine
     @ObservationIgnored private let dispatcher: any DailySendDispatcher
     @ObservationIgnored private let isDailyCirclesEnabled: @MainActor () -> Bool
@@ -501,6 +513,30 @@ final class DailySendQueue {
         persistUnsentCountdownStore()
     }
 
+    /// The person closed the notice of a failed send. Its words stay with the
+    /// photo like any unsent words; without words nothing is left to keep.
+    func closeFailure(draftID: String) {
+        guard let index = items.firstIndex(where: { $0.id == draftID }), failedItems.contains(where: { $0.id == draftID }) else { return }
+        guard !items[index].draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return discardUndelivered(draftIDs: [draftID])
+        }
+        items[index].draft.didNotGoOut = nil
+        items[index].status = .unsent
+        draftsByID[draftID] = items[index].draft
+        persistUnsentCountdownStore()
+    }
+
+    /// The failed send's photo goes to `recipients` in another send: only those
+    /// it still misses are left, and without any the failure is settled.
+    func settleFailure(draftID: String, sentTo recipients: [DailyRecipient]) {
+        guard let index = items.firstIndex(where: { $0.id == draftID }), failedItems.contains(where: { $0.id == draftID }) else { return }
+        let missing: [DailyRecipient] = items[index].draft.recipients.filter { !recipients.contains($0) }
+        guard !missing.isEmpty else { return discardUndelivered(draftIDs: [draftID]) }
+        items[index].draft.recipients = missing
+        draftsByID[draftID] = items[index].draft
+        persistUnsentCountdownStore()
+    }
+
     func waitForInFlightCommits() async {
         while !commitTasks.isEmpty {
             let pending = Array(commitTasks.values)
@@ -538,6 +574,7 @@ final class DailySendQueue {
         _ = stateMachine.handle(.undo(draftID: active.id, monotonicNow: active.enqueuedMonotonic))
         imageSourcesByID.removeValue(forKey: active.id)
         updateStatus(draftID: active.id, to: .unsent)
+        if let index = items.firstIndex(where: { $0.id == active.id }) { items[index].draft.didNotGoOut = true }
         syncObservableState(monotonicNow: clock.monotonicNow()); persistUnsentCountdownStore()
         MomentsLog.notice(.sharing, "daily-send-background-expired")
     }
@@ -650,17 +687,23 @@ final class DailySendQueue {
 
     private func persistUnsentCountdownStore() {
         guard let url = pendingStoreURL else { return }
+        // Read back after a quit, a send that was under way did not go out.
+        let notGoneOut: (DailySendDraft) -> DailySendDraft = { draft in
+            var draft = draft
+            draft.didNotGoOut = true
+            return draft
+        }
         var toKeep: [DailySendDraft] = items.compactMap { item in
             switch item.status {
-            case .unsent, .sending: return item.draft
+            case .unsent: return item.draft
             // The writing page let go of the words when they were sent, so
-            // this is their only copy.
-            case .failed: return item.draft.remarkText.isEmpty ? nil : item.draft
+            // this is their only copy. Without words the person is told too.
+            case .sending, .failed: return notGoneOut(item.draft)
             case .queued, .sent, .cancelled: return nil
             }
         }
         if let active = stateMachine.activeCountdown, let draft = draftsByID[active.id],
-           !toKeep.contains(where: { $0.id == draft.id }) { toKeep.append(draft) }
+           !toKeep.contains(where: { $0.id == draft.id }) { toKeep.append(notGoneOut(draft)) }
         if toKeep.isEmpty { try? FileManager.default.removeItem(at: url); return }
         do {
             let parent = url.deletingLastPathComponent()
