@@ -9,8 +9,8 @@ import SwiftData
 /// (`TimelineTrip`), so every page that lists chapters says the same.
 struct ChapterCard: Identifiable, Equatable, Sendable {
     let id: String
-    let name: String
-    let realName: String
+    private(set) var name: String
+    private(set) var realName: String
     var isAliased: Bool { name != realName }
     let startDate: Date?
     let endDate: Date?
@@ -26,9 +26,9 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     let ownMemoryCount: Int
     let partnerMemoryCount: Int
     /// Up to three photos for the stacked prints, first one on top.
-    let coverPhotoIDs: [String]
+    private(set) var coverPhotoIDs: [String]
     /// Shown with the "Shared" mark.
-    let isShared: Bool
+    private(set) var isShared: Bool
 
     init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil, realName: String? = nil) {
         id = chapter.id
@@ -52,6 +52,18 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
             coverPhotoIDs = chapter.covers.map(\.id)
         }
         self.isShared = isShared
+    }
+
+    /// The same card with what can change while its photos stay: names, mark
+    /// and covers (empty covers keep the card's own). Reads no photo, so the
+    /// main thread can do it for every chapter, whatever the library's size.
+    func showing(name: String, realName: String, isShared: Bool, coverPhotoIDs covers: [String] = []) -> ChapterCard {
+        var card = self
+        card.name = name
+        card.realName = realName
+        card.isShared = isShared
+        if !covers.isEmpty { card.coverPhotoIDs = Array(covers.prefix(3)) }
+        return card
     }
 }
 
@@ -887,18 +899,22 @@ final class ChapterShelf {
 
     func reapplyPrivateChapterNames() {
         let titleChanged = projectAllChapters()
-        cards = cards.map { card in
+        showCards(cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
-            let realName = rawChapters[card.id]?.name ?? card.realName
-            return ChapterCard(
-                chapter: chapter,
-                isShared: sharedChapterIDs?.contains(card.id) ?? true,
-                coverPhotoIDsOverride: card.coverPhotoIDs,
-                realName: realName
+            return card.showing(
+                name: chapter.name,
+                realName: rawChapters[card.id]?.name ?? card.realName,
+                isShared: sharedChapterIDs?.contains(card.id) ?? true
             )
-        }
+        })
         decisionRevision &+= 1
         if titleChanged { revision &+= 1 }
+    }
+
+    /// Cards that came out the same are not published again: this runs before
+    /// every build, and the pages would draw the old cards once more for nothing.
+    private func showCards(_ new: [ChapterCard]) {
+        if new != cards { cards = new }
     }
 
     /// Re-projects every chapter's title; true when any title changed.
@@ -919,14 +935,7 @@ final class ChapterShelf {
             for: ChapterTitleTarget(tripID: raw.id, realTitle: raw.name),
             viewer: .partner(ledger)
         )
-        guard display != raw.name else { return raw }
-        return TimelineTrip(
-            id: raw.id,
-            name: display,
-            days: raw.days,
-            startDate: raw.startDate,
-            plannedEndDate: raw.plannedEndDate
-        )
+        return display == raw.name ? raw : raw.named(display)
     }
 
     /// Renames `chapterID` using the same `Trip.overrideName` semantics as Mac
@@ -960,18 +969,12 @@ final class ChapterShelf {
         // Immediately reflect the new title in memory so the UI does not wait
         // for the asynchronous replica pass.
         if let existing = rawChapters[chapterID] ?? chapters[chapterID] {
-            let renamed = TimelineTrip(
-                id: existing.id,
-                name: trip.effectiveName,
-                days: existing.days,
-                startDate: existing.startDate,
-                plannedEndDate: existing.plannedEndDate
-            )
+            let renamed = existing.named(trip.effectiveName)
             rawChapters[chapterID] = renamed
             chapters[chapterID] = renamed
             cards = cards.map { card in
                 card.id == chapterID
-                    ? ChapterCard(chapter: renamed, isShared: card.isShared, coverPhotoIDsOverride: card.coverPhotoIDs, realName: renamed.name)
+                    ? card.showing(name: renamed.name, realName: renamed.name, isShared: card.isShared)
                     : card
             }
             revision &+= 1
@@ -1110,12 +1113,15 @@ final class ChapterShelf {
         let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
         let titleChanged = projectAllChapters()
-        cards = cards.map { card in
+        showCards(cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
-            let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
-            let realName = rawChapters[card.id]?.name ?? card.realName
-            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers, realName: realName)
-        }
+            return card.showing(
+                name: chapter.name,
+                realName: rawChapters[card.id]?.name ?? card.realName,
+                isShared: card.isShared,
+                coverPhotoIDs: Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
+            )
+        })
         decisionRevision &+= 1
         if titleChanged { revision &+= 1 }
     }
@@ -1220,6 +1226,8 @@ final class ChapterShelf {
             let offlinePlaces = ChapterShelf.extractOfflinePlaces(for: shelved)
             return ShelfBuildOutput(
                 shelved: shelved,
+                cards: shelved.map { (chapter: TimelineTrip) -> ChapterCard in ChapterCard(chapter: chapter, isShared: true) },
+                photos: ChapterShelf.photosByID(in: shelved),
                 placeIndex: index,
                 aspectRatios: aspects,
                 faceFocuses: faceFocuses,
@@ -1235,15 +1243,11 @@ final class ChapterShelf {
         let shelved: [TimelineTrip] = built.shelved
         let ledger = aliasBridge?.ledger() ?? PrivateChapterNameLedger()
         rawChapters = Dictionary(shelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
+        // What was read from the photos is ready; only what may have moved
+        // during the build (names, marks, covers) is worked out here.
         let projectedShelved: [TimelineTrip] = shelved.map { projectChapter($0, ledger: ledger) }
         chapters = Dictionary(projectedShelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
-        var byPhoto: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
-        for chapter in projectedShelved {
-            for photo in chapter.orderedItems where byPhoto[photo.id] == nil {
-                byPhoto[photo.id] = (chapter.id, photo)
-            }
-        }
-        self.photos = byPhoto
+        self.photos = built.photos
         cachedPlaceIndex = (serial, placeRevision, built.placeIndex)
         aspectRatios = built.aspectRatios
         faceFocusByPhoto = built.faceFocuses
@@ -1254,13 +1258,12 @@ final class ChapterShelf {
         offlinePlacesByChapterID = built.offlinePlacesByChapterID
         let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
-        cards = zip(shelved, projectedShelved).map { (raw: TimelineTrip, chapter: TimelineTrip) -> ChapterCard in
-            let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: built.duplicateResolution)
-            return ChapterCard(
-                chapter: chapter,
+        cards = zip(built.cards, projectedShelved).map { (card: ChapterCard, chapter: TimelineTrip) -> ChapterCard in
+            card.showing(
+                name: chapter.name,
+                realName: card.realName,
                 isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
-                coverPhotoIDsOverride: coverIDs,
-                realName: raw.name
+                coverPhotoIDs: Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: built.duplicateResolution)
             )
         }
         isBuilt = true
@@ -1272,6 +1275,17 @@ final class ChapterShelf {
         // builds again.
         builtKey = key
         return key == buildKey
+    }
+
+    /// Each photo with the first chapter it is in.
+    nonisolated private static func photosByID(in chapters: [TimelineTrip]) -> [String: (chapterID: String, photo: TimelineItemSnapshot)] {
+        var byPhoto: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
+        for chapter in chapters {
+            for photo in chapter.orderedItems where byPhoto[photo.id] == nil {
+                byPhoto[photo.id] = (chapter.id, photo)
+            }
+        }
+        return byPhoto
     }
 
     nonisolated private static func mergedFavorites(
@@ -1287,6 +1301,9 @@ final class ChapterShelf {
 
     private struct ShelfBuildOutput: Sendable {
         let shelved: [TimelineTrip]
+        /// One per chapter, in the same order, under its real name.
+        let cards: [ChapterCard]
+        let photos: [String: (chapterID: String, photo: TimelineItemSnapshot)]
         let placeIndex: NearestPlaceIndex
         let aspectRatios: [String: Double]
         let faceFocuses: [String: CoverFocus]

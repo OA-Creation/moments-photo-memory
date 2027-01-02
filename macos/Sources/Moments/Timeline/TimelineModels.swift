@@ -245,7 +245,7 @@ struct TimelineDocument: Sendable {
 
 struct TimelineTrip: Identifiable, Sendable {
     let id: String
-    let name: String
+    private(set) var name: String
     let days: [TimelineDay]
     /// The trip's own start, else its first photo's.
     let startDate: Date?
@@ -368,6 +368,13 @@ struct TimelineTrip: Identifiable, Sendable {
         } else {
             self.covers = []
         }
+    }
+
+    /// The same chapter under another name, without reading its photos again.
+    func named(_ name: String) -> TimelineTrip {
+        var copy = self
+        copy.name = name
+        return copy
     }
 
     /// True for the catch-all of photos that are in no trip.
