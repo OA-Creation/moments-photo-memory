@@ -273,6 +273,7 @@ public final class SyncStateStore {
 
     private static let settingsFileName = "settings.json"
     private static let shareHistoryFileName = "share-history.json"
+    private static let shareHostsFileName = "share-hosts.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
     private static let restoredKeysFileName = "restored-keys.json"
@@ -332,7 +333,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName]
+            var keptFolders: Set<String> = [settingsFileName, shareHistoryFileName, shareHostsFileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)
@@ -905,6 +906,17 @@ public final class SyncStateStore {
 
     public func saveShareHistory(_ entries: Set<ShareHistory.Entry>) throws {
         try save(entries.sorted { $0.key < $1.key }, to: Self.shareHistoryFileName)
+    }
+
+    /// The people whose share this account was a guest in on this device, as
+    /// opaque digests like in ``ShareHistory``. Nil: never written down. It
+    /// outlives the share, and a restore, which brings their things back.
+    public func loadShareHosts() -> Set<String>? {
+        load([String].self, from: Self.shareHostsFileName).map(Set.init)
+    }
+
+    public func saveShareHosts(_ hosts: Set<String>) throws {
+        try save(hosts.sorted(), to: Self.shareHostsFileName)
     }
 
     // MARK: Server versions (merge bases)
