@@ -460,6 +460,9 @@ final class SharingController {
     // the lock for its account and share, never one from a later session.
     @ObservationIgnored private var phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
     private var pendingPhoneOwnPreviewMediaIDs = Set<String>()
+    /// From a pass that a newer one replaced after their photos were handed to
+    /// the engine: the newer one sends them, also if it had begun already.
+    private var ownPreviewsOfReplacedPass = Set<String>()
     /// First account bound to this controller's open library on iPhone. Set
     /// once per launch and NEVER cleared by `dropAccount()`, so a two-step
     /// Apple ID switch (`A -> signOut -> B`) cannot bypass isolation.
@@ -1800,6 +1803,7 @@ final class SharingController {
         pendingPhoneShareTrips.removeAll()
         phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
+        ownPreviewsOfReplacedPass.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
@@ -5102,8 +5106,11 @@ final class SharingController {
                 let saved = self.pendingPhoneSaved, deleted = self.pendingPhoneDeleted
                 self.pendingPhoneSaved.removeAll(); self.pendingPhoneDeleted.removeAll()
                 if self.modelContainer != nil {
-                    phoneOwnPreviewMediaIDs = self.ownNonDeletedPreviewMediaIDs(from: self.pendingPhoneOwnPreviewMediaIDs)
+                    phoneOwnPreviewMediaIDs = self.ownNonDeletedPreviewMediaIDs(
+                        from: self.pendingPhoneOwnPreviewMediaIDs.union(self.ownPreviewsOfReplacedPass)
+                    )
                     self.pendingPhoneOwnPreviewMediaIDs.removeAll()
+                    self.ownPreviewsOfReplacedPass.removeAll()
                 }
                 if let shared = capturedShared {
                     await shared.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
@@ -5142,7 +5149,7 @@ final class SharingController {
             self.reconcilesInFlight -= 1
             guard !Task.isCancelled else {
                 if !phoneOwnPreviewMediaIDs.isEmpty, !self.lockedForAccountSwitch, self.privateEngine === capturedPrivate {
-                    self.pendingPhoneOwnPreviewMediaIDs.formUnion(phoneOwnPreviewMediaIDs)
+                    self.ownPreviewsOfReplacedPass.formUnion(phoneOwnPreviewMediaIDs)
                 }
                 return
             }
@@ -5184,8 +5191,10 @@ final class SharingController {
                     NotificationCenter.default.post(name: .momentsOwnZoneDidFetch, object: nil)
                 }
                 #endif
-                if self.phonePushOnly, !phoneOwnPreviewMediaIDs.isEmpty {
-                    let ids = self.ownNonDeletedPreviewMediaIDs(from: phoneOwnPreviewMediaIDs)
+                let phonePreviews: Set<String> = phoneOwnPreviewMediaIDs.union(self.ownPreviewsOfReplacedPass)
+                self.ownPreviewsOfReplacedPass.removeAll()
+                if self.phonePushOnly, !phonePreviews.isEmpty {
+                    let ids = self.ownNonDeletedPreviewMediaIDs(from: phonePreviews)
                     if !ids.isEmpty {
                         if ownDeletionsBefore == ownDeletionsAfter, let transport = self.ownPreviewTransport {
                             let prev = self.ownPreviewSyncTask
@@ -5522,6 +5531,7 @@ extension SharingController {
         pendingPhoneShareTrips.removeAll()
         phoneRemovalIDs = OSAllocatedUnfairLock(initialState: PhoneSyncWriter.RemovalScope())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
+        ownPreviewsOfReplacedPass.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
