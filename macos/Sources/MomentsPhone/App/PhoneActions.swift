@@ -2459,6 +2459,11 @@ final class PhoneActions {
         return map
     }
 
+    /// Own words that no page shows any more, for "Save Memories as Text".
+    func addOwnWordsWithoutPhoto(to input: inout MemoryArchive.Input) {
+        try? MemoryBookCollector.addOwnWordsWithoutPhoto(to: &input, context: context)
+    }
+
     /// This person's texts of a day, the one the page shows
     /// (``recentDayMemories()``) first.
     private func ownDayMemories(for dayKey: String) -> [CollectionMemory] {

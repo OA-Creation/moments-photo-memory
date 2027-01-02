@@ -120,12 +120,14 @@ enum PhoneMemoryArchiveBuilder {
             )
         }
 
-        return MemoryArchive.Input(
+        var input = MemoryArchive.Input(
             chapters: chapters,
             photos: photos.sorted { MemoryArchive.photoComesFirst($0.photo, $1.photo) },
             dayMemories: dayMemories,
             placeNotes: []
         )
+        actions?.addOwnWordsWithoutPhoto(to: &input)
+        return input
     }
 
     static func markdown(

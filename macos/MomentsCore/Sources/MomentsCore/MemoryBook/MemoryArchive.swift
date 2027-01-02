@@ -45,6 +45,10 @@ public enum MemoryArchive {
     }
 
     public struct DayMemories: Equatable, Sendable {
+        /// The `dayKey` of notes whose day isn't known: they stand with the
+        /// undated photos that are in no chapter.
+        public static let noDay = ""
+
         public var dayKey: String
         public var date: Date?
         public var memories: [MemoryBookNote]
@@ -145,6 +149,10 @@ public enum MemoryArchive {
                 }
             }
             for entry in dayMemoriesByChapter[chapterID] ?? [] {
+                if entry.dayKey == DayMemories.noDay {
+                    undated.memories.append(contentsOf: entry.memories)
+                    continue
+                }
                 var day = byKey[entry.dayKey] ?? MemoryBookDay(id: entry.dayKey, dayKey: entry.dayKey, date: entry.date)
                 if day.date == nil { day.date = entry.date }
                 day.memories.append(contentsOf: entry.memories)
@@ -154,7 +162,7 @@ public enum MemoryArchive {
             for index in result.indices {
                 result[index].photos.sort(by: photoComesFirst)
             }
-            if !undated.photos.isEmpty { result.append(undated) }
+            if !undated.photos.isEmpty || !undated.memories.isEmpty { result.append(undated) }
             if let opening, !opening.memories.isEmpty {
                 let entry = MemoryBookChapterOpening(title: opening.title, memories: opening.memories)
                 let first = opening.dayKeys.min() ?? opening.startDate.map(dayKey)

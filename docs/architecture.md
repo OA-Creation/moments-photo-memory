@@ -511,6 +511,7 @@ Change one only with the owner's answer, and keep the privacy policy true to it 
   What the owner of the share wrote on that photo stays in the library of each of the owner's devices that had it, without the photo and unseen, and in the shared zone, and is on the photo again when it returns (`SyncCoordinator.leaveInTheZone`).
   The partner's words on the owner's photos stay in the same way, on the partner's devices and in the shared zone, so the partner's other devices follow a deletion there of words that lost their photo as one made by hand (`SyncCoordinator.lostTheirPhoto`).
   If the photo is deleted for good, they stay unseen until the zone goes.
+  "Save Memories as Text" lists a person's own unseen words, on both devices, under "Memories not in a chapter" (`MemoryBookCollector.addOwnWordsWithoutPhoto`); words of a photo in Recently Deleted stay out with it.
   When the share itself ends, by leaving or from the owner's side, the partner's devices remove what it brought, the partner's own words on it included.
   Each device first saves those own words in a text file (`WordsKeptOnLeaving`): on the Mac in the library's `Backups` folder, on the iPhone in the app's Documents folder, which Files shows and nothing else may use.
   Own recordings on photos that go lie beside it as sound files that it names; one whose sound can't be had stays in the library.
