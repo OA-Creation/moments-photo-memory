@@ -128,11 +128,11 @@ final class MacWishlistTests: XCTestCase {
             sharedTripIDs: [], hasPartnerOrSharing: true, isTopLevelFootprints: true
         )
 
-        let result = MacWishlistBridge.evaluate(
-            places: [kyotoWish, lisbonWish, oldTokyoWish],
+        let result = MacWishlistBridge.evaluate(MacWishlistMatchInput(
+            wishes: MacWishlistBridge.entries(from: [kyotoWish, lisbonWish, oldTokyoWish]),
             snapshot: snapshot, geocoding: geocoding, offline: [:],
             context: context, manualCoordinates: [:], dismissalState: .empty
-        )
+        ))
         XCTAssertEqual(result.pendingPrompts.count, 1)
         XCTAssertEqual(result.primaryPrompt?.wishID, "wish-kyoto")
         XCTAssertEqual(result.primaryPrompt?.photoCount, 2)
@@ -141,13 +141,66 @@ final class MacWishlistTests: XCTestCase {
         // Dismissing persists to LocalDecision store and suppresses repeat prompt.
         let defaults = makeThrowawayDefaults()
         let dismissed = MacWishlistBridge.dismissArrival(result.primaryPrompt!, in: defaults, now: afterCreated)
-        let afterDismiss = MacWishlistBridge.evaluate(
-            places: [kyotoWish, lisbonWish, oldTokyoWish],
+        let afterDismiss = MacWishlistBridge.evaluate(MacWishlistMatchInput(
+            wishes: MacWishlistBridge.entries(from: [kyotoWish, lisbonWish, oldTokyoWish]),
             snapshot: snapshot, geocoding: geocoding, offline: [:],
             context: context, manualCoordinates: [:], dismissalState: dismissed
-        )
+        ))
         XCTAssertNil(afterDismiss.primaryPrompt)
         XCTAssertEqual(afterDismiss.dismissedMatches.count, 1)
+    }
+
+    /// One redraw asks for the match up to three times: it may run once, and it
+    /// must follow every wish, photo, place name and answer at once.
+    func testKeptMatchRunsOncePerChangeAndFollowsEveryChange() {
+        let created = Date(timeIntervalSince1970: 1_700_000_000)
+        let kyoto = GeoPoint(latitude: 35.0, longitude: 135.76)
+        let wish = WishlistEntry(id: "w", displayName: "Kyoto", countryCode: "JP", cityName: "Kyoto", coordinate: kyoto, createdAt: created)
+        let farWish = WishlistEntry(id: "far", displayName: "Lisbon", countryCode: "PT", cityName: "Lisbon",
+                                    coordinate: GeoPoint(latitude: 38.72, longitude: -9.14), createdAt: created)
+        func snapshot(_ ids: [String]) -> FootprintsSnapshot {
+            FootprintsSnapshot(
+                cityClusters: [PlaceCluster(id: "c", level: .city, stopIDs: ids, center: kyoto, firstDate: created)],
+                overviewSegments: [], cameraTarget: FootprintsSnapshot.empty.cameraTarget
+            )
+        }
+        func context(_ ids: [String]) -> MapTogetherContext {
+            let facts = ids.map { MapPhotoFacts(id: $0, date: created.addingTimeInterval(60), latitude: 10, longitude: 10) }
+            return MapTogetherContext(
+                signalsByID: [:], factsByID: Dictionary(uniqueKeysWithValues: facts.map { ($0.id, $0) }),
+                mePersonID: nil, partnerPersonID: nil, myFacePhotoIDs: [], partnerFacePhotoIDs: [],
+                sharedTripIDs: [], hasPartnerOrSharing: false, isTopLevelFootprints: true
+            )
+        }
+        let kyotoName = ["c": FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Kyoto")]
+        let lisbonName = ["c": FootprintsGeocodeResult(countryCode: "PT", countryName: "Portugal", cityName: "Lisbon")]
+        let kept = LastResult<MacWishlistMatchInput, WishlistMatchResult>()
+        func photosByWish(
+            wishes: [WishlistEntry], ids: [String], geocoding: [String: FootprintsGeocodeResult] = [:],
+            manual: [String: GeoPoint] = [:], dismissed: WishlistDismissalState = .empty
+        ) -> [String: [String]] {
+            let before = kept.runCount
+            var result = WishlistMatchResult.empty
+            for _ in 0..<3 {
+                result = kept.value(for: MacWishlistMatchInput(
+                    wishes: wishes, snapshot: snapshot(ids), geocoding: geocoding, offline: [:],
+                    context: context(ids), manualCoordinates: manual, dismissalState: dismissed
+                ), calculate: MacWishlistBridge.evaluate)
+            }
+            XCTAssertEqual(kept.runCount, before + 1)
+            return Dictionary(uniqueKeysWithValues: result.pendingPrompts.map { ($0.wishID, $0.photoIDs) })
+        }
+
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a"]), [:])
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a"], manual: ["a": kyoto]), ["w": ["a"]])
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a"], geocoding: kyotoName), ["w": ["a"]])
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a", "b"], geocoding: kyotoName), ["w": ["a", "b"]])
+        XCTAssertEqual(photosByWish(wishes: [wish, farWish], ids: ["a", "b"], geocoding: lisbonName), ["far": ["a", "b"]])
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a", "b"], geocoding: lisbonName), [:])
+        var dismissed = WishlistDismissalState.empty
+        dismissed.dismiss(wishID: "w", cityKey: "JP|kyoto", at: created)
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a"], geocoding: kyotoName, dismissed: dismissed), [:])
+        XCTAssertEqual(photosByWish(wishes: [wish], ids: ["a"], geocoding: kyotoName), ["w": ["a"]])
     }
 
     func testZoomedInPinTapUsesPinPopoverAndNeverSticksStatsPopoverTrue() {
@@ -238,10 +291,10 @@ final class MacWishlistTests: XCTestCase {
             mePersonID: nil, partnerPersonID: nil, myFacePhotoIDs: [], partnerFacePhotoIDs: [],
             sharedTripIDs: [], hasPartnerOrSharing: false, isTopLevelFootprints: true
         )
-        let matchResult = MacWishlistBridge.evaluate(
-            places: places, snapshot: snapshot, geocoding: [:], offline: [:],
+        let matchResult = MacWishlistBridge.evaluate(MacWishlistMatchInput(
+            wishes: MacWishlistBridge.entries(from: places), snapshot: snapshot, geocoding: [:], offline: [:],
             context: mapContext, manualCoordinates: [:], dismissalState: .empty
-        )
+        ))
         XCTAssertEqual(matchResult.pendingPrompts.map(\.wishID), ["demo-wish-kyoto"])
     }
 }

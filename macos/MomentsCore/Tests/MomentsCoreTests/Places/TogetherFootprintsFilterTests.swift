@@ -39,6 +39,37 @@ final class TogetherFootprintsFilterTests: XCTestCase {
         )
     }
 
+    /// The map evaluates all photos again for each place name that arrives.
+    func testCityNamesAreFoldedOncePerPlaceNotPerPhoto() {
+        let photos = (0..<300).map { index in
+            makePhoto(id: "p\(index)", countryCode: "JP", cityName: ["Kyoto", "Osaka", " KYOTO "][index % 3],
+                      cityClusterID: "c\(index % 3)", dayKey: "2024-05-17", owner: index.isMultiple(of: 2) ? .me : .partner)
+        }
+        var asked = 0
+        let result = TogetherFootprintsFilter.evaluate(photos: photos, cityKey: { country, city in
+            asked += 1
+            return TogetherFootprintsFilter.canonicalCityKey(countryCode: country, cityName: city)
+        })
+        XCTAssertEqual(asked, 3)
+        XCTAssertEqual(result.all.cityKeys, ["JP|kyoto", "JP|osaka"])
+        XCTAssertEqual(result, TogetherFootprintsFilter.evaluate(photos: photos.reversed()))
+    }
+
+    /// Two places with the same city name are one city for the same-day rule,
+    /// and an unnamed place is never mixed up with a named one in its cluster.
+    func testSameCityAcrossClustersMatchesAndUnnamedPlaceStaysApart() {
+        let result = TogetherFootprintsFilter.evaluate(photos: [
+            makePhoto(id: "mine", countryCode: "jp", cityName: "Kyoto", cityClusterID: "c1", dayKey: "2024-05-17", owner: .me),
+            makePhoto(id: "theirs", countryCode: "JP", cityName: " kyoto", cityClusterID: "c2", dayKey: "2024-05-17", owner: .partner),
+            makePhoto(id: "unnamed", countryCode: "JP", cityName: "Kyoto", cityClusterID: "c1", dayKey: "2024-05-17", owner: .me, isUnnamedPlace: true),
+            makePhoto(id: "nowhere", dayKey: "2024-05-17", owner: .partner),
+        ])
+        XCTAssertEqual(result.togetherPhotoIDs, ["mine", "theirs"])
+        XCTAssertEqual(result.togetherCityClusterIDs, ["c1", "c2"])
+        XCTAssertEqual(result.all.photoCount, 3)
+        XCTAssertEqual(result.all.cityKeys, ["JP|kyoto"])
+    }
+
     func testEmptyInputReturnsEmptySummariesAndHiddenBar() {
         let result = TogetherFootprintsFilter.evaluate(photos: [])
 

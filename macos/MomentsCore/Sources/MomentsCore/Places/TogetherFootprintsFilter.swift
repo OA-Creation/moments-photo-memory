@@ -244,38 +244,81 @@ public struct TogetherFootprintsResult: Equatable, Sendable {
 /// Evaluates the "Been there together" rule (`shared chapters` ∪ `same-city same-day for both people`)
 /// and computes country/city count summaries for both `all` and `together` scopes.
 public enum TogetherFootprintsFilter {
+    public typealias CityKeyResolver = (_ countryCode: String?, _ cityName: String?) -> String?
+
+    /// A photo's place as it came in. All photos of one place share it, so its
+    /// keys are worked out once per place, not once per photo.
+    private struct RawPlace: Hashable {
+        let countryCode: String?
+        let cityName: String?
+        let cityClusterID: String?
+        let isUnnamedPlace: Bool
+    }
+
+    private struct PlaceKeys {
+        let country: String?
+        let namedCity: String?
+        let clusterID: String?
+        let pendingClusterKey: String?
+        /// Number of the city (or unnamed cluster) for same-day matching; nil without one.
+        let cityBucket: Int?
+        var hasAnyKey: Bool { country != nil || namedCity != nil || clusterID != nil }
+    }
+
+    private struct PlaceTable {
+        private(set) var keys: [PlaceKeys] = []
+        private var indexByPlace: [RawPlace: Int] = [:]
+        private var bucketNumbers: [String: Int] = [:]
+        /// Photos come place by place, so the last one usually answers.
+        private var last: (place: RawPlace, index: Int)?
+
+        mutating func index(of place: RawPlace, cityKey: CityKeyResolver) -> Int {
+            if let last, last.place == place { return last.index }
+            let index = indexByPlace[place] ?? add(place, cityKey: cityKey)
+            last = (place, index)
+            return index
+        }
+
+        private mutating func add(_ place: RawPlace, cityKey: CityKeyResolver) -> Int {
+            let country = normalizedCountryCode(place.countryCode)
+            let namedCity = place.isUnnamedPlace ? nil : cityKey(country, place.cityName)
+            let clusterID = place.cityClusterID?.trimmedNonEmpty
+            let clusterKey: String? = clusterID.map { "cluster:\($0)" }
+            var bucket: Int?
+            if let name = namedCity ?? clusterKey {
+                bucket = bucketNumbers[name] ?? bucketNumbers.count
+                bucketNumbers[name] = bucket
+            }
+            keys.append(PlaceKeys(
+                country: country, namedCity: namedCity, clusterID: clusterID,
+                pendingClusterKey: place.isUnnamedPlace ? nil : clusterKey, cityBucket: bucket
+            ))
+            indexByPlace[place] = keys.count - 1
+            return keys.count - 1
+        }
+    }
+
     private struct CityDayKey: Hashable {
-        let cityBucket: String
+        let cityBucket: Int
         let dayOrdinal: Int
     }
 
     private struct Entry {
         let photo: TogetherFootprintsPhoto
-        let country: String?
-        let namedCity: String?
-        let clusterID: String?
+        let placeIndex: Int
         let cityDay: CityDayKey?
-        var pendingClusterKey: String? { (!photo.isUnnamedPlace && clusterID != nil) ? "cluster:\(clusterID!)" : nil }
     }
 
     private struct PlaceAccumulator {
         var photoCount = 0
-        var countryCodes: Set<String> = []
-        var namedCityKeys: Set<String> = []
-        var pendingClusterKeys: Set<String> = []
+        var placeIndices: Set<Int> = []
 
-        mutating func add(_ entry: Entry) {
-            photoCount += 1
-            if let country = entry.country { countryCodes.insert(country) }
-            if let namedCity = entry.namedCity { namedCityKeys.insert(namedCity) }
-            else if let pending = entry.pendingClusterKey { pendingClusterKeys.insert(pending) }
-        }
-
-        func finish(useNamedCities: Bool) -> FootprintsCountSummary {
-            FootprintsCountSummary(
+        func finish(_ places: [PlaceKeys], useNamedCities: Bool) -> FootprintsCountSummary {
+            let counted = placeIndices.map { places[$0] }
+            return FootprintsCountSummary(
                 photoCount: photoCount,
-                countryCodes: countryCodes,
-                cityKeys: useNamedCities ? namedCityKeys : pendingClusterKeys
+                countryCodes: Set(counted.compactMap(\.country)),
+                cityKeys: Set(counted.compactMap { useNamedCities ? $0.namedCity : ($0.namedCity == nil ? $0.pendingClusterKey : nil) })
             )
         }
     }
@@ -295,28 +338,33 @@ public enum TogetherFootprintsFilter {
         return "\(country)|\(folded.isEmpty ? trimmed : folded)"
     }
 
+    /// `cityKey` is asked once per place, so it must always answer the same for the same place.
     public static func evaluate(
         photos: [TogetherFootprintsPhoto],
         sharedTripIDs: Set<String> = [],
-        policy: TogetherFootprintsPolicy = .default
+        policy: TogetherFootprintsPolicy = .default,
+        cityKey: CityKeyResolver = canonicalCityKey
     ) -> TogetherFootprintsResult {
         var seenIDs: Set<String> = []
         seenIDs.reserveCapacity(photos.count)
         var cityDayPresence: [CityDayKey: (faces: Set<TogetherParticipant>, owners: Set<TogetherParticipant>)] = [:]
         var entries: [Entry] = []
         entries.reserveCapacity(photos.count)
+        var places = PlaceTable()
 
         for photo in photos {
             guard seenIDs.insert(photo.id).inserted, !photo.isInTransit else { continue }
-            let country = normalizedCountryCode(photo.countryCode)
-            let namedCity = photo.isUnnamedPlace ? nil : canonicalCityKey(countryCode: country, cityName: photo.cityName)
-            let clusterID = photo.cityClusterID?.trimmedNonEmpty
-            guard country != nil || namedCity != nil || clusterID != nil else { continue }
+            let placeIndex = places.index(of: RawPlace(
+                countryCode: photo.countryCode, cityName: photo.cityName,
+                cityClusterID: photo.cityClusterID, isUnnamedPlace: photo.isUnnamedPlace
+            ), cityKey: cityKey)
+            let keys = places.keys[placeIndex]
+            guard keys.hasAnyKey else { continue }
 
-            let cityBucket = namedCity ?? clusterID.map { "cluster:\($0)" }
-            let cityDay = (cityBucket != nil && photo.dayOrdinal != nil)
-                ? CityDayKey(cityBucket: cityBucket!, dayOrdinal: photo.dayOrdinal!) : nil
-            entries.append(Entry(photo: photo, country: country, namedCity: namedCity, clusterID: clusterID, cityDay: cityDay))
+            let cityDay = keys.cityBucket.flatMap { bucket in
+                photo.dayOrdinal.map { CityDayKey(cityBucket: bucket, dayOrdinal: $0) }
+            }
+            entries.append(Entry(photo: photo, placeIndex: placeIndex, cityDay: cityDay))
 
             if policy.needsCityDayBuckets, let cityDay {
                 var presence = cityDayPresence[cityDay] ?? ([], [])
@@ -346,16 +394,16 @@ public enum TogetherFootprintsFilter {
         var allAcc = PlaceAccumulator()
         var togetherAcc = PlaceAccumulator()
         var togetherPhotoIDs: Set<String> = []
-        var togetherClusterIDs: Set<String> = []
         var reasonsByID: [String: TogetherMatchReasons] = [:]
 
         for entry in entries {
             let photo = entry.photo
-            allAcc.add(entry)
+            allAcc.photoCount += 1
+            allAcc.placeIndices.insert(entry.placeIndex)
 
             var reasons: TogetherMatchReasons = []
             if policy.includeSharedChapters,
-               photo.isInSharedChapter || (photo.tripID?.trimmedNonEmpty.map { sharedTripIDs.contains($0) } ?? false) {
+               photo.isInSharedChapter || (!sharedTripIDs.isEmpty && (photo.tripID?.trimmedNonEmpty.map { sharedTripIDs.contains($0) } ?? false)) {
                 reasons.insert(.sharedChapter)
             }
             if policy.faceMatchMode != .disabled, hasBoth(photo.faces) {
@@ -368,17 +416,17 @@ public enum TogetherFootprintsFilter {
             if !reasons.isEmpty {
                 togetherPhotoIDs.insert(photo.id)
                 reasonsByID[photo.id] = reasons
-                togetherAcc.add(entry)
-                if let clusterID = entry.clusterID { togetherClusterIDs.insert(clusterID) }
+                togetherAcc.photoCount += 1
+                togetherAcc.placeIndices.insert(entry.placeIndex)
             }
         }
 
-        let useNamedCities = !allAcc.namedCityKeys.isEmpty
+        let useNamedCities = allAcc.placeIndices.contains { places.keys[$0].namedCity != nil }
         return TogetherFootprintsResult(
-            all: allAcc.finish(useNamedCities: useNamedCities),
-            together: togetherAcc.finish(useNamedCities: useNamedCities),
+            all: allAcc.finish(places.keys, useNamedCities: useNamedCities),
+            together: togetherAcc.finish(places.keys, useNamedCities: useNamedCities),
             togetherPhotoIDs: togetherPhotoIDs,
-            togetherCityClusterIDs: togetherClusterIDs,
+            togetherCityClusterIDs: Set(togetherAcc.placeIndices.compactMap { places.keys[$0].clusterID }),
             matchReasonsByPhotoID: reasonsByID
         )
     }

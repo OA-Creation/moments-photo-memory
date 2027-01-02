@@ -246,7 +246,8 @@ public enum WishlistMatcher {
     public typealias CountryCodeResolver = (_ countryCode: String?) -> String?
 
     /// Matches unvisited wishes against qualifying photos. Defaults to
-    /// `TogetherFootprintsFilter.canonicalCityKey` and `normalizedCountryCode` while staying injectable.
+    /// `TogetherFootprintsFilter.canonicalCityKey` and `normalizedCountryCode` while staying injectable;
+    /// a resolver must always answer the same for the same place.
     public static func evaluate(
         wishes: [WishlistEntry],
         photos: [WishlistPhotoEvidence],
@@ -264,13 +265,23 @@ public enum WishlistMatcher {
         var byExactKey: [String: [IndexedPhoto]] = [:]
         var byCountrylessKey: [String: [IndexedPhoto]] = [:]
         var withCoordinates: [IndexedPhoto] = []
+        var keysByPlace: [RawPlace: PlaceKeys] = [:]
         for photo in photos where !photo.isInTransit && seenPhotoInput.insert(photo.id).inserted {
-            let country = trimmedNonEmpty(countryCode(photo.countryCode))
+            let place = RawPlace(countryCode: photo.countryCode, cityName: photo.cityName)
+            let keys: PlaceKeys
+            if let known = keysByPlace[place] {
+                keys = known
+            } else {
+                let country = trimmedNonEmpty(countryCode(photo.countryCode))
+                keys = PlaceKeys(
+                    exact: trimmedNonEmpty(cityKey(country, photo.cityName)),
+                    countryless: trimmedNonEmpty(cityKey(nil, photo.cityName)),
+                    countryCode: country
+                )
+                keysByPlace[place] = keys
+            }
             let item = IndexedPhoto(
-                photo: photo,
-                exactKey: trimmedNonEmpty(cityKey(country, photo.cityName)),
-                countrylessKey: trimmedNonEmpty(cityKey(nil, photo.cityName)),
-                countryCode: country
+                photo: photo, exactKey: keys.exact, countrylessKey: keys.countryless, countryCode: keys.countryCode
             )
             if let exact = item.exactKey { byExactKey[exact, default: []].append(item) }
             if let countryless = item.countrylessKey { byCountrylessKey[countryless, default: []].append(item) }
@@ -353,6 +364,19 @@ public enum WishlistMatcher {
         guard isShown else { return nil }
         let count = wishes.lazy.filter { !$0.isVisited }.count
         return count > 0 ? count : nil
+    }
+
+    /// A photo's place as it came in. All photos of one city share it, so the
+    /// resolvers are asked once per place, not once per photo.
+    private struct RawPlace: Hashable {
+        let countryCode: String?
+        let cityName: String?
+    }
+
+    private struct PlaceKeys {
+        let exact: String?
+        let countryless: String?
+        let countryCode: String?
     }
 
     private struct IndexedPhoto {
