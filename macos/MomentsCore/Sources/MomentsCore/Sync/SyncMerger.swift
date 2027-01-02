@@ -144,6 +144,9 @@ public enum SyncMerger {
             case .latestWins:
                 if localValue == serverValue {
                     value = localValue
+                } else if localValue == nil, baseValue == nil, spec.field(name)?.isAddedLater == true {
+                    // Maybe never read here, so it says nothing (``SyncFieldSpec/isAddedLater``).
+                    value = serverValue
                 } else if local.type == .peopleGroup,
                           (local.id == "moments.decision:moments.recent.readActivityIDs"
                               || local.id == Self.capsuleOpenedIDsRecordID),

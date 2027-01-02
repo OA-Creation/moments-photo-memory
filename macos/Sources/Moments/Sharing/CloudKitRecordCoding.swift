@@ -4,7 +4,7 @@ import Foundation
 import MomentsCore
 
 /// `SyncRecord` <-> `CKRecord`. Only fields `SyncSchema` lists are written;
-/// a field that became nil is cleared on the server too. References are
+/// a field that became nil here is cleared on the server too. References are
 /// stored as plain ID strings (the sync layer repairs links itself), and a
 /// preview travels as a `CKAsset` file. Besides them a record carries the
 /// Moments ID field and its sync format (``SyncSchema/formatField``); a
@@ -86,6 +86,9 @@ enum CloudKitRecordCoding {
     /// `systemFields` is the server's archived bookkeeping from the last save
     /// or fetch, so the save quotes the change tag CloudKit expects (reused
     /// only when both its record type and zone ID match the target).
+    /// A field that is nil here is cleared on the server, except for those in
+    /// `untouched`, of which the save says nothing
+    /// (``SyncCoordinator/fieldsNeverRead(in:for:)``).
     static func ckRecord(
         from record: SyncRecord,
         space: SyncSpace,
@@ -93,6 +96,7 @@ enum CloudKitRecordCoding {
         zoneID: CKRecordZone.ID,
         systemFields: Data?,
         currentAccountID: String? = nil,
+        untouched: Set<String> = [],
         assetFileByField: (String, SyncAssetRef) -> URL?
     ) -> CKRecord? {
         guard canEncode(record.type, in: space, zoneID: zoneID),
@@ -125,6 +129,7 @@ enum CloudKitRecordCoding {
                 write(CKAsset(fileURL: url), forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
                 continue
             }
+            if record.fields[field.name] == nil, untouched.contains(field.name) { continue }
             let encoded = value(record.fields[field.name], assetFile: { assetFileByField(field.name, $0) })
             write(encoded, forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
         }
