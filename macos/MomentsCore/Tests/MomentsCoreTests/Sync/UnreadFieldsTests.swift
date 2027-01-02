@@ -170,6 +170,38 @@ final class UnreadFieldsTests: XCTestCase {
         XCTAssertEqual(onServer?[Self.newField], .string("new"))
     }
 
+    /// Edits from before the update still wait, others were made offline
+    /// after it: all go out after the read, and none gives way to the older
+    /// copy the read brings.
+    func testEditsThatWaitedThroughTheUpdateAllGoOutAfterTheRead() throws {
+        for space in [SyncSpace.shared, .own] {
+            try start(in: space)
+            let trip = SyncRecordKey(.trip, "t1")
+            let words = SyncRecordKey(.memory, "w1")
+            zone.isReachable = false
+            hers.edit("timeZoneIdentifier", .string("Etc/GMT-1"), at: 70)
+            hers.sync()
+            try hers.launch(older: false)
+            XCTAssertTrue(hers.coordinator.pending.hasPendingSave(Self.key), "\(space): still waits after the update")
+            hers.edit("name", .string("Synthetic name"), at: 80, of: trip)
+            hers.local.write(SyncFixtures.memory("w1", media: "m1", text: "offline", at: 90))
+            hers.coordinator.localRecordChanged(words)
+            hers.sync()
+            XCTAssertNil(onServer?["timeZoneIdentifier"], "\(space)")
+
+            zone.isReachable = true
+            hers.sync()
+            XCTAssertTrue(hers.coordinator.pending.isEmpty, "\(space)")
+            his.sync()
+            for device in [hers!, his!] {
+                XCTAssertEqual(device.photo["timeZoneIdentifier"], .string("Etc/GMT-1"), "\(space)")
+                XCTAssertEqual(device.photo[Self.newField], .string("new"), "\(space)")
+                XCTAssertEqual(device.local.record(for: trip)?["name"], .string("Synthetic name"), "\(space)")
+                XCTAssertEqual(device.local.record(for: words)?["text"], .string("offline"), "\(space)")
+            }
+        }
+    }
+
     /// One record could not be read again: the others go on, and a save of it
     /// meets the server's copy instead of replacing it.
     func testARecordThatCouldNotBeReadAgainIsMergedWhenItIsSaved() throws {
