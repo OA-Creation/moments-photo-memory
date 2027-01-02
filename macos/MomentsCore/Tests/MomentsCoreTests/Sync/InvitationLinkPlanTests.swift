@@ -45,8 +45,9 @@ final class InvitationLinkPlanTests: XCTestCase {
     /// reads as waiting again, with the same link.
     func testSomeoneWhoLeftCannotComeBackByTheOldLink() {
         let left = Participant(id: "left", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true, wasTaken: true)
-        check([owner, left], link: .needsNewShare, ended: ["left"])
-        check([owner, left, byLink], link: .needsNewShare, ended: ["left", "guest"])
+        // Their place stays until the share ends: it may be all that says so.
+        check([owner, left], link: .needsNewShare, ended: [])
+        check([owner, left, byLink], link: .needsNewShare, ended: ["guest"])
         check([owner, left, joined], link: .share, ended: ["left"])
     }
 

@@ -49,6 +49,9 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         /// as waiting again and its link still lets them in.
         public var wasTaken: Bool
 
+        /// A place by address names an account before anybody joins.
+        var saysSomebodyWasIn: Bool { hasOneTimeLink && wasTaken }
+
         public init(
             id: String, isOwner: Bool, hasAccepted: Bool, isWaiting: Bool, hasOneTimeLink: Bool, wasTaken: Bool = false
         ) {
@@ -69,10 +72,12 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         if guests.contains(where: \.hasAccepted) {
             link = .share
             ended = out.map(\.id)
-        } else if somebodyWasIn || out.contains(where: { $0.hasOneTimeLink && $0.wasTaken }) {
+        } else if somebodyWasIn || out.contains(where: \.saysSomebodyWasIn) {
             link = .needsNewShare
             // Without a clear answer they may still be in: nobody is put out.
-            ended = out.filter(\.isWaiting).map(\.id)
+            // A place somebody took stays until the share ends, as it may be
+            // all that says so.
+            ended = out.filter { $0.isWaiting && !$0.saysSomebodyWasIn }.map(\.id)
         } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
             link = .sentBefore(participantID: sent.id)
             ended = out.map(\.id).filter { $0 != sent.id }

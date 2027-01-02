@@ -228,5 +228,8 @@ struct ShareHistoryTests {
         // From before this was kept: only the end has a time.
         let older = ShareHistory().ending("a", now: made.addingTimeInterval(5), own: ShareHistory())
         #expect(ShareHistory(older).hadSomebody(since: made))
+        // Another device heard of the earlier share's end only after this one was made.
+        let late = before.entries.union([.init(.end, partner: "a", at: made.addingTimeInterval(30))])
+        #expect(!ShareHistory(late).hadSomebody(since: made))
     }
 }
